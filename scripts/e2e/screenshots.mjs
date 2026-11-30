@@ -65,8 +65,16 @@ return JSON.stringify(1);`);
   await shot("script-console-dark");
   await theme("light");
 
-  // 2. The menu: scripts, examples, reference.
-  await u.openSidebar();
+  // 2. The menu: scripts, examples, reference; a script an agent left in the file.
+  await u.json(`penpot.currentFile.setSharedPluginData("script-console", "script:list-boards", JSON.stringify({
+  name: "List the boards on this page",
+  lang: "js",
+  code: 'return penpot.currentPage.root.children.filter(s => s.type === "board").map(b => b.name);',
+}));
+return JSON.stringify(1);`);
+  await u.pick("example:hide-boards");
+  const side = await u.openSidebar();
+  await side.locator('section[aria-label="Scripts in this file"] .side-item').first().waitFor({ timeout: 5_000 });
   await shot("script-console-menu");
   await u.closeSidebar();
 

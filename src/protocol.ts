@@ -139,6 +139,10 @@ export type UiToPlugin =
   | { type: "input-close"; runId: number; inputId: number }
   | { type: "scripts-save"; script: Script }
   | { type: "scripts-delete"; id: string }
+  /** Scripts kept in the open file (sandbox/file-scripts.ts); ids start with "file:". */
+  | { type: "file-scripts-load" }
+  | { type: "file-scripts-save"; script: Script }
+  | { type: "file-scripts-delete"; id: string }
   | { type: "draft-save"; draft: Draft };
 
 export type PluginToUi =
@@ -146,6 +150,8 @@ export type PluginToUi =
       type: "init";
       theme: string;
       scripts: Script[];
+      /** The scripts kept in the open file. */
+      fileScripts: Script[];
       draft: Draft | null;
       storageAvailable: boolean;
       windowSize: { width: number; height: number } | null;
@@ -167,6 +173,8 @@ export type PluginToUi =
   | { type: "input-close"; runId: number; inputId: number }
   | { type: "theme"; content: string }
   | { type: "scripts"; scripts: Script[] }
+  /** The file's scripts; `saved` is the one just saved, `error` why it was not. */
+  | { type: "file-scripts"; scripts: Script[]; saved?: Script; error?: string }
   /** Console lines while the script still runs; run-result has them all again. */
   | { type: "run-log"; runId: number; entries: LogEntry[] }
   /** "layout": waiting for Penpot before the script starts; "script": running it. */

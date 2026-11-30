@@ -17,6 +17,8 @@ interface Props {
   /** Stop was pressed and the sandbox has not answered yet. */
   stopping: boolean;
   canSave: boolean;
+  /** Where Save puts the script: My scripts, or the open file. */
+  saveTo: "mine" | "file";
   menu: MenuItem[];
   onName: (name: string) => void;
   onLang: (lang: Lang) => void;
@@ -127,7 +129,7 @@ export function Toolbar(p: Props) {
           className="compact"
           onClick={p.onSave}
           disabled={!p.canSave}
-          title={`Save to My scripts (${isMac ? "⌘S" : "Ctrl+S"})`}
+          title={`${p.saveTo === "file" ? "Save in this file" : "Save to My scripts"} (${isMac ? "⌘S" : "Ctrl+S"})`}
         >
           Save
         </button>

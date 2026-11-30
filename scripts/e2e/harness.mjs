@@ -40,11 +40,20 @@ export async function launch() {
 
 export async function login(page) {
   const account = JSON.parse(readFileSync(join(homedir(), ".config/penpot-harness/account.json"), "utf8"));
-  await page.goto(`${PENPOT_URL}/#/auth/login`);
-  await page.locator("input[name=email]").fill(account.email);
-  await page.locator("input[name=password]").fill(account.password);
-  await page.locator("button[type=submit]").click();
-  await page.waitForURL(/dashboard/, { timeout: 30_000 });
+  // The devenv's login page now and then does not render on the first
+  // load: try a second time before giving up.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await page.goto(`${PENPOT_URL}/#/auth/login`);
+      await page.locator("input[name=email]").fill(account.email, { timeout: 20_000 });
+      await page.locator("input[name=password]").fill(account.password);
+      await page.locator("button[type=submit]").click();
+      await page.waitForURL(/dashboard/, { timeout: 30_000 });
+      return;
+    } catch (e) {
+      if (attempt >= 2) throw e;
+    }
+  }
 }
 
 /** Penpot's RPC API, called from the logged-in page. */

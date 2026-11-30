@@ -304,7 +304,7 @@ try {
   await setCode("return 1;");
   await page.getByRole("button", { name: "Scripts menu" }).click();
   const items = await page.getByRole("menuitem").allInnerTexts();
-  report(items.join("|") === "Import scripts…|Export this script|Export all scripts (0)|Delete this script", "the menu", items);
+  report(items.join("|") === "Import scripts…|Export this script|Export all scripts (0)|Save a copy in this file|Delete this script", "the menu", items);
 
   const [file] = await Promise.all([
     page.waitForEvent("download"),

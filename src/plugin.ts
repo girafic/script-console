@@ -20,6 +20,7 @@ import {
   saveScript,
   storageAvailable,
 } from "./sandbox/scripts-store";
+import { deleteFileScript, loadFileScripts, saveFileScript } from "./sandbox/file-scripts";
 
 function send(message: PluginToUi): void {
   // Throw when Penpot cannot clone it (a shape sent to a worker, say), so
@@ -47,6 +48,7 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
         type: "init",
         theme: penpot.theme,
         scripts: loadScripts(),
+        fileScripts: safeFileScripts(),
         draft: loadDraft(),
         storageAvailable: storageAvailable(),
         windowSize: penpot.ui.size ?? windowSize,
@@ -116,8 +118,39 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
     case "scripts-delete":
       send({ type: "scripts", scripts: deleteScript(msg.id) });
       break;
+    case "file-scripts-load":
+      send({ type: "file-scripts", scripts: safeFileScripts() });
+      break;
+    case "file-scripts-save":
+      try {
+        const { saved, scripts } = saveFileScript(msg.script);
+        send({ type: "file-scripts", scripts, saved });
+      } catch (e) {
+        send({ type: "file-scripts", scripts: safeFileScripts(), error: errorText(e) });
+      }
+      break;
+    case "file-scripts-delete":
+      try {
+        send({ type: "file-scripts", scripts: deleteFileScript(msg.id) });
+      } catch (e) {
+        send({ type: "file-scripts", scripts: safeFileScripts(), error: errorText(e) });
+      }
+      break;
     case "draft-save":
       saveDraft(msg.draft);
       break;
   }
 });
+
+/** The file's scripts, or none when the file cannot be read. */
+function safeFileScripts() {
+  try {
+    return loadFileScripts();
+  } catch {
+    return [];
+  }
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

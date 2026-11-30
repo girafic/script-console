@@ -44,6 +44,10 @@ change that once took an AI session is a script you can keep, rerun and share.
   live in the plugin's `penpot.localStorage`, per user, across files. The
   editor also keeps your last draft when you close the plugin. Before
   unsaved changes are thrown away, the panel asks first.
+- **Scripts in the file**: a script can also live in the Penpot file itself
+  (⋯ › *Save a copy in this file*). Everyone who opens the file finds it in
+  the menu under *In this file*, and an AI agent working through the Penpot
+  MCP can leave scripts there for you (see below).
 - **TypeScript on its own**: a script in JavaScript mode that only parses as
   TypeScript (type annotations, interfaces) switches to TS when you run it.
 - **Import and export** (the ⋯ menu): export the open script as a `.js` or
@@ -198,6 +202,31 @@ const releases = await fetchJson("https://api.github.com/repos/penpot/penpot/rel
 return releases.map(r => r.name);
 ```
 
+### Scripts in the file, for people and agents
+
+Scripts under *In this file* are stored in the Penpot file as shared plugin
+data: namespace `script-console`, one key `script:<id>` per script, with
+JSON `{ "name", "lang": "js" | "ts", "code" }`. They travel with the file,
+and ⌘S saves such a script back into it.
+
+Any plugin can read and write that data, the Penpot MCP's `execute_code`
+too. So an agent that solved something for you can save the script in the
+file, and you run it again later without the agent and without tokens:
+
+```js
+// What an agent runs through execute_code to leave a script in the file.
+penpot.currentFile.setSharedPluginData("script-console", "script:hide-icons", JSON.stringify({
+  name: "Hide icon boards from view mode",
+  lang: "js",
+  code: `/* the same code it ran with execute_code */`,
+}));
+```
+
+*Copy for an agent* (next to *In this file* in the menu) copies
+instructions like these to the clipboard; paste them into your agent's chat
+once, then ask it to "save this as a script". The plugin API cannot remove
+keys, so a deleted script keeps its key with an empty value.
+
 ### Good to know
 
 - **Penpot only lets a plugin change the open page.** Reading other pages
@@ -260,6 +289,7 @@ out of one build: `index.html` (the UI iframe: React and Monaco) and
 | `src/plugin.ts`             | sandbox entry: opens the UI, routes messages              |
 | `src/sandbox/runner.ts`     | runs a script like the MCP (globals, flags, error lines)  |
 | `src/sandbox/helpers.ts`, `live.ts` | the helpers: data, colours, shapes, search; sliders, timers, animation, viewport |
+| `src/sandbox/file-scripts.ts` | scripts kept in the file (shared plugin data)           |
 | `src/sandbox/workers.ts`    | the script's side of workers, windows and `fetchJson` & co. |
 | `src/ui/worker-host.ts`, `worker-runtime.js` | the plugin window's side: Web Workers, iframes, windows |
 | `src/sandbox/serialize.ts`  | return values and log arguments → plain data              |

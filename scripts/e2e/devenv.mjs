@@ -583,6 +583,77 @@ await w.recv();`);
 return [bytes instanceof Uint8Array, bytes.length > 100];`);
   report(r.ok && /true[\s\S]*true/.test(r.output), "fetchData returns bytes", r.output.replace(/\n/g, " ").slice(0, 80));
 
+  // --- scripts in the file: what an agent leaves there, ⌘S, copies, delete -----------------
+  {
+    const inFile = () => frame.locator('section[aria-label="Scripts in this file"] .side-item-label').allInnerTexts();
+    // An agent writes with execute_code; a script here does the same.
+    await u.json(`penpot.currentFile.setSharedPluginData("script-console", "script:agent-hello",
+  JSON.stringify({ name: "Hello from the agent", lang: "js", code: 'return "hello " + penpot.currentPage.name;' }));
+return JSON.stringify(1);`);
+    let side = await u.openSidebar();
+    // The menu reads the file's scripts when it opens; the answer comes a moment later.
+    await side
+      .locator('section[aria-label="Scripts in this file"] .side-item', { hasText: "Hello from the agent" })
+      .waitFor({ timeout: 5_000 })
+      .catch(() => {});
+    const listed = await inFile();
+    report(listed.includes("Hello from the agent"), "a script an agent put in the file shows under In this file", listed);
+    await side.locator('section[aria-label="Scripts in this file"] .side-item', { hasText: "Hello from the agent" }).click();
+    await u.acceptConfirm();
+    r = await u.run();
+    report(r.ok && /hello /.test(r.output), "it opens and runs", r.output.replace(/\n/g, " ").slice(0, 80));
+    await u.setCode('return "changed";');
+    await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+KeyS`);
+    await page.waitForTimeout(800);
+    const stored = await u.json(`return JSON.stringify(JSON.parse(penpot.currentFile.getSharedPluginData("script-console", "script:agent-hello")));`);
+    report(stored.code === 'return "changed";' && stored.name === "Hello from the agent", "⌘S saves it back into the file", stored.code);
+
+    await u.pick(NEW);
+    await frame.locator("#script-name").fill("Count boards");
+    await u.setCode('return penpotUtils.findShapes(s => s.type === "board").length;');
+    await frame.getByRole("button", { name: "Scripts menu" }).click();
+    await frame.locator("[role=menu] button", { hasText: "Save a copy in this file" }).click();
+    await page.waitForTimeout(800);
+    // Check the editor before u.json below, which puts its own code in it.
+    const savedState = await frame
+      .waitForFunction(
+        () => [...document.querySelectorAll(".toolbar button")].find((b) => b.textContent.trim() === "Save")?.disabled === true,
+        null,
+        { timeout: 5_000 },
+      )
+      .then(() => true, () => false);
+    const keys = await u.json(`return JSON.stringify(penpot.currentFile.getSharedPluginDataKeys("script-console"));`);
+    report(
+      keys.includes("script:count-boards") && keys.includes("about") && savedState,
+      "Save a copy in this file: a key from the name, an about key, and the editor counts it as saved",
+      { keys, savedState },
+    );
+    await frame.getByRole("button", { name: "Scripts menu" }).click();
+    await frame.locator("[role=menu] button", { hasText: "Save a copy in My scripts" }).click();
+    await page.waitForTimeout(600);
+    const mine = await u.saved();
+    report(mine.includes("Count boards"), "Save a copy in My scripts", mine);
+
+    side = await u.openSidebar();
+    await side.locator('section[aria-label="Scripts in this file"] .side-item', { hasText: "Hello from the agent" }).click();
+    await u.acceptConfirm();
+    await u.menu("Delete this script");
+    await page.waitForTimeout(800);
+    const emptied = await u.json(`return JSON.stringify(penpot.currentFile.getSharedPluginData("script-console", "script:agent-hello"));`);
+    await u.openSidebar();
+    const left = await inFile();
+    report(emptied === "" && left.join() === "Count boards", "Delete empties it in the file and the menu drops it", { emptied, left });
+    await frame.getByRole("button", { name: "Copy instructions for an agent" }).click();
+    await page.waitForTimeout(400);
+    report(/Copied: paste it/.test(await frame.locator("body").innerText()), "Copy for an agent puts the instructions on the clipboard");
+    await u.closeSidebar();
+    await waitPersisted(page, file.fileId, (data) => JSON.stringify(data).includes("script:count-boards"));
+    report(true, "Penpot saved the file's script with the file");
+    // Leave My scripts as the later checks expect them.
+    await u.pickByName("Count boards");
+    await u.menu("Delete this script");
+  }
+
   // --- whole scripts pasted as they are: workers, libraries, D3 in an iframe ---------------
   const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
   await frame.getByRole("radio", { name: "JS" }).click();

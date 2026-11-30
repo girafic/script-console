@@ -11,6 +11,9 @@ import type { Script } from "../protocol";
 
 interface Props {
   scripts: Script[];
+  /** Scripts kept in the open file, for everyone who opens it (and agents). */
+  fileScripts: Script[];
+  onAgentInstructions: () => void;
   examples: Example[];
   /** The saved script or example in the editor; null for a new one. */
   currentId: string | null;
@@ -80,6 +83,29 @@ export function Sidebar(p: Props) {
             </p>
           ) : (
             <ul>{saved.map((s) => item(s.id, s.name || "Untitled", s.lang === "ts" ? "TS" : undefined))}</ul>
+          )}
+        </section>
+
+        <section aria-label="Scripts in this file">
+          <div className="side-heading">
+            <h2>In this file</h2>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={p.onAgentInstructions}
+              title="Copy instructions for an AI agent (Penpot MCP): how to save scripts here"
+              aria-label="Copy instructions for an agent"
+            >
+              Copy for an agent
+            </button>
+          </div>
+          {p.fileScripts.length === 0 ? (
+            <p className="side-empty">
+              No scripts in this file yet. ⋯ › Save a copy in this file puts one here, for everyone who opens the
+              file. An agent using the Penpot MCP can add scripts here too.
+            </p>
+          ) : (
+            <ul>{p.fileScripts.map((s) => item(s.id, s.name || "Untitled", s.lang === "ts" ? "TS" : undefined))}</ul>
           )}
         </section>
 

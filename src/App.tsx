@@ -26,6 +26,7 @@ import {
 import { EXAMPLES, NEW_SCRIPT } from "./examples";
 import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin } from "./protocol";
 import { copyText } from "./ui/clipboard";
+import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
 import { WorkerHost } from "./ui/worker-host";
 import { download, fileName, readFiles, zipScripts } from "./ui/files";
 import { clamp, editorOptions, loadSettings, modelOptions, saveSettings, WINDOW_SIZES, type Settings } from "./ui/settings";
@@ -47,6 +48,8 @@ const EMPTY: Doc = { sourceId: null, name: "", lang: "js", code: NEW_SCRIPT };
 
 /** The value of the picker entry for a new, unsaved script. */
 const NEW_ID = "__new";
+/** Ids of scripts kept in the open file (see sandbox/file-scripts.ts). */
+const FILE_PREFIX = "file:";
 
 /** One console line as plain text: strings as they are, values as a console shows them. */
 function lineText(entry: LogEntry): string {
@@ -90,6 +93,8 @@ function inlineValues(log: LogEntry[], compiled: Compiled): InlineValue[] {
 export default function App() {
   const [theme, setTheme] = useState(() => new URLSearchParams(location.search).get("theme") ?? "light");
   const [scripts, setScripts] = useState<Script[]>([]);
+  /** Scripts kept in the open file (ids start with "file:"). */
+  const [fileScripts, setFileScripts] = useState<Script[]>([]);
   const [doc, setDoc] = useState<Doc>(EMPTY);
   const [baseline, setBaseline] = useState<Doc>(EMPTY);
   const [ready, setReady] = useState(false);
@@ -190,10 +195,13 @@ export default function App() {
           setTheme(msg.theme);
           setWindowSize(msg.windowSize);
           setScripts(msg.scripts);
+          setFileScripts(msg.fileScripts ?? []);
           const draft = msg.draft;
           if (draft) {
             const source =
-              msg.scripts.find((s) => s.id === draft.sourceId) ?? EXAMPLES.find((e) => e.id === draft.sourceId);
+              msg.scripts.find((s) => s.id === draft.sourceId) ??
+              (msg.fileScripts ?? []).find((s) => s.id === draft.sourceId) ??
+              EXAMPLES.find((e) => e.id === draft.sourceId);
             const base: Doc = source
               ? { sourceId: source.id, name: source.name, lang: source.lang, code: source.code }
               : { ...EMPTY, sourceId: null };
@@ -213,6 +221,18 @@ export default function App() {
         case "scripts":
           setScripts(msg.scripts);
           break;
+        case "file-scripts": {
+          setFileScripts(msg.scripts);
+          if (msg.error) flashRef.current(`Not saved in this file: ${msg.error}`);
+          const saved = msg.saved;
+          if (saved) {
+            // The sandbox picks the id; what was typed since stays.
+            setBaseline({ sourceId: saved.id, name: saved.name, lang: saved.lang, code: saved.code });
+            setDoc((d) => ({ ...d, sourceId: saved.id }));
+            flashRef.current(`Saved "${saved.name}" in this file.`);
+          }
+          break;
+        }
         case "run-log": {
           const p = pending.current;
           if (!p || p.runId !== msg.runId) return;
@@ -330,7 +350,17 @@ export default function App() {
 
   const dirty =
     doc.code !== baseline.code || doc.name !== baseline.name || doc.lang !== baseline.lang;
-  const savedSource = useMemo(() => scripts.find((s) => s.id === doc.sourceId) ?? null, [scripts, doc.sourceId]);
+  const savedSource = useMemo(
+    () => scripts.find((s) => s.id === doc.sourceId) ?? fileScripts.find((s) => s.id === doc.sourceId) ?? null,
+    [scripts, fileScripts, doc.sourceId],
+  );
+  const inFile = !!savedSource && savedSource.id.startsWith(FILE_PREFIX);
+
+  // The file's scripts can change while the plugin is open (an agent, a
+  // teammate): read them again whenever the menu opens.
+  useEffect(() => {
+    if (menuOpen && connected) send({ type: "file-scripts-load" });
+  }, [menuOpen, connected]);
 
   // --- actions -------------------------------------------------------------
   const runScript = useCallback(async () => {
@@ -431,6 +461,8 @@ export default function App() {
     setNotice(text);
     setTimeout(() => setNotice((n) => (n === text ? null : n)), 4000);
   }, []);
+  const flashRef = useRef(flash);
+  flashRef.current = flash;
 
   const pick = async (id: string) => {
     setMenuOpen(false);
@@ -448,14 +480,23 @@ export default function App() {
       if (!(await askConfirm({ title, message, confirmLabel: "Discard changes", danger: true }))) return;
     }
     if (id === NEW_ID) return load(EMPTY);
-    const source = scripts.find((s) => s.id === id) ?? EXAMPLES.find((e) => e.id === id);
+    const source =
+      scripts.find((s) => s.id === id) ?? fileScripts.find((s) => s.id === id) ?? EXAMPLES.find((e) => e.id === id);
     if (source) load({ sourceId: source.id, name: source.name, lang: source.lang, code: source.code });
   };
 
   const save = useCallback(() => {
     const current = docRef.current;
-    const isSaved = scripts.some((s) => s.id === current.sourceId);
     const fromExample = EXAMPLES.find((e) => e.id === current.sourceId);
+    // A script from the file goes back into the file.
+    if (fileScripts.some((s) => s.id === current.sourceId)) {
+      send({
+        type: "file-scripts-save",
+        script: { id: current.sourceId!, name: current.name.trim() || "Untitled", lang: current.lang, code: current.code, updatedAt: Date.now() },
+      });
+      return;
+    }
+    const isSaved = scripts.some((s) => s.id === current.sourceId);
     const script: Script = {
       id: isSaved && current.sourceId ? current.sourceId : newId(),
       name: current.name.trim() || fromExample?.name || "Untitled",
@@ -467,7 +508,30 @@ export default function App() {
     const next = { sourceId: script.id, name: script.name, lang: script.lang, code: script.code };
     setDoc(next);
     setBaseline(next);
-  }, [scripts]);
+  }, [scripts, fileScripts]);
+
+  /** A copy of what is in the editor, kept in the open file. */
+  const saveToFile = () => {
+    const d = docRef.current;
+    const name = d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled";
+    send({ type: "file-scripts-save", script: { id: "", name, lang: d.lang, code: d.code, updatedAt: Date.now() } });
+  };
+
+  /** A copy of a file's script under My scripts. */
+  const saveToMine = () => {
+    const d = docRef.current;
+    const script: Script = { id: newId(), name: d.name.trim() || "Untitled", lang: d.lang, code: d.code, updatedAt: Date.now() };
+    send({ type: "scripts-save", script });
+    const next = { sourceId: script.id, name: script.name, lang: script.lang, code: script.code };
+    setDoc(next);
+    setBaseline(next);
+    flash(`Saved a copy of "${script.name}" in My scripts.`);
+  };
+
+  const copyAgentInstructions = async () => {
+    if (await copyText(AGENT_INSTRUCTIONS)) flash("Copied: paste it into your agent's chat.");
+    else flash("Could not copy to the clipboard.");
+  };
 
   const exportCurrent = () => {
     const d = docRef.current;
@@ -509,14 +573,17 @@ export default function App() {
 
   const remove = async () => {
     if (!savedSource) return;
+    const name = savedSource.name || "Untitled";
     const ok = await askConfirm({
       title: "Delete script",
-      message: `Delete "${savedSource.name || "Untitled"}" from My scripts? This cannot be undone; export it first to keep a copy.`,
+      message: inFile
+        ? `Delete "${name}" from this file? It is gone for everyone who opens the file.`
+        : `Delete "${name}" from My scripts? This cannot be undone; export it first to keep a copy.`,
       confirmLabel: "Delete",
       danger: true,
     });
     if (!ok) return;
-    send({ type: "scripts-delete", id: savedSource.id });
+    send(inFile ? { type: "file-scripts-delete", id: savedSource.id } : { type: "scripts-delete", id: savedSource.id });
     load(EMPTY);
   };
 
@@ -590,6 +657,7 @@ export default function App() {
         running={running}
         stopping={stopping}
         canSave={connected && (dirty || !savedSource)}
+        saveTo={inFile ? "file" : "mine"}
         menu={[
           { id: "import", label: "Import scripts…", disabled: !connected, onSelect: () => importInput.current?.click() },
           { id: "export", label: "Export this script", onSelect: exportCurrent },
@@ -599,6 +667,9 @@ export default function App() {
             disabled: scripts.length === 0,
             onSelect: exportAll,
           },
+          inFile
+            ? { id: "save-mine", label: "Save a copy in My scripts", disabled: !connected, onSelect: saveToMine }
+            : { id: "save-file", label: "Save a copy in this file", disabled: !connected, onSelect: saveToFile },
           { id: "delete", label: "Delete this script", danger: true, disabled: !connected || !savedSource, onSelect: remove },
         ]}
         onName={(name) => setDoc({ ...doc, name })}
@@ -639,6 +710,8 @@ export default function App() {
       {menuOpen && (
         <Sidebar
           scripts={scripts}
+          fileScripts={fileScripts}
+          onAgentInstructions={() => void copyAgentInstructions()}
           examples={EXAMPLES}
           currentId={doc.sourceId}
           dirty={dirty}
