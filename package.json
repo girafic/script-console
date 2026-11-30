@@ -1,0 +1,34 @@
+{
+  "name": "script-console-penpot-plugin",
+  "description": "A scripting console for Penpot: write JavaScript or TypeScript against the plugin API and run it on the open file.",
+  "version": "0.1.0",
+  "type": "module",
+  "author": "Stas Haas",
+  "license": "MPL-2.0",
+  "scripts": {
+    "dev": "node scripts/build-dts.mjs && (vite build --watch & vite preview)",
+    "build": "node scripts/build-dts.mjs && tsc && vite build",
+    "build:prod": "node scripts/build-dts.mjs && tsc && vite build --mode production --minify",
+    "preview": "vite preview",
+    "test": "bun test src",
+    "e2e": "node scripts/e2e/devenv.mjs"
+  },
+  "dependencies": {
+    "@penpot/plugin-styles": "^1.6.0",
+    "@penpot/plugin-types": "^1.6.0",
+    "acorn": "^8.19.0",
+    "acorn-walk": "^8.3.5",
+    "fflate": "^0.8.3",
+    "monaco-editor": "^0.58.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.3.0",
+    "playwright-core": "1.62.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

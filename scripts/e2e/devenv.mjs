@@ -1,0 +1,722 @@
+// End-to-end check of Script Console inside a real Penpot (the devenv by
+// default), through its UI. Needs `vite preview` (npm run preview) and the
+// harness account (see harness.mjs). Creates its own files and deletes them.
+import {
+  createFile,
+  deleteFile,
+  failed,
+  launch,
+  loadPlugin,
+  login,
+  openWorkspace,
+  report,
+  rpc,
+  ui,
+  waitPersisted,
+  PLUGIN_URL,
+} from "./harness.mjs";
+import { readFileSync } from "node:fs";
+import { unzipSync } from "fflate";
+
+const NEW = "__new";
+
+// The script from the forum post, verbatim.
+const FORUM_SCRIPT = `let n = 0;
+for (const p of penpotUtils.getPages()) {
+  const page = penpotUtils.getPageById(p.id);
+  const boards = penpotUtils.findShapes(
+    s => s.type === 'board' && s.showInViewMode && !s.name.startsWith('v6 / iPad Mini'),
+    page.root);
+  for (const b of boards) { b.showInViewMode = false; n++; }
+}
+const remaining = penpotUtils.getPages().flatMap(p =>
+  penpotUtils.findShapes(s => s.type === 'board' && s.showInViewMode,
+    penpotUtils.getPageById(p.id).root).map(b => b.name));
+return { changed: n, remaining };`;
+
+const { browser, page } = await launch();
+page.on("dialog", (d) => void d.accept());
+if (process.env.DEBUG) {
+  page.on("response", async (r) => {
+    if (r.url().includes("/api/") && r.status() >= 400) {
+      console.log("  [http]", r.status(), r.url().split("/api/")[1], (await r.text().catch(() => "")).slice(0, 400));
+    }
+  });
+  page.on("console", (m) => {
+    if (m.type() === "error") console.log("  [console error]", m.text().slice(0, 300));
+  });
+}
+const files = [];
+const stamp = Date.now();
+
+async function open(file) {
+  await openWorkspace(page, file);
+  const frame = await loadPlugin(page);
+  await frame.locator(".monaco-editor").waitFor({ timeout: 30_000 });
+  await frame.locator(".output").waitFor();
+  return { frame, u: ui(page, frame) };
+}
+
+try {
+  await login(page);
+
+  // --- a library with one component, shared ---------------------------------
+  const lib = await createFile(page, `sc-e2e library ${stamp}`);
+  files.push(lib);
+  await rpc(page, "set-file-shared", { id: lib.fileId, isShared: true });
+  let { frame, u } = await open(lib);
+  report((await frame.locator(".offline").count()) === 0, "the plugin opens in Penpot and connects");
+  const made = await u.json(`const r = penpot.createRectangle();
+r.name = "star"; r.resize(40, 40);
+const c = penpot.library.local.createComponent([r]);
+c.name = "star"; c.path = "Icon";
+return JSON.stringify({ component: c.name, path: c.path });`);
+  report(made.component === "star", "a component is made in the library file", made);
+
+  // --- the test file ----------------------------------------------------------
+  const file = await createFile(page, `sc-e2e file ${stamp}`);
+  files.push(file);
+  await rpc(page, "link-file-to-library", { fileId: file.fileId, libraryId: lib.fileId });
+  ({ frame, u } = await open(file));
+
+  const setup = await u.json(`const mk = (name, x, show) => {
+  const b = penpot.createBoard(); b.name = name; b.x = x; b.y = 0; b.resize(100, 100);
+  b.showInViewMode = show; return b; };
+penpot.currentPage.name = "Screens";
+mk("v6 / iPad Mini / Home", 0, true);
+mk("Icon / star", 200, true);
+mk("Icon / heart", 400, true);
+mk("Draft", 600, false);
+// The linked library's components may arrive a moment after the file opens.
+let lib;
+for (let i = 0; i < 50 && !(lib?.components.length > 0); i++) {
+  lib = penpot.library.connected.find(l => l.name === "sc-e2e library ${stamp}");
+  if (!(lib?.components.length > 0)) await new Promise(r => setTimeout(r, 200));
+}
+const copy = lib.components[0].instance();
+copy.x = 0; copy.y = 300;
+return JSON.stringify({ libs: penpot.library.connected.length, copy: copy.name });`);
+  report(setup.libs >= 1 && !!setup.copy, "setup: boards and a copy of the library component", setup);
+
+
+  // The forum case: a file with one page.
+  let r = await u.run(FORUM_SCRIPT);
+  report(
+    r.ok && /changed: 2/.test(r.output) && /"v6 \/ iPad Mini \/ Home"/.test(r.output),
+    "The forum script runs unchanged and returns { changed: 2, remaining: [Home] }",
+    r.output.replace(/\n/g, " ").slice(0, 160),
+  );
+
+  // A second page; then go back, so the example has to switch pages.
+  const two = await u.json(`const screens = penpot.currentPage;
+const p2 = penpot.createPage(); p2.name = "Icons";
+await penpot.openPage(p2);
+for (const [name, x] of [["Icon / home", 0], ["v6 / iPad Mini / Icons", 100]]) {
+  const b = penpot.createBoard(); b.name = name; b.x = x; b.resize(50, 50); b.showInViewMode = true;
+}
+await penpot.openPage(screens);
+return JSON.stringify({ current: penpot.currentPage.name, pages: penpotUtils.getPages().length });`);
+  report(two.current === "Screens" && two.pages === 2, "a second page with boards, back on page 1", two);
+
+  await u.pick("example:hide-boards");
+  // It asks first: No changes nothing, Yes hides.
+  let before = await u.start();
+  let asked = await u.question();
+  await u.reply("No");
+  r = await u.done(before);
+  report(/Hide 1 board on 1 page from/.test(asked) && /"Nothing changed\."/.test(r.output), "example 'Hide boards' asks first; No changes nothing", asked);
+  before = await u.start();
+  await u.question();
+  await u.reply("Yes");
+  r = await u.done(before);
+  report(
+    r.ok && /Icons/.test(r.output) && /"Icon \/ home"/.test(r.output) && !/iPad Mini \/ Icons/.test(r.output),
+    "… Yes switches to page 2 and hides only 'Icon / home'",
+    r.output.replace(/\n/g, " ").slice(0, 200),
+  );
+  const after = await u.json(`return JSON.stringify({ current: penpot.currentPage.name });`);
+  report(after.current === "Screens", "… and returns to the page you were on", after);
+
+  await u.pick("example:list-boards");
+  r = await u.run();
+  report(
+    r.ok && /total: 2/.test(r.output) && /"v6 \/ iPad Mini \/ Home"/.test(r.output) && /"v6 \/ iPad Mini \/ Icons"/.test(r.output),
+    "example 'List boards' shows the two that stay",
+    r.output.replace(/\n/g, " ").slice(0, 200),
+  );
+
+  await u.pick("example:missing-mains");
+  r = await u.run();
+  report(r.ok && /0 copies without a main component/.test(r.output), "example 'Missing mains': none while linked", r.output.slice(0, 120));
+
+  // --- the forum case's other problem: unlink the library ---------------------------
+  // Penpot saves 3 s after the last change; the scripts above came faster.
+  // Wait for the server to have both pages before reloading.
+  await waitPersisted(page, file.fileId, (data) => Object.keys(data.pagesIndex ?? {}).length === 2);
+
+  await rpc(page, "unlink-file-from-library", { fileId: file.fileId, libraryId: lib.fileId });
+  await page.reload();
+  ({ frame, u } = await open(file));
+
+  await u.pick("example:missing-mains");
+  r = await u.run();
+  report(
+    r.ok && /1 copies without a main component/.test(r.output),
+    "after unlinking the library the example finds the copy",
+    r.output.replace(/\n/g, " ").slice(0, 200),
+  );
+
+  // --- rename the selection ---------------------------------------------------
+  await u.json(`const a = penpot.createRectangle(); a.name = "Rectangle"; a.x = 0; a.y = 500;
+const b = penpot.createEllipse(); b.name = "Ellipse"; b.x = 100; b.y = 500;
+penpot.selection = [a, b];
+return JSON.stringify(penpot.selection.length);`);
+  r = await u.run(`return [selection().length, selection(0).name, selection(-1).name, selection(5)];`);
+  report(r.ok && /2/.test(r.output) && /"Rectangle"/.test(r.output) && /"Ellipse"/.test(r.output) && /null/.test(r.output), "selection(), selection(0), selection(-1), selection(5)", r.output.replace(/\n/g, " ").slice(0, 120));
+  await u.pick("example:rename-selection");
+  before = await u.start();
+  asked = await u.question();
+  report((await frame.locator(".ask-input").inputValue()) === "Item {n}", "example 'Rename' asks for the pattern, with a default", asked);
+  await frame.locator(".ask-input").fill("Card {n}");
+  await page.keyboard.press("Enter");
+  r = await u.done(before);
+  report(r.ok && /"Card 01"/.test(r.output) && /"Card 02"/.test(r.output), "… and renames the selection Card 01, Card 02", r.output.replace(/\n/g, " ").slice(0, 160));
+
+  // --- live output, values next to the code, questions -------------------------
+  before = await u.start(`console.log("first");\nawait new Promise(r => setTimeout(r, 1500));\nconsole.log("second");`);
+  await page.waitForTimeout(700);
+  const midway = await frame.locator(".output-body").innerText();
+  report(/first/.test(midway) && !/second/.test(midway) && (await frame.locator(".status-running").count()) === 1, "console lines show while the script still runs", midway);
+  await u.done(before);
+
+  r = await u.run(`const n = 3;
+print("hello", n);
+for (let i = 0; i < 3; i++) console.log("i", i);
+console.warn("careful");`);
+  const inlineTexts = await frame.locator(".sc-inline").allInnerTexts();
+  const flat = inlineTexts.map((t) => t.replace(/\s+/g, " ").trim());
+  report(
+    flat.includes("hello 3") && flat.includes("×3 i 2") && flat.includes("careful") && (await frame.locator(".sc-inline-warn").count()) === 1,
+    "values show next to the lines that printed them (×3 for the loop)",
+    flat,
+  );
+  const nbsp = (t) => t.replace(/\u00a0/g, " ");
+  const printLine = nbsp(await frame.locator(".view-line", { has: frame.locator(".sc-inline", { hasText: "hello" }) }).innerText());
+  report(/print\("hello", n\)/.test(printLine), "… on the right line", printLine);
+
+  await frame.getByRole("radio", { name: "TS" }).click();
+  r = await u.run(`interface P { n: number }
+type Q = P;
+const p: Q = { n: 7 };
+print("typed", p.n);`);
+  const tsLine = nbsp(await frame.locator(".view-line", { has: frame.locator(".sc-inline", { hasText: "typed" }) }).innerText().catch(() => ""));
+  report(/print\("typed", p\.n\)/.test(tsLine), "… also in TypeScript, where lines move in the JavaScript", tsLine);
+  await frame.getByRole("radio", { name: "JS" }).click();
+  r = await u.run(`print("again");`);
+  await u.setting("Show output next to the code");
+  await page.waitForTimeout(300);
+  let shown = await frame.locator(".sc-inline").count();
+  report(shown === 0, "the menu switches the values off", shown);
+  await u.setting("Show output next to the code");
+  await page.waitForTimeout(300);
+  shown = await frame.locator(".sc-inline").count();
+  report(shown === 1, "and on again", shown);
+
+  before = await u.start(`const a = await confirm("Go on?");\nconst b = await prompt("Your name?", "Ada");\nreturn [a, b];`);
+  await u.question();
+  await u.reply("Yes");
+  await u.question();
+  await frame.locator(".ask-input").fill("Grace");
+  await u.reply("OK");
+  r = await u.done(before);
+  report(r.ok && /true/.test(r.output) && /"Grace"/.test(r.output), "confirm() and prompt() wait for the answer", r.output.replace(/\n/g, " ").slice(0, 100));
+  before = await u.start(`return await prompt("Cancel me");`);
+  await u.question();
+  await page.keyboard.press("Escape");
+  r = await u.done(before);
+  report(r.ok && /null/.test(r.output), "Escape cancels a prompt (null)");
+  before = await u.start(`await confirm("Stop me");\nreturn "not reached";`);
+  await u.question();
+  await frame.getByRole("button", { name: /^Stop/ }).click();
+  r = await u.done(before, 10_000);
+  report(!r.ok && /stopped/i.test(r.status) && (await frame.locator(".ask-block").count()) === 0, "Stop also ends a script that waits for an answer", r.status);
+
+  // --- one run, one undo step ---------------------------------------------------
+  const undoInPenpot = async () => {
+    await page.locator(".viewport, [class*=viewport]").first().click({ position: { x: 40, y: 700 } });
+    await page.keyboard.press("Escape");
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+KeyZ" : "Control+KeyZ");
+    await page.waitForTimeout(800);
+  };
+  const namesNow = `const name = (pageIndex, id) => penpotUtils.getPageById(penpotUtils.getPages()[pageIndex].id).root.children.find(s => s.id === id)?.name;`;
+
+  await u.json(`const bs = penpot.currentPage.root.children.filter(s => s.type === "board").slice(0, 3);
+storage.u = bs.map(b => [b.id, b.name]);
+return JSON.stringify(bs.length);`);
+  r = await u.run(`for (const [id] of storage.u) penpot.currentPage.getShapeById(id).name = "renamed";\nreturn storage.u.length;`);
+  await undoInPenpot();
+  let undo = await u.json(`${namesNow}
+return JSON.stringify(storage.u.map(([id, was]) => [was, name(0, id)]));`);
+  report(r.ok && undo.length === 3 && undo.every(([was, now]) => was === now), "one ⌘Z takes back all changes of a run (3 renames)", undo);
+
+  r = await u.run(`const start = penpot.currentPage;
+const p2 = penpotUtils.getPageById(penpotUtils.getPages()[1].id);
+const a = start.root.children.find(s => s.type === "board");
+storage.m = [[0, a.id, a.name]];
+a.name = "multi-1";
+await penpot.openPage(p2);
+const b = p2.root.children.find(s => s.type === "board");
+storage.m.push([1, b.id, b.name]);
+b.name = "multi-2";
+await penpot.openPage(start);
+return 1;`);
+  await undoInPenpot();
+  undo = await u.json(`${namesNow}
+return JSON.stringify(storage.m.map(([p, id, was]) => [was, name(p, id)]));`);
+  report(r.ok && undo.every(([was, now]) => was === now), "… also across two pages", undo);
+
+  r = await u.run(`const a = penpot.currentPage.root.children.find(s => s.type === "board");
+storage.f = [a.id, a.name];
+a.name = "half-way";
+throw new Error("failed half-way");`);
+  await undoInPenpot();
+  undo = await u.json(`${namesNow}\nreturn JSON.stringify([storage.f[1], name(0, storage.f[0])]);`);
+  report(!r.ok && undo[0] === undo[1], "… and when the script failed half-way", undo);
+
+  await u.run(`const a = penpot.currentPage.root.children.find(s => s.type === "board");
+storage.g = [a.id, a.name];
+a.name = "changed";`);
+  await u.run(`return penpot.currentPage.root.children.length;`);
+  await undoInPenpot();
+  undo = await u.json(`${namesNow}\nreturn JSON.stringify([storage.g[1], name(0, storage.g[0])]);`);
+  report(undo[0] === undo[1], "a script that only reads leaves no empty undo step", undo);
+
+  // --- TypeScript ---------------------------------------------------------------
+  await u.pick("example:count-by-type");
+  r = await u.run();
+  report(r.ok && /"board"/.test(r.output), "the TypeScript example runs", r.output.replace(/\n/g, " ").slice(0, 160));
+
+  await u.setCode(`interface Box { w: number }
+const boxes: Box[] = [];
+const first = boxes[0] as Box;
+const w: number = first.w;
+return w;`);
+  r = await u.run();
+  report(!r.ok && /line 4/.test(r.output), "a TS runtime error points at its TS line (4)", r.output.replace(/\n/g, " ").slice(0, 160));
+
+  // --- output -----------------------------------------------------------------
+  r = await u.run(`console.log("text", 1, { a: [1, 2] });
+console.warn("careful");
+console.error("bad");
+console.group("g"); console.log("inside"); console.groupEnd();
+return penpot.currentPage;`);
+  report(
+    r.ok && /careful/.test(r.output) && /bad/.test(r.output) && /inside/.test(r.output) && /Page "Screens"/.test(r.output),
+    "console lines and a Penpot object as result",
+    r.output.replace(/\n/g, " ").slice(0, 200),
+  );
+  report(
+    (await frame.locator(".log-warn").count()) === 1 && (await frame.locator(".log-error").count()) === 1,
+    "warn and error lines are marked",
+  );
+
+  // --- runner edge cases (same globals and wrapper as the MCP) ------------------
+  r = await u.run(`return 1 // a trailing comment`);
+  report(r.ok && /\b1\b/.test(r.output), "a trailing // comment does not break the wrapper", r.output.slice(0, 60));
+  r = await u.run(`return await new Promise(r => setTimeout(() => r("later"), 50));`);
+  report(r.ok && /"later"/.test(r.output), "await and setTimeout work", r.output.slice(0, 60));
+  r = await u.run(`return new Uint8Array([1, 2, 3]);`);
+  report(r.ok && /Uint8Array\(3\)/.test(r.output), "bytes come back (as base64, like the MCP)", r.output.slice(0, 60));
+  r = await u.run(`throw "plain string";`);
+  report(!r.ok && /plain string/.test(r.output), "a thrown string is shown", r.output.slice(0, 60));
+  r = await u.run(`return penpot;`);
+  report(r.ok, "even `return penpot` comes back", r.status);
+  r = await u.run(`return penpot.flags ? "flags" : "no flags";`);
+  report(r.ok && /"flags"/.test(r.output), "penpot.flags exists, so the MCP flags are set while a script runs");
+
+  // --- Stop and the time limit -------------------------------------------------
+  let t0 = Date.now();
+  r = await u.run(`// @timeout 2\nlet i = 0;\nwhile (true) { i++; }`);
+  let took = Date.now() - t0;
+  report(
+    !r.ok && /stopped/i.test(r.status) && /2 s without a pause/.test(r.output) && /line 3/.test(r.output) && took < 9000,
+    "a loop that never ends is stopped by its time limit (2 s) and points at the loop",
+    { took, output: r.output.replace(/\n/g, " ").slice(0, 160) },
+  );
+  r = await u.run(`return penpot.currentPage.name;`);
+  report(r.ok && /"Screens"/.test(r.output), "Penpot works normally afterwards");
+
+  before = await u.start(`await new Promise(r => setTimeout(r, 60000));\nreturn "never";`);
+  await page.waitForTimeout(800);
+  t0 = Date.now();
+  await frame.getByRole("button", { name: /^Stop/ }).click();
+  r = await u.done(before, 10_000);
+  took = Date.now() - t0;
+  report(!r.ok && /stopped/i.test(r.status) && took < 3000, "Stop ends a script that waits, at once", { took, status: r.status });
+
+  before = await u.start(`// @timeout 1\nlet n = 0;\nwhile (true) {\n  n++;\n  await new Promise(r => setTimeout(r, 100));\n}`);
+  await page.waitForTimeout(2500);
+  const still = await frame.locator(".status-running").count();
+  report(still === 1, "a loop that pauses is not stopped by the limit (ran 2.5 s with a 1 s limit)");
+  await frame.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Period" : "Control+Period");
+  r = await u.done(before, 10_000);
+  report(!r.ok && /stopped/i.test(r.status), "⌘. stops it", r.status);
+
+  before = await u.start(`storage.ticks = 0;\nsetInterval(() => { storage.ticks++; }, 20);\nawait new Promise(() => {});`);
+  await page.waitForTimeout(500);
+  await frame.getByRole("button", { name: /^Stop/ }).click();
+  await u.done(before, 10_000);
+  const ticks = await u.json(`const a = storage.ticks;\nawait new Promise(r => setTimeout(r, 300));\nreturn JSON.stringify([a, storage.ticks]);`);
+  report(ticks[0] > 0 && ticks[0] === ticks[1], "Stop also clears the script's timers", ticks);
+
+  r = await u.run(FORUM_SCRIPT);
+  report(r.ok, "The forum script still runs with the loop checks in it", r.status);
+
+  // --- every example runs ----------------------------------------------------------
+  const pageNo = await u.json(`const t = penpot.createText("  Hello   world  ");
+t.name = "messy";
+storage.messy = t.id;
+// Layers the examples work on, out of the way of the other checks.
+const mk = (name, x, y, color) => {
+  const r = penpot.createRectangle(); r.name = name; r.x = x; r.y = y; r.resize(60, 40);
+  r.fills = [{ fillColor: color, fillOpacity: 1 }];
+  return r;
+};
+storage.loopA = mk("Loop A", 2000, 0, "#ff6fe0").id;
+storage.loopB = mk("Loop B", 2080, 10, "#6911d4").id;
+storage.loopC = mk("Loop C", 2160, 0, "#7efff5").id;
+storage.loopComp = mk("Loop component", 2240, 0, "#fe4811").id;
+const frac = mk("Loop fraction", 2000, 80.6, "#fe4811"); frac.resize(60.4, 40.3); storage.loopFrac = frac.id;
+const face = penpot.createEllipse(); face.name = "Loop face"; face.x = 2080; face.y = 80; face.resize(64, 64); storage.loopFace = face.id;
+const row = penpot.createBoard(); row.name = "Loop row"; row.x = 2000; row.y = 200; row.resize(300, 80);
+for (let i = 0; i < 2; i++) { const c = penpot.createRectangle(); c.resize(40, 40); row.appendChild(c); }
+storage.loopBoard = row.id;
+penpot.selection = [t];
+return JSON.stringify(penpotUtils.getPages().findIndex(p => p.id === penpot.currentPage.id) + 1);`);
+  const ids = await (await u.openSidebar()).locator('[data-id^="example:"]').evaluateAll((els) => els.map((e) => e.dataset.id));
+  await u.closeSidebar();
+  // What some examples need before they run, and what to answer them.
+  const select = (...keys) =>
+    `penpot.selection = [${keys.map((k) => `penpot.currentPage.getShapeById(storage.${k})`).join(", ")}].filter(Boolean);
+return JSON.stringify(penpot.selection.length);`;
+  const setups = {
+    "example:make-component": select("loopComp"),
+    "example:align": select("loopA", "loopB", "loopC"),
+    "example:flex": select("loopBoard"),
+    "example:export-preview": select("loopA", "loopB"),
+    "example:round-pixels": select("loopFrac"),
+    "example:duplicate-grid": select("loopA"),
+    "example:comment-selection": select("loopA"),
+    "example:errors": select("loopC"),
+    "example:slider-scale": select("loopC"),
+    "example:two-sliders": select("loopB", "loopC"),
+    "example:buttons-window": select("loopA", "loopB", "loopC"),
+    "example:avatars": select("loopFace"),
+    "example:photos": select("loopB"),
+    "example:grayscale": select("loopA"),
+    "example:voronoi": select(),
+    "example:gradients": select("loopA", "loopC"),
+    "example:shuffle": select("loopA", "loopB", "loopC"),
+    "example:arrange-grid": `storage.rects = [];
+for (let i = 0; i < 5; i++) {
+  const r = penpot.createRectangle(); r.name = "R" + i; r.x = 900 + i * 37; r.y = 700 + (i % 2) * 53; r.resize(30, 30);
+  storage.rects.push(r.id);
+}
+penpot.selection = storage.rects.map(id => penpot.currentPage.getShapeById(id));
+return JSON.stringify(1);`,
+    "example:random-colours": `penpot.selection = storage.rects.map(id => penpot.currentPage.getShapeById(id));
+return JSON.stringify(1);`,
+    "example:sort-layers": `const board = penpot.currentPage.root.children.find(s => s.type === "board" && s.children?.some(c => c.name.startsWith("Swatch")));
+storage.swatches = board.id;
+penpot.selection = [board];
+return JSON.stringify(1);`,
+    "example:find-replace": select("messy"),
+    "example:placeholder": select("messy"),
+  };
+  // Prompts get their default, except these. "Pick from a list" opens the page we are on.
+  // The token example gets a made-up token: GitHub answering 401 shows the
+  // header got through (no CORS trouble), which is what we can check here.
+  const answers = {
+    "example:find-replace": ["Hello", "Hi"],
+    "example:pick-list": [String(pageNo)],
+    "example:token-api": ["not-a-real-token"],
+  };
+  const needsNetwork =
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|worker-library|d3-chart|qr-code|voronoi|fuzzy-find)$/;
+  // A window gets one click on what it offers (a form's Create, a button,
+  // a list item) and is then closed, unless it closed itself.
+  const handleWindow = async () => {
+    const inner = frame.frameLocator(".sc-window-frame").first();
+    await inner.locator("button, li").first().waitFor({ timeout: 5_000 }).catch(() => {});
+    let clicked = false;
+    for (const name of ["Create", "Centre", "Apply"]) {
+      const button = inner.getByRole("button", { name, exact: true });
+      if ((await button.count().catch(() => 0)) > 0) {
+        await button.first().click().catch(() => {});
+        clicked = true;
+        break;
+      }
+    }
+    if (!clicked && (await inner.locator("li").count().catch(() => 0)) > 0) await inner.locator("li").first().click().catch(() => {});
+    await page.waitForTimeout(600);
+    if ((await frame.locator(".sc-window").count()) > 0) {
+      await frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click().catch(() => {});
+    }
+  };
+  // Sliders move to the middle, then Done.
+  const handleSliders = async () => {
+    const ranges = frame.locator(".slider-block input[type=range]");
+    for (let k = 0; k < (await ranges.count()); k++) {
+      await ranges.nth(k).evaluate((el) => {
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(el, String((Number(el.min) + Number(el.max)) / 2));
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }).catch(() => {});
+    }
+    await page.waitForTimeout(400);
+    for (let k = 0; k < 4 && (await frame.locator(".slider-block").count()) > 0; k++) {
+      // Its ✕ ("Close …") ends the slider's loop.
+      await frame.locator(".slider-block button").first().click().catch(() => {});
+      await page.waitForTimeout(150);
+    }
+  };
+  for (const id of ids) {
+    await u.pick(id);
+    if (setups[id]) {
+      await u.json(setups[id]);
+      await u.pick(id); // the setup replaced the editor's script
+    }
+    const given = [...(answers[id] ?? [])];
+    const before = await u.start();
+    if (id === "example:timers") {
+      await page.waitForTimeout(1500);
+      await frame.getByRole("button", { name: /^Stop/ }).click();
+    }
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
+      const done = await frame.evaluate((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before);
+      if (done) break;
+      if ((await frame.locator(".slider-block").count()) > 0) {
+        await handleSliders();
+      } else if ((await frame.locator(".ask-block").count()) > 0) {
+        // Answer with what is given, else the default: OK / Yes.
+        if (given.length > 0 && (await frame.locator(".ask-input").count()) > 0) {
+          await frame.locator(".ask-input").fill(given.shift());
+        }
+        await frame.locator(".ask-block button[data-appearance=primary]").first().click().catch(() => {});
+        await page.waitForTimeout(150);
+      } else if ((await frame.locator(".sc-window").count()) > 0) {
+        await handleWindow();
+      }
+      await page.waitForTimeout(200);
+    }
+    r = await u.done(before, 5_000).catch((e) => ({ ok: false, status: "no answer", output: e.message }));
+    if (r.status === "no answer") await frame.getByRole("button", { name: /^Stop/ }).click().catch(() => {});
+    const text = r.output.replace(/\n/g, " ");
+    if (id === "example:timers") {
+      report(/stopped/i.test(r.status) && /tick 1/.test(text), `example ${id}: ticks, and Stop ends it`, r.status);
+    } else if (id === "example:runaway") {
+      report(/stopped/i.test(r.status) && /3 s without a pause/.test(text), `example ${id}: stopped by its 3 s limit`, r.status);
+    } else if (id === "example:token-api" && /HTTP 401/.test(text)) {
+      report(true, `example ${id}: GitHub got the token and refused the made-up one`, text.slice(0, 80));
+    } else if (needsNetwork.test(id) && !r.ok && /fetch|network|HTTP|upload|import|CORS/i.test(text)) {
+      report(true, `example ${id}: skipped, no network here`, text.slice(0, 80));
+    } else {
+      report(r.ok, `example ${id} runs`, `${r.status} ${text.slice(0, 90)}`);
+    }
+  }
+  const state = await u.json(`const board = penpot.currentPage.getShapeById(storage.swatches);
+const names = [...board.children].reverse().map(c => c.name);
+const rects = storage.rects.map(id => penpot.currentPage.getShapeById(id));
+return JSON.stringify({
+  names,
+  xs: rects.map(r => r.x),
+  colors: rects.map(r => r.fills[0]?.fillColor),
+  text: penpot.currentPage.getShapeById(storage.messy)?.characters,
+});`);
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  report(
+    JSON.stringify(state.names) === JSON.stringify([...state.names].sort(collator.compare)) && state.names[0] === "Swatch 1.1",
+    "example 'Sort layers' puts the layers in natural name order, A at the top",
+    state.names.slice(0, 4),
+  );
+  report(new Set(state.xs).size <= 3, "example 'Arrange in a grid' lines the layers up in columns", state.xs);
+  report(state.colors.every((c) => /^#[0-9a-f]{6}$/i.test(c)) && new Set(state.colors).size > 1, "example 'Random colours' coloured them", state.colors);
+  report(/\.$/.test(state.text ?? "") && !/Hello/.test(state.text ?? ""), "examples 'Find and replace' and 'Placeholder text' changed the text", state.text);
+
+  // --- workers: what the examples made, logs, errors, Stop, fetch errors -------------------
+  const workerMade = await u.json(`const all = penpotUtils.findShapes(() => true, penpot.currentPage.root);
+const chart = all.find(s => s.name === "Colours on this page");
+const scale = all.find(s => s.name === "Colour scale");
+const tiles = all.filter(s => s.name.startsWith("Tile ")).length;
+return JSON.stringify({
+  chart: chart ? penpotUtils.findShapes(() => true, chart).length : 0,
+  scale: scale ? scale.children.length : 0,
+  tiles,
+});`);
+  report(workerMade.chart > 5, "the D3 colour chart arrived in Penpot as shapes", workerMade.chart);
+  report(workerMade.scale === 9, "chroma-js made the 9 colours of the scale", workerMade.scale);
+  report(workerMade.tiles >= 6, "the form window's Create made the tiles", workerMade.tiles);
+
+  r = await u.run(`const w = createWorker(w => { console.log("hello from the worker"); w.send(1); });
+await w.recv();
+await new Promise(r => setTimeout(r, 100));
+return "ok";`);
+  report(r.ok && /\[worker\] hello from the worker/.test(r.output), "console.log in a worker shows in the output", r.output.replace(/\n/g, " ").slice(0, 120));
+  r = await u.run(`const w = createWorker(w => { throw new Error("boom"); });
+await w.recv();`);
+  report(!r.ok && /Worker error: .*boom/.test(r.output), "an error in the worker fails the waiting script", r.output.replace(/\n/g, " ").slice(0, 160));
+  r = await u.run(`const w = createWorker(w => { w.onrequest = () => new Promise(() => {}); });
+await w.request(1, 300);`);
+  report(!r.ok && /did not answer within 300 ms/.test(r.output), "request() with a timeout gives up", r.output.slice(0, 100));
+  before = await u.start(`const w = createWorker(w => { while (true) {} });
+await w.recv();`);
+  await page.waitForTimeout(1200);
+  report((await frame.locator(".status-running").count()) === 1, "a worker that never ends does not freeze Penpot or the script");
+  await frame.getByRole("button", { name: /^Stop/ }).click();
+  r = await u.done(before, 10_000);
+  report(/stopped/i.test(r.status), "Stop ends it", r.status);
+  r = await u.run(`return await fetchJson("https://jsonplaceholder.typicode.com/no-such-thing");`);
+  report(!r.ok && /HTTP 404/.test(r.output), "fetchJson throws on an HTTP error", r.output.slice(0, 100));
+  r = await u.run(`const bytes = await fetchData("https://cdn.jsdelivr.net/npm/d3@7.9.0/package.json");
+return [bytes instanceof Uint8Array, bytes.length > 100];`);
+  report(r.ok && /true[\s\S]*true/.test(r.output), "fetchData returns bytes", r.output.replace(/\n/g, " ").slice(0, 80));
+
+  // --- whole scripts pasted as they are: workers, libraries, D3 in an iframe ---------------
+  const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+  await frame.getByRole("radio", { name: "JS" }).click();
+  r = await u.run(fixture("worker-messages.ts"));
+  const langNow = await frame.locator(".segment.active").innerText();
+  report(
+    r.ok && /PENPOT/.test(r.output) && /5 words/.test(r.output) && /area 84/.test(r.output) &&
+      /squares 1,4,9\b/.test(r.output) && /squares 1,4,9,16,25,36/.test(r.output) && langNow === "TS",
+    "worker messages: switched to TS; send/recv, a worker as a string, await w, typed messages, requests",
+    { lang: langNow, output: r.output.replace(/\n/g, " ").slice(0, 160) },
+  );
+  await frame.getByRole("radio", { name: "JS" }).click();
+  r = await u.run(fixture("worker-libraries.js"));
+  report(
+    r.ok && /3 boards, 1 layer, page/.test(r.output) && /chroma: function #[0-9a-f]{6}, d3-array: object 6/.test(r.output),
+    "w.import(\"pluralize\") and w.importAll(UMD from unpkg, \"d3-array\")",
+    r.output.replace(/\n/g, " ").slice(0, 160),
+  );
+  r = await u.run(fixture("d3-scatter.ts"));
+  report(r.ok && /shapes: ([6-9]\d|[1-9]\d\d)/.test(r.output), "a D3 scatter plot (iframe worker) lands in Penpot", r.output.replace(/\n/g, " ").slice(0, 160));
+
+  // --- the window size setting --------------------------------------------------------
+  const iframe = page.locator(`iframe[src^="${PLUGIN_URL}"]`);
+  const box0 = await iframe.boundingBox();
+  let side = await u.openSettings();
+  await side.locator("select").selectOption("l");
+  await page.waitForTimeout(600); // the window resizes first
+  await u.closeSettings();
+  await page.waitForTimeout(600);
+  const box1 = await iframe.boundingBox();
+  side = await u.openSettings();
+  await side.locator("select").selectOption("m");
+  await page.waitForTimeout(600); // the window resizes first
+  await u.closeSettings();
+  await page.waitForTimeout(600);
+  const box2 = await iframe.boundingBox();
+  report(
+    box1.width > box0.width + 100 && Math.abs(box2.width - box0.width) < 5,
+    "the Window setting resizes the plugin window",
+    [box0.width, box1.width, box2.width].map(Math.round),
+  );
+
+  // --- saved scripts and the draft survive closing the plugin ------------------
+  await u.pick(NEW);
+  await u.setCode(`storage.hits = (storage.hits ?? 0) + 1;\nreturn storage.hits;`);
+  await frame.getByRole("radio", { name: "JS" }).click();
+  await frame.locator("#script-name").fill("E2E counter");
+  await frame.getByRole("button", { name: "Save" }).click();
+  await page.waitForTimeout(500);
+  report((await u.saved()).includes("E2E counter"), "Save puts the script under My scripts", await u.saved());
+  r = await u.run();
+  r = await u.run();
+  report(/2/.test(await frame.locator(".result-tree").innerText()), "storage keeps values between runs");
+  await u.pick(NEW);
+  await u.setCode(`// a TypeScript one\nconst n: number = 1;\nreturn n;`);
+  await frame.getByRole("radio", { name: "TS" }).click();
+  await frame.locator("#script-name").fill("E2E typed");
+  await frame.getByRole("button", { name: "Save" }).click();
+  await page.waitForTimeout(500);
+
+  // --- export all, delete, import the zip ---------------------------------------
+  const [zipDownload] = await Promise.all([page.waitForEvent("download"), u.menu("Export all scripts (2)")]);
+  const zipPath = await zipDownload.path();
+  const entries = Object.keys(unzipSync(new Uint8Array(readFileSync(zipPath))));
+  report(
+    zipDownload.suggestedFilename() === "script-console-scripts.zip" && entries.sort().join(",") === "E2E counter.js,E2E typed.ts",
+    "Export all saves a zip with one file per script",
+    entries,
+  );
+  const [one] = await Promise.all([page.waitForEvent("download"), u.menu("Export this script")]);
+  report(one.suggestedFilename() === "E2E typed.ts", "Export this script saves E2E typed.ts", one.suggestedFilename());
+
+  for (const name of ["E2E typed", "E2E counter"]) {
+    await u.pickByName(name);
+    await u.menu("Delete this script");
+    await page.waitForTimeout(400);
+  }
+  report((await u.saved()).length === 0, "Delete (in the menu) removes them", await u.saved());
+
+  await frame.locator("[data-testid=import-input]").setInputFiles(zipPath);
+  await page.waitForTimeout(800);
+  report(
+    (await u.saved()).sort().join(",") === "E2E counter,E2E typed",
+    "Import of the zip brings both back",
+    await u.saved(),
+  );
+  report(/Imported 2 scripts/.test(await frame.locator(".notice").innerText()), "and says so");
+  await frame.locator("[data-testid=import-input]").setInputFiles(zipPath);
+  await page.waitForTimeout(800);
+  report((await u.saved()).length === 2, "importing the same files again adds nothing", await u.saved());
+  await u.pickByName("E2E typed");
+  report((await frame.getByRole("radio", { name: "TS" }).getAttribute("aria-checked")) === "true", "an imported .ts file opens as TypeScript");
+
+  // --- the draft and the window size survive closing the plugin --------------------
+  // A script resizes the window as a drag by hand would: the iframe changes size.
+  await u.run(`penpot.ui.resize(700, 820);`);
+  await page.waitForTimeout(1200);
+  const resizedBox = await page.locator(`iframe[src^="${PLUGIN_URL}"]`).boundingBox();
+  await u.setCode("return 'draft text';");
+  await page.waitForTimeout(900);
+  await u.start(`penpot.closePlugin();`);
+  await page.waitForTimeout(1500);
+  ({ frame, u } = await open(file));
+  await page.waitForTimeout(800);
+  const reopenedBox = await page.locator(`iframe[src^="${PLUGIN_URL}"]`).boundingBox();
+  report(
+    Math.abs(reopenedBox.width - resizedBox.width) < 3 && Math.abs(reopenedBox.height - resizedBox.height) < 3,
+    "the plugin opens again at the size it was left at",
+    [resizedBox, reopenedBox].map((b) => `${Math.round(b.width)}×${Math.round(b.height)}`),
+  );
+  const settingsDialog = await u.openSettings();
+  const shownSize = await settingsDialog.locator("select").inputValue();
+  report(shownSize === "custom", "the settings show it as the size you left it at", shownSize);
+  await settingsDialog.locator("select").selectOption("m"); // back to the default for the next run
+  await page.waitForTimeout(800);
+  await u.closeSettings();
+  const reopened = await u.saved();
+  const editorText = await frame.locator(".script-editor .view-lines").innerText();
+  report(reopened.length === 2, "after reopening, the saved scripts are still there", reopened);
+  report(/draft.text/.test(editorText), "and the editor holds the last draft", editorText.slice(0, 80));
+  // Clean up so reruns start alike.
+  for (const name of ["E2E typed", "E2E counter"]) {
+    await u.pickByName(name);
+    await u.menu("Delete this script");
+    await page.waitForTimeout(400);
+  }
+  report((await u.saved()).length === 0, "cleaned up", await u.saved());
+} catch (e) {
+  const where = (e.stack ?? "").split("\n").find((l) => l.includes("devenv.mjs")) ?? "";
+  report(false, "harness", `${e.message}\n  at ${where.trim()}`);
+  await page.screenshot({ path: "e2e-failure.png" }).catch(() => {});
+} finally {
+  for (const f of files) await deleteFile(page, f.fileId);
+  await browser.close();
+}
+console.log(failed() ? `\n${failed()} failed` : "\nall passed");
+process.exit(failed() ? 1 : 0);

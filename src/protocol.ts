@@ -1,0 +1,190 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+// Messages between the UI iframe (main.tsx) and the sandbox (plugin.ts).
+// This file holds types only, so importing it never puts code into
+// plugin.js that the UI bundle shares (see vite.config.ts).
+
+/** A value from the sandbox, made safe for postMessage and for display. */
+export type SNode =
+  | { t: "prim"; v: string | number | boolean | null }
+  | { t: "undef" }
+  | { t: "num"; v: "NaN" | "Infinity" | "-Infinity" }
+  | { t: "bigint"; v: string }
+  | { t: "symbol"; v: string }
+  | { t: "fn"; name: string }
+  | { t: "err"; name: string; message: string }
+  | { t: "date"; v: string }
+  | { t: "arr"; cls?: string; items: SNode[]; more?: number }
+  | { t: "obj"; cls?: string; entries: [string, SNode][]; more?: number }
+  /** A Penpot API object (shape, page, component …), shown as its summary. */
+  | { t: "ref"; cls?: string; id?: string; name?: string; type?: string }
+  /** Bytes, as the MCP sends them: base64. */
+  | { t: "bytes"; length: number; base64: string }
+  | { t: "circular" }
+  | { t: "depth" };
+
+export type LogLevel = "log" | "info" | "warn" | "error" | "debug";
+
+export interface LogEntry {
+  level: LogLevel;
+  /** The console method that wrote the line, e.g. "table" or "timeEnd". */
+  method: string;
+  /** Nesting from console.group(). */
+  depth: number;
+  parts: SNode[];
+  /** The line of the code that ran (1-based) that made the call, when known. */
+  line?: number;
+}
+
+/** A question a script asks with `confirm()` or `prompt()`. */
+export interface Ask {
+  askId: number;
+  kind: "confirm" | "prompt";
+  question: string;
+  initial?: string;
+  /** Hide what is typed (a password or token). */
+  secret?: boolean;
+}
+
+export interface RunError {
+  name: string;
+  message: string;
+  /** 1-based line in the code that was sent, when the stack names it. */
+  line?: number;
+  column?: number;
+  stack?: string;
+}
+
+export type Lang = "js" | "ts";
+
+/** How a worker runs: a Web Worker, a hidden iframe with a DOM, or a visible window. */
+export type WorkerMode = "worker" | "iframe" | "window";
+
+export interface WorkerSpec {
+  workerId: number;
+  mode: WorkerMode;
+  /** JavaScript: either a function's source, or the body of one taking `w`. */
+  source: string;
+  isFunction: boolean;
+  /** For iframes and windows: a web page to show instead of a script. */
+  url?: string;
+  title?: string;
+  width?: number;
+  height?: number;
+  x?: number;
+  y?: number;
+}
+
+/** What a worker reports to the script. */
+export type WorkerEvent =
+  | { event: "message"; data: unknown }
+  | { event: "response"; reqId: number; data?: unknown; error?: string }
+  | { event: "log"; level: LogLevel; text: string }
+  | { event: "error"; message: string; line?: number }
+  | { event: "close" };
+
+export interface FetchInit {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string | Uint8Array;
+}
+
+export interface Script {
+  id: string;
+  name: string;
+  lang: Lang;
+  code: string;
+  updatedAt: number;
+}
+
+/** What the editor held when the plugin was closed. */
+export interface Draft {
+  /** The saved script or example it came from, if any. */
+  sourceId: string | null;
+  name: string;
+  lang: Lang;
+  code: string;
+}
+
+export type UiToPlugin =
+  | { type: "ready" }
+  /** `limitMs`: stop the script when it runs this long without a pause; null = never. */
+  | { type: "run"; runId: number; code: string; limitMs: number | null }
+  | { type: "stop"; runId: number }
+  /** The answer to an Ask: true/false for confirm, a string or null for prompt. */
+  | { type: "answer"; runId: number; askId: number; value: boolean | string | null }
+  | { type: "scripts-import"; scripts: Script[] }
+  | { type: "storage-reset" }
+  | ({ type: "worker-event"; workerId: number } & WorkerEvent)
+  | {
+      type: "fetch-result";
+      reqId: number;
+      ok: boolean;
+      status: number;
+      statusText: string;
+      url: string;
+      /** Text or JSON value, or bytes packed as { __bytes: base64 }. */
+      body?: unknown;
+      /** Network or CORS failure: no response at all. */
+      error?: string;
+    }
+  | { type: "resize"; width: number; height: number }
+  /** The plugin window changed size (by hand or by resize); the sandbox stores it. */
+  | { type: "window-resized" }
+  | { type: "input-value"; runId: number; inputId: number; value: number }
+  | { type: "input-close"; runId: number; inputId: number }
+  | { type: "scripts-save"; script: Script }
+  | { type: "scripts-delete"; id: string }
+  | { type: "draft-save"; draft: Draft };
+
+export type PluginToUi =
+  | {
+      type: "init";
+      theme: string;
+      scripts: Script[];
+      draft: Draft | null;
+      storageAvailable: boolean;
+      windowSize: { width: number; height: number } | null;
+    }
+  | { type: "window-size"; width: number; height: number }
+  /** notify()/alert(): a short message in the panel. */
+  | { type: "notify"; runId: number; text: string; level: "info" | "warn" }
+  /** slider(): a control in the panel that feeds values to the script. */
+  | {
+      type: "input-open";
+      runId: number;
+      inputId: number;
+      label: string;
+      min: number;
+      max: number;
+      step: number;
+      value: number;
+    }
+  | { type: "input-close"; runId: number; inputId: number }
+  | { type: "theme"; content: string }
+  | { type: "scripts"; scripts: Script[] }
+  /** Console lines while the script still runs; run-result has them all again. */
+  | { type: "run-log"; runId: number; entries: LogEntry[] }
+  /** "layout": waiting for Penpot before the script starts; "script": running it. */
+  | { type: "run-phase"; runId: number; phase: "layout" | "script" }
+  | ({ type: "ask"; runId: number } & Ask)
+  | ({ type: "worker-create"; runId: number } & WorkerSpec)
+  | { type: "worker-post"; workerId: number; data: unknown }
+  | { type: "worker-request"; workerId: number; reqId: number; data: unknown }
+  | { type: "worker-terminate"; workerId: number }
+  | { type: "worker-frame"; workerId: number; x?: number; y?: number; width?: number; height?: number }
+  | { type: "fetch"; reqId: number; url: string; init: FetchInit; as: "text" | "json" | "bytes" }
+  | {
+      type: "run-result";
+      runId: number;
+      ok: boolean;
+      result?: SNode;
+      log: LogEntry[];
+      error?: RunError;
+      ms: number;
+      warnings: string[];
+    };

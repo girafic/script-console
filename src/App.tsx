@@ -1,0 +1,749 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OutputPanel, type RunView, type SliderInput } from "./components/OutputPanel";
+import { ReferenceView, type ReferenceTarget } from "./components/ReferenceView";
+import { Splitter } from "./components/Splitter";
+import { ConfirmDialog, type ConfirmRequest } from "./components/ConfirmDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { Sidebar } from "./components/Sidebar";
+import { Toolbar } from "./components/Toolbar";
+import { CodeEditor, type CodeEditorHandle, type InlineValue } from "./editor/CodeEditor";
+import { instrument, originalColumn, timeLimitMs, type Insertion } from "./editor/instrument";
+import {
+  compile,
+  editorLine,
+  onOpenDefinition,
+  parsesAsTypeScript,
+  REFERENCE_DOCS,
+  syntaxProblems,
+  type Compiled,
+} from "./editor/monaco";
+import { EXAMPLES, NEW_SCRIPT } from "./examples";
+import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin } from "./protocol";
+import { copyText } from "./ui/clipboard";
+import { WorkerHost } from "./ui/worker-host";
+import { download, fileName, readFiles, zipScripts } from "./ui/files";
+import { clamp, editorOptions, loadSettings, modelOptions, saveSettings, WINDOW_SIZES, type Settings } from "./ui/settings";
+import { inline, toJson } from "./ui/snode";
+
+function send(message: UiToPlugin) {
+  parent.postMessage(message, "*");
+}
+
+/** What the editor holds, and what it held when last loaded or saved. */
+interface Doc {
+  sourceId: string | null;
+  name: string;
+  lang: Lang;
+  code: string;
+}
+
+const EMPTY: Doc = { sourceId: null, name: "", lang: "js", code: NEW_SCRIPT };
+
+/** The value of the picker entry for a new, unsaved script. */
+const NEW_ID = "__new";
+
+/** One console line as plain text: strings as they are, values as a console shows them. */
+function lineText(entry: LogEntry): string {
+  return entry.parts
+    .map((p) => (p.t === "prim" && typeof p.v === "string" ? p.v : inline(p, 60)))
+    .join(" ")
+    .replace(/\s*\n\s*/g, " ⏎ ");
+}
+
+const LEVEL_RANK = { debug: 0, log: 1, info: 1, warn: 2, error: 3 } as const;
+
+/** Console lines → the values shown after the editor lines that wrote them. */
+function inlineValues(log: LogEntry[], compiled: Compiled): InlineValue[] {
+  const byLine = new Map<number, LogEntry[]>();
+  for (const entry of log) {
+    if (entry.line === undefined) continue;
+    const line = editorLine(compiled, entry.line).line;
+    const list = byLine.get(line) ?? [];
+    list.push(entry);
+    byLine.set(line, list);
+  }
+  return [...byLine].map(([line, entries]) => {
+    const last = entries[entries.length - 1];
+    let text = lineText(last);
+    if (text.length > 80) text = `${text.slice(0, 79)}…`;
+    if (entries.length > 1) text = `×${entries.length}  ${text}`;
+    const level = entries.reduce((worst, e) => (LEVEL_RANK[e.level] > LEVEL_RANK[worst] ? e.level : worst), last.level);
+    const shown = entries.slice(-20).map(lineText);
+    const hover = [
+      entries.length > 20 ? `Last 20 of ${entries.length}:` : "",
+      "```",
+      ...shown.map((t) => (t.length > 200 ? `${t.slice(0, 199)}…` : t)),
+      "```",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { line, text, hover, level };
+  });
+}
+
+export default function App() {
+  const [theme, setTheme] = useState(() => new URLSearchParams(location.search).get("theme") ?? "light");
+  const [scripts, setScripts] = useState<Script[]>([]);
+  const [doc, setDoc] = useState<Doc>(EMPTY);
+  const [baseline, setBaseline] = useState<Doc>(EMPTY);
+  const [ready, setReady] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [startedAt, setStartedAt] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [live, setLive] = useState<LogEntry[]>([]);
+  const [phase, setPhase] = useState<"layout" | "script">("script");
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [sliders, setSliders] = useState<SliderInput[]>([]);
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<(ConfirmRequest & { resolve: (ok: boolean) => void }) | null>(null);
+  /** Asks in the plugin window and resolves with the answer. */
+  const askConfirm = useCallback(
+    (request: ConfirmRequest) => new Promise<boolean>((resolve) => setConfirmState({ ...request, resolve })),
+    [],
+  );
+  const [windowSize, setWindowSize] = useState<{ width: number; height: number } | null>(null);
+  const inlineOn = settings.inlineValues;
+  /** The API reference in place of the editor; null shows the script. */
+  const [reference, setReference] = useState<ReferenceTarget | null>(null);
+  /** Kept after closing, so the reference opens where it was left. */
+  const [referenceMounted, setReferenceMounted] = useState(false);
+  const referenceSeq = useRef(0);
+  const inlineRef = useRef(inlineOn);
+  inlineRef.current = inlineOn;
+  /** The values of the last run, kept to show them again when switched on. */
+  const values = useRef<InlineValue[]>([]);
+  const [run, setRun] = useState<RunView | null>(null);
+  const [runs, setRuns] = useState(0);
+  const [copied, setCopied] = useState(false);
+
+  const editor = useRef<CodeEditorHandle>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  /** Workers, windows and fetches the scripts ask for (ui/worker-host.ts). */
+  const workerHost = useMemo(() => new WorkerHost(send, () => themeRef.current), []);
+  const pending = useRef<{
+    runId: number;
+    compiled: Compiled;
+    insertions: Insertion[];
+    live: LogEntry[];
+  } | null>(null);
+  const importInput = useRef<HTMLInputElement>(null);
+  const runSeq = useRef(0);
+  const docRef = useRef(doc);
+  docRef.current = doc;
+
+  useEffect(() => {
+    document.body.dataset.theme = theme;
+  }, [theme]);
+
+  const showValues = useCallback((list: InlineValue[]) => {
+    values.current = list;
+    if (inlineRef.current) editor.current?.showValues(list);
+  }, []);
+
+  const openReference = useCallback((uri: string, at: ReferenceTarget["at"] = null) => {
+    setReference({ uri, at, seq: ++referenceSeq.current });
+    setReferenceMounted(true);
+  }, []);
+
+  const closeReference = useCallback(() => {
+    setReference(null);
+    setTimeout(() => editor.current?.focus(), 0);
+  }, []);
+
+  // ⌘-click / F12 on a name from the typings opens it in the reference.
+  useEffect(() => {
+    onOpenDefinition((uri, at) => {
+      if (uri.startsWith("file:///script.")) return false;
+      openReference(uri, at);
+      return true;
+    });
+    return () => onOpenDefinition(null);
+  }, [openReference]);
+
+  const lastReference = useRef<string>(REFERENCE_DOCS[0].uri);
+  if (reference) lastReference.current = reference.uri;
+
+  const load = useCallback((next: Doc, base: Doc = next) => {
+    setDoc(next);
+    setBaseline(base);
+    editor.current?.load(next.lang, next.code);
+  }, []);
+
+  // --- messages from the sandbox ------------------------------------------
+  useEffect(() => {
+    const onMessage = (event: MessageEvent<PluginToUi>) => {
+      const msg = event.data;
+      switch (msg?.type) {
+        case "init": {
+          setConnected(true);
+          setTheme(msg.theme);
+          setWindowSize(msg.windowSize);
+          setScripts(msg.scripts);
+          const draft = msg.draft;
+          if (draft) {
+            const source =
+              msg.scripts.find((s) => s.id === draft.sourceId) ?? EXAMPLES.find((e) => e.id === draft.sourceId);
+            const base: Doc = source
+              ? { sourceId: source.id, name: source.name, lang: source.lang, code: source.code }
+              : { ...EMPTY, sourceId: null };
+            load({ sourceId: source ? source.id : null, name: draft.name, lang: draft.lang, code: draft.code }, base);
+          } else {
+            load(EMPTY);
+          }
+          setReady(true);
+          break;
+        }
+        case "theme":
+          setTheme(msg.content);
+          break;
+        case "window-size":
+          setWindowSize({ width: msg.width, height: msg.height });
+          break;
+        case "scripts":
+          setScripts(msg.scripts);
+          break;
+        case "run-log": {
+          const p = pending.current;
+          if (!p || p.runId !== msg.runId) return;
+          p.live.push(...msg.entries);
+          setLive([...p.live]);
+          showValues(inlineValues(p.live, p.compiled));
+          break;
+        }
+        case "worker-create": {
+          const { type: _t, runId, ...spec } = msg;
+          workerHost.create(runId, spec);
+          break;
+        }
+        case "worker-post":
+          workerHost.post(msg.workerId, msg.data);
+          break;
+        case "worker-request":
+          workerHost.request(msg.workerId, msg.reqId, msg.data);
+          break;
+        case "worker-terminate":
+          workerHost.terminate(msg.workerId);
+          break;
+        case "worker-frame":
+          workerHost.setFrame(msg.workerId, msg);
+          break;
+        case "fetch":
+          void workerHost.fetch(msg.reqId, msg.url, msg.init, msg.as);
+          break;
+        case "notify":
+          if (pending.current?.runId === msg.runId) flash(msg.text);
+          break;
+        case "input-open": {
+          if (pending.current?.runId !== msg.runId) break;
+          const { type: _t, runId: _r, ...input } = msg;
+          setSliders((list) => [...list, input]);
+          break;
+        }
+        case "input-close":
+          setSliders((list) => list.filter((s) => s.inputId !== msg.inputId));
+          break;
+        case "run-phase": {
+          const p = pending.current;
+          if (p && p.runId === msg.runId) setPhase(msg.phase);
+          break;
+        }
+        case "ask": {
+          const p = pending.current;
+          if (!p || p.runId !== msg.runId) return;
+          setAsk({ askId: msg.askId, kind: msg.kind, question: msg.question, initial: msg.initial, secret: msg.secret });
+          break;
+        }
+        case "run-result": {
+          const p = pending.current;
+          if (!p || p.runId !== msg.runId) return;
+          pending.current = null;
+          setRunning(false);
+          setStopping(false);
+          setAsk(null);
+          setSliders([]);
+          setLive([]);
+          showValues(inlineValues(msg.log, p.compiled));
+          let view: RunView = { ok: msg.ok, result: msg.result, log: msg.log, ms: msg.ms, warnings: msg.warnings };
+          if (msg.error) {
+            // Runtime position → before the loop checks were added → the editor.
+            const at =
+              msg.error.line !== undefined
+                ? editorLine(
+                    p.compiled,
+                    msg.error.line,
+                    msg.error.column === undefined
+                      ? undefined
+                      : originalColumn(p.insertions, msg.error.line, msg.error.column),
+                  )
+                : null;
+            view = {
+              ...view,
+              error: {
+                name: msg.error.name,
+                problems: [{ message: msg.error.message, line: at?.line, column: at?.column }],
+                stack: msg.error.stack,
+              },
+            };
+            if (at) editor.current?.markError(at.line, at.column, `${msg.error.name}: ${msg.error.message}`);
+          }
+          setRun(view);
+          setRuns((n) => n + 1);
+          break;
+        }
+      }
+    };
+    window.addEventListener("message", onMessage);
+    send({ type: "ready" });
+    // Opened outside Penpot (e.g. `vite preview` in a browser): no sandbox answers.
+    const fallback = setTimeout(() => {
+      setReady((was) => {
+        if (!was) load(EMPTY);
+        return true;
+      });
+    }, 1500);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      clearTimeout(fallback);
+    };
+  }, [load, showValues, workerHost]);
+
+  // --- the draft survives closing the plugin -------------------------------
+  useEffect(() => {
+    if (!ready || !connected) return;
+    const t = setTimeout(() => {
+      const draft: Draft = { sourceId: doc.sourceId, name: doc.name, lang: doc.lang, code: doc.code };
+      send({ type: "draft-save", draft });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [doc, ready, connected]);
+
+  const dirty =
+    doc.code !== baseline.code || doc.name !== baseline.name || doc.lang !== baseline.lang;
+  const savedSource = useMemo(() => scripts.find((s) => s.id === doc.sourceId) ?? null, [scripts, doc.sourceId]);
+
+  // --- actions -------------------------------------------------------------
+  const runScript = useCallback(async () => {
+    let model = editor.current?.model();
+    if (!model || pending.current) return;
+    editor.current?.clearErrors();
+    let problems = await syntaxProblems(model);
+    // JavaScript that does not parse but is fine TypeScript: switch to TS.
+    if (problems.length > 0 && model.getLanguageId() === "javascript" && (await parsesAsTypeScript(model.getValue()))) {
+      const next = { ...docRef.current, lang: "ts" as const };
+      docRef.current = next;
+      setDoc(next);
+      editor.current?.load("ts", model.getValue());
+      model = editor.current?.model() ?? model;
+      problems = await syntaxProblems(model);
+      flash("This script is TypeScript: switched to TS.");
+    }
+    if (problems.length > 0) {
+      const first = problems[0];
+      editor.current?.markError(first.line, first.column, first.message);
+      setRun({ ok: false, log: [], ms: 0, warnings: [], error: { name: "SyntaxError", problems } });
+      setRuns((n) => n + 1);
+      return;
+    }
+    let compiled: Compiled;
+    try {
+      compiled = await compile(model);
+    } catch (e) {
+      setRun({ ok: false, log: [], ms: 0, warnings: [], error: { name: "Error", problems: [{ message: String(e) }] } });
+      return;
+    }
+    const runId = ++runSeq.current;
+    const { code, insertions } = instrument(compiled.code);
+    pending.current = { runId, compiled, insertions, live: [] };
+    setLive([]);
+    setSliders([]);
+    setPhase("script");
+    setAsk(null);
+    values.current = [];
+    editor.current?.clearValues();
+    setRunning(true);
+    setStopping(false);
+    setStartedAt(Date.now());
+    setCopied(false);
+    send({ type: "run", runId, code, limitMs: timeLimitMs(model.getValue()) });
+  }, []);
+
+  const stopScript = useCallback(() => {
+    const p = pending.current;
+    if (!p) return;
+    setStopping(true);
+    send({ type: "stop", runId: p.runId });
+  }, []);
+
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  const answer = useCallback((value: boolean | string | null) => {
+    const p = pending.current;
+    const current = askRef.current;
+    if (current && p) send({ type: "answer", runId: p.runId, askId: current.askId, value });
+    askRef.current = null;
+    setAsk(null);
+  }, []);
+
+  const changeSettings = useCallback((patch: Partial<Settings>) => {
+    setSettings((current) => {
+      const next = clamp({ ...current, ...patch });
+      saveSettings(next);
+      if (patch.inlineValues !== undefined) {
+        inlineRef.current = next.inlineValues;
+        if (next.inlineValues) editor.current?.showValues(values.current);
+        else editor.current?.clearValues();
+      }
+      return next;
+    });
+  }, []);
+
+  const viewOptions = useMemo(() => editorOptions(settings), [settings]);
+  const scriptModelOptions = useMemo(() => modelOptions(settings), [settings]);
+
+  // Whenever the window changes size, by hand or by a pick in the settings,
+  // the sandbox stores it; the plugin opens at that size next time.
+  useEffect(() => {
+    if (!connected) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onResize = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => send({ type: "window-resized" }), 400);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      clearTimeout(timer);
+    };
+  }, [connected]);
+
+  const flash = useCallback((text: string) => {
+    setNotice(text);
+    setTimeout(() => setNotice((n) => (n === text ? null : n)), 4000);
+  }, []);
+
+  const pick = async (id: string) => {
+    setMenuOpen(false);
+    const current = doc.sourceId ?? NEW_ID;
+    // Picking what is open reloads it; that only matters with edits.
+    if (id === current && !dirty) return;
+    if (dirty) {
+      const title = id === NEW_ID ? "New script" : id === current ? "Reload" : "Open another script";
+      const message =
+        id === NEW_ID
+          ? "Start a new script? The changes in the editor are not saved."
+          : id === current
+            ? "Load it again as it was? The changes in the editor are not saved."
+            : "Open it? The changes in the editor are not saved.";
+      if (!(await askConfirm({ title, message, confirmLabel: "Discard changes", danger: true }))) return;
+    }
+    if (id === NEW_ID) return load(EMPTY);
+    const source = scripts.find((s) => s.id === id) ?? EXAMPLES.find((e) => e.id === id);
+    if (source) load({ sourceId: source.id, name: source.name, lang: source.lang, code: source.code });
+  };
+
+  const save = useCallback(() => {
+    const current = docRef.current;
+    const isSaved = scripts.some((s) => s.id === current.sourceId);
+    const fromExample = EXAMPLES.find((e) => e.id === current.sourceId);
+    const script: Script = {
+      id: isSaved && current.sourceId ? current.sourceId : newId(),
+      name: current.name.trim() || fromExample?.name || "Untitled",
+      lang: current.lang,
+      code: current.code,
+      updatedAt: Date.now(),
+    };
+    send({ type: "scripts-save", script });
+    const next = { sourceId: script.id, name: script.name, lang: script.lang, code: script.code };
+    setDoc(next);
+    setBaseline(next);
+  }, [scripts]);
+
+  const exportCurrent = () => {
+    const d = docRef.current;
+    const name = d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled";
+    download(fileName(name, d.lang), d.code, "text/plain;charset=utf-8");
+  };
+
+  const exportAll = () => {
+    if (scripts.length === 0) return;
+    download("script-console-scripts.zip", zipScripts(scripts), "application/zip");
+  };
+
+  const importFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const { scripts: found, skipped } = await readFiles([...files]);
+    const names = new Set(scripts.map((s) => s.name.toLowerCase()));
+    const same = new Set(scripts.map((s) => `${s.name.toLowerCase()}\u0000${s.code}`));
+    const added: Script[] = [];
+    let unchanged = 0;
+    for (const f of found) {
+      if (same.has(`${f.name.toLowerCase()}\u0000${f.code}`)) {
+        unchanged++;
+        continue;
+      }
+      // Never overwrite: a name that is taken gets " (imported)", " (imported 2)" …
+      let name = f.name;
+      for (let n = 1; names.has(name.toLowerCase()); n++) {
+        name = `${f.name} (imported${n > 1 ? ` ${n}` : ""})`;
+      }
+      names.add(name.toLowerCase());
+      added.push({ id: newId(), name, lang: f.lang, code: f.code, updatedAt: Date.now() });
+    }
+    if (added.length > 0) send({ type: "scripts-import", scripts: added });
+    const parts = [`Imported ${added.length} script${added.length === 1 ? "" : "s"}`];
+    if (unchanged) parts.push(`${unchanged} already there`);
+    if (skipped.length) parts.push(`skipped ${skipped.join(", ")}`);
+    flash(`${parts.join("; ")}.`);
+  };
+
+  const remove = async () => {
+    if (!savedSource) return;
+    const ok = await askConfirm({
+      title: "Delete script",
+      message: `Delete "${savedSource.name || "Untitled"}" from My scripts? This cannot be undone; export it first to keep a copy.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    send({ type: "scripts-delete", id: savedSource.id });
+    load(EMPTY);
+  };
+
+  const changeLang = (lang: Lang) => {
+    if (lang === doc.lang) return;
+    setDoc({ ...doc, lang });
+    editor.current?.load(lang, doc.code);
+  };
+
+  const copyResult = async () => {
+    if (!run?.ok || run.result === undefined) return;
+    if (await copyText(toJson(run.result))) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
+  };
+
+  // ⌘↩ / ⌘S also when the focus is outside the editor (Monaco handles its own).
+  useEffect(() => {
+    const zoomBy = (zoom: (current: number) => number) =>
+      setSettings((current) => {
+        const next = clamp({ ...current, zoom: zoom(current.zoom) });
+        saveSettings(next);
+        return next;
+      });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      // ⌃M (Ctrl+M) shows or hides the menu, on every system.
+      if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "m" || e.key === "M")) {
+        e.preventDefault();
+        setMenuOpen((open) => !open);
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key === ",") {
+        e.preventDefault();
+        setMenuOpen(false);
+        setSettingsOpen((open) => !open);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        zoomBy((z) => z + 10);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        zoomBy((z) => z - 10);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        zoomBy(() => 100);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (!pending.current) void runScript();
+      } else if (e.key === "." && pending.current) {
+        e.preventDefault();
+        stopScript();
+      } else if (e.key === "s" || e.key === "S") {
+        e.preventDefault();
+        save();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [runScript, stopScript, save]);
+
+  return (
+    <div className="app">
+      <Toolbar
+        menuOpen={menuOpen}
+        onMenu={() => setMenuOpen(!menuOpen)}
+        name={doc.name}
+        lang={doc.lang}
+        dirty={dirty}
+        running={running}
+        stopping={stopping}
+        canSave={connected && (dirty || !savedSource)}
+        menu={[
+          { id: "import", label: "Import scripts…", disabled: !connected, onSelect: () => importInput.current?.click() },
+          { id: "export", label: "Export this script", onSelect: exportCurrent },
+          {
+            id: "export-all",
+            label: `Export all scripts (${scripts.length})`,
+            disabled: scripts.length === 0,
+            onSelect: exportAll,
+          },
+          { id: "delete", label: "Delete this script", danger: true, disabled: !connected || !savedSource, onSelect: remove },
+        ]}
+        onName={(name) => setDoc({ ...doc, name })}
+        onLang={changeLang}
+        onSave={save}
+        onRun={() => void runScript()}
+        onStop={stopScript}
+        referenceOpen={reference !== null}
+        onReference={() => (reference ? closeReference() : openReference(lastReference.current))}
+        onSettings={() => {
+          setMenuOpen(false);
+          setSettingsOpen(true);
+        }}
+        onNew={() => pick(NEW_ID)}
+      />
+      {confirmState && (
+        <ConfirmDialog
+          request={confirmState}
+          onResult={(ok) => {
+            confirmState.resolve(ok);
+            setConfirmState(null);
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+        />
+      )}
+      {settingsOpen && (
+        <SettingsDialog
+          settings={settings}
+          windowSize={windowSize}
+          onWindow={(size) => send({ type: "resize", width: WINDOW_SIZES[size].width, height: WINDOW_SIZES[size].height })}
+          onChange={changeSettings}
+          onClose={() => {
+            setSettingsOpen(false);
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+        />
+      )}
+      {menuOpen && (
+        <Sidebar
+          scripts={scripts}
+          examples={EXAMPLES}
+          currentId={doc.sourceId}
+          dirty={dirty}
+          connected={connected}
+          onPick={pick}
+          onNew={() => pick(NEW_ID)}
+          onReference={(uri) => {
+            setMenuOpen(false);
+            openReference(uri);
+          }}
+          onImport={() => importInput.current?.click()}
+          onExportAll={exportAll}
+          onClose={() => {
+            setMenuOpen(false);
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+        />
+      )}
+      <input
+        ref={importInput}
+        type="file"
+        accept=".js,.mjs,.cjs,.ts,.mts,.cts,.zip"
+        multiple
+        hidden
+        data-testid="import-input"
+        onChange={(e) => {
+          void importFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <Splitter
+        top={
+          <>
+            {referenceMounted && (
+              <div className={reference ? "pane" : "pane hidden"}>
+                <ReferenceView
+                  options={viewOptions}
+                  target={reference ?? { uri: lastReference.current, at: null, seq: -1 }}
+                  theme={theme}
+                  onPick={(uri) => openReference(uri)}
+                  onClose={closeReference}
+                  onRun={() => void runScript()}
+                />
+              </div>
+            )}
+            <div className={reference ? "pane hidden" : "pane"}>
+          <CodeEditor
+            ref={editor}
+            theme={theme}
+            options={viewOptions}
+            modelOptions={scriptModelOptions}
+            running={running}
+            onChange={(code) => setDoc((d) => ({ ...d, code }))}
+            onRun={() => void runScript()}
+            onStop={stopScript}
+            onSave={save}
+          />
+            </div>
+          </>
+        }
+        bottom={
+          <OutputPanel
+            running={running}
+            phase={phase}
+            live={live}
+            ask={ask}
+            onAnswer={answer}
+            sliders={sliders}
+            onSlider={(inputId, value) => {
+              const p = pending.current;
+              if (p) send({ type: "input-value", runId: p.runId, inputId, value });
+            }}
+            onSliderClose={(inputId) => {
+              const p = pending.current;
+              if (p) send({ type: "input-close", runId: p.runId, inputId });
+              setSliders((list) => list.filter((s) => s.inputId !== inputId));
+            }}
+            startedAt={startedAt}
+            run={run}
+            runs={runs}
+            copied={copied}
+            onJump={(line, column) => editor.current?.jump(line, column)}
+            onClear={() => setRun(null)}
+            onCopy={() => void copyResult()}
+          />
+        }
+      />
+      {notice && (
+        <div className="notice" role="status">
+          {notice}
+        </div>
+      )}
+      {!connected && ready && (
+        <div className="offline" role="status">
+          Not connected to Penpot: open this from Penpot's plugin manager to run scripts.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function newId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+}

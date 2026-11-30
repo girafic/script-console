@@ -1,0 +1,309 @@
+# Script Console for Penpot
+
+A plugin with a code editor: write JavaScript or TypeScript against the
+Penpot plugin API and run it on the open file. No AI, no tokens.
+
+Scripts written for the Penpot MCP's `execute_code` tool run here unchanged:
+the console gives them the same globals and runs them the same way. A batch
+change that once took an AI session is a script you can keep, rerun and share.
+
+![Script Console for Penpot](docs/cover.png)
+
+## What it does
+
+<p>
+  <img src="docs/script-console-light.png" width="32%" alt="A script that hid boards, with its output">
+  <img src="docs/script-console-menu.png" width="32%" alt="The menu: saved scripts and examples">
+  <img src="docs/script-console-dark.png" width="32%" alt="The same in Penpot's dark theme">
+</p>
+
+- **Editor**: Monaco, with autocompletion and hover docs for the whole
+  plugin API (`@penpot/plugin-types`) and for `penpotUtils`. JavaScript or
+  TypeScript; TypeScript is checked in the editor and runs as JavaScript.
+- **Run and Stop**: ⌘↩ (Ctrl+↩ on Windows and Linux) or the Run button.
+  While a script runs, the button turns into **Stop** (⌘. / Ctrl+.). A script
+  that waits (`await`, timers) stops at once, and its timers are cleared. A
+  loop that never pauses freezes Penpot and cannot even receive Stop, so every
+  loop is checked: a script that runs **10 s without a pause** is stopped,
+  and the error points at the loop. Change the limit per script with a line
+  `// @timeout 60` (seconds) or `// @timeout off`.
+- **One run, one undo step**: ⌘Z in Penpot takes back everything a run
+  changed, on every page it touched, also when the script failed or was
+  stopped half-way. (Penpot closes such a step after 20 s, so a longer run
+  ends up as several steps.)
+- **Output**: the captured `console.log`/`info`/`warn`/`error` lines (with
+  `group`, `time`, `count`, `table`), shown while the script still runs, then
+  the return value as a foldable tree. Each logged value also shows **next to
+  the line that wrote it** in the editor (×N when a loop wrote it N times;
+  hover for the last ones). Switch that off in the ⋯ menu.
+  Penpot objects (shapes, pages, components) show as `board "Name"`. Errors
+  show their message and the line in your script; click it to jump there.
+  Syntax errors are marked before anything runs. *Copy result* copies the
+  value as JSON.
+- **My scripts**: save scripts by name (⌘S), start a new one with **+**. They
+  live in the plugin's `penpot.localStorage`, per user, across files. The
+  editor also keeps your last draft when you close the plugin. Before
+  unsaved changes are thrown away, the panel asks first.
+- **TypeScript on its own**: a script in JavaScript mode that only parses as
+  TypeScript (type annotations, interfaces) switches to TS when you run it.
+- **Import and export** (the ⋯ menu): export the open script as a `.js` or
+  `.ts` file, or all scripts as a zip of such files; import `.js`/`.ts` files
+  or such a zip. Imports never overwrite: a name that is taken gets
+  "(imported)", and files that are already there are skipped.
+- **Menu (☰, ⌃M)**: your scripts, the examples and the API reference.
+- **Examples**, 85 in seven groups:
+  - *Introduction*: a tour of the console and its shortcuts.
+  - *Penpot* (27): create shapes; rename the selection; list or hide boards
+    from view mode on every page; find component copies whose main is
+    missing (e.g. after a library was unlinked); select images; zoom; tidy
+    text layers; show how layers are built; list design tokens; count layers
+    by type (TypeScript); make a component; align and distribute; swap a
+    colour; list fonts; flex layout; export a preview; delete hidden layers;
+    show and unlock everything; remove empty boards and groups; round to
+    whole pixels; save the page's colours to the library; repeat a layer in
+    a grid; a file overview (versions, libraries, who is here); save a
+    version; list the comments on a page; comment on the selected layers.
+  - *Basics* (15): timers and Stop, `storage`, the console, a loop that
+    never ends, shapes in one call, `find`/`visit`, animation with easing,
+    the data helpers, timeouts and cancelling, errors and `assert`,
+    `Promise.all`, `Intl`, regular expressions, TypeScript types,
+    generators.
+  - *Input* (8): `confirm` and `prompt`, asking until the answer fits,
+    sliders (one, two, one that rebuilds a pattern), picking from a list, a
+    form and buttons in a window.
+  - *HTTP* (12): fetch and send JSON, images from the web
+    (`penpot.uploadMediaUrl`), cards from JSON data, live weather into a text
+    layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
+    from Iconify, avatars, a Wikipedia summary, photos into the selection,
+    an API that needs your own token (GitHub).
+  - *Workers* (9): worker basics, npm libraries in a worker, a colour chart
+    with D3, a window to find layers, a QR code, a greyscale copy of an
+    image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
+    search over layer names.
+  - *Misc* (13): Poisson-disc scatter, sunflower spiral, arrange the
+    selection in a grid, random colours, sort layers by name, find and
+    replace in text layers, check text contrast (WCAG), placeholder text,
+    random gradients, Truchet tiles, a maze, shuffle positions, a dot grid.
+- **API reference** (the API button, or ⌘-click / F12 on a name): the typings
+  of everything a script can use — the Penpot plugin API, `penpotUtils` and
+  Script Console's own globals — read-only and searchable (⌘F, ⇧⌘O), with a
+  link to the online docs.
+- **Settings (⚙, ⌘,)**: line numbers, word wrap, minimap, hover cards,
+  suggestions while typing (and their delay), whitespace, indentation guides,
+  values next to the code, tabs, text size (⌘+ ⌘− ⌘0) and the size of the
+  plugin window. They are kept in this browser. When you resize the plugin
+  window by hand, it opens at that size next time.
+- **Theme**: follows Penpot's light and dark theme.
+
+## The globals
+
+The same as the MCP's `execute_code`:
+
+| Global        | What it is                                                                 |
+| ------------- | -------------------------------------------------------------------------- |
+| `penpot`      | The Penpot plugin API.                                                     |
+| `penpotUtils` | The MCP's helpers: `findShapes`, `findShape`, `getPages`, `getPageById`, `shapeStructure`, `tokenOverview`, … |
+| `storage`     | An object that keeps its contents between runs while the plugin is open.  |
+| `console`     | Writes to the output panel.                                                |
+| `penpotMgmt`  | Penpot's management API when available, otherwise `null`.                  |
+
+Script Console adds helpers of its own. A script that uses them runs here
+only, not through the MCP. All of them autocomplete and are in the API
+reference.
+
+| Helper                       | What it does                                                         |
+| ---------------------------- | -------------------------------------------------------------------- |
+| `print(...values)`           | Like `console.log`.                                                  |
+| `selection()`, `selection(i)`| The selected layers; `selection(0)` the first or `null`, `selection(-1)` the last. |
+| `setSelection(shapes)`       | Selects these layers.                                                |
+| `await confirm(question)`    | Asks yes/no in the panel; `true` or `false`.                         |
+| `await prompt(question, initial?, { secret? })` | Asks for a line of text in the panel; the text, or `null` when cancelled. `secret: true` hides what is typed. |
+| `slider({ min, max, value, label })` | A slider in the panel: `for await (const v of slider(…)) { … }`. The loop gets the newest value and ends when you click *Done*. |
+| `notify(message)`, `alert(message)` | A notice in the panel.                                          |
+| `sleep(ms)`, `timer(ms)`, `withTimeout(promise, ms)` | Waiting, a timer you can `cancel()`, a time limit for a promise (`"TIMEOUT"`). |
+| `animate(t => …)`, `animate.transition(s, easing, p => …)` | About 60 calls a second until `"STOP"`; easings such as `animate.easeInOut`. |
+| `viewport`                   | `save()`/`restore()` (restored when the run ends), `set`, `focus`, `setAnimated`, `focusAnimated`. |
+| `Rectangle`, `Ellipse`, `Text`, `Board`, `Group` | Make a shape with its properties in one call: `Rectangle({ x: 0, width: 100, fills: [fill(RED)] })`. |
+| `rgb`, `hsl`, `fill`, `stroke`, `RED`, `BLUE`, … | Colours, fills and strokes.                               |
+| `isBoard`, `isText`, `isImage`, `isComponentCopy`, … | Type checks for layers.                               |
+| `find(pred, scope?)`, `findOne`, `visit(scope, f)` | Search the page (or a layer) through all levels.          |
+| `range(start, end, step)`    | Numbers up to `end` (not included), with `map`, `array()`, `join`.   |
+| `assert(cond, …message)`     | Throws an `AssertionError` when `cond` is false.                     |
+| `jsonfmt`, `jsonparse`       | JSON out (pretty) and in (with comments and trailing commas).        |
+| `Base64`, `Bytes`, `fileType`, `Path` | Bytes and text, the type of a file by its first bytes, file paths. |
+| `fetchText`, `fetchJson`, `fetchData` | Like `fetch`, but sent from the plugin window (see below).   |
+| `createWorker`, `createWindow` | Code in a Web Worker, an iframe, or a window over the panel (see below). |
+
+```js
+const layers = selection();
+if (!(await confirm(`Rename ${layers.length} layers?`))) return "Nothing changed.";
+layers.forEach((s, i) => (s.name = `Card ${i + 1}`));
+```
+
+![A script asks before it changes anything](docs/script-console-ask.png)
+
+A script is the body of an `async` function, so it can `await` and `return`
+at the top level. While it runs, `penpot.flags.naturalChildOrdering` and
+`penpot.flags.throwValidationErrors` are on, as with the MCP.
+
+```js
+// Hide every top-level board on this page from view mode, except "Home".
+const boards = penpot.currentPage.root.children.filter(s => s.type === "board");
+for (const b of boards) b.showInViewMode = b.name === "Home";
+return boards.map(b => ({ name: b.name, shown: b.showInViewMode }));
+```
+
+### Workers and windows
+
+Penpot's sandbox has no DOM and no workers, but the plugin window has both.
+`createWorker(fn)` runs `fn` there in a Web Worker: heavy work that does not
+freeze Penpot, and npm libraries through `w.import()` (from jsDelivr; ES
+modules, and CommonJS or UMD files as a fallback). The function cannot see
+the script's variables or `penpot`; send it data instead.
+
+```js
+const worker = createWorker(async w => {
+  const chroma = await w.import("chroma-js@2.4.2");
+  w.onrequest = ({ data }) => chroma.scale(data).mode("lab").colors(5);
+});
+const colours = await worker.request(["#fafa6e", "#2a4858"]);
+print(colours);
+```
+
+- `createWorker({ iframe: true }, fn)` runs `fn` in a hidden iframe with a
+  DOM, for libraries such as D3 that need one.
+- `createWindow({ title, width, height }, fn)` shows that page in a window
+  over the panel: a small UI for a script, with `w.createElement` to build
+  it. `await win` waits until it is closed.
+- A worker can be given as a string, too: the source of a function, a
+  function body, or a URL (a window then shows that web page).
+- On the script's side: `send`/`postMessage`, `recv()`, `onmessage`,
+  `request(data, timeout?)` (answered by the worker's `onrequest`, or by its
+  next `send`), `terminate()`. On the worker's side the same, plus
+  `import`, `importAll`, `importScripts` and `importCommonJS`.
+- Workers and windows end with the run. The worker's `console.log` lines
+  show in the output with `[worker]`.
+
+![A window over the panel: the "A window to find layers" example](docs/script-console-window.png)
+
+### HTTP
+
+`fetch` works in scripts, with a catch (see below). `fetchText`,
+`fetchJson` and `fetchData` send the request from the plugin window instead,
+like an ordinary web page does; they throw on an HTTP error and return the
+text, the parsed JSON or the bytes.
+
+```js
+const releases = await fetchJson("https://api.github.com/repos/penpot/penpot/releases?per_page=3");
+return releases.map(r => r.name);
+```
+
+### Good to know
+
+- **Penpot only lets a plugin change the open page.** Reading other pages
+  works, but a change to a shape on another page fails with *Cannot modify a
+  page that is not currently active*. Open the page first with
+  `await penpot.openPage(page)`; the *Hide boards* example shows how.
+- A copy whose library was unlinked throws on `shape.component()`; wrap the
+  call in `try`. The *missing main component* example does.
+- A script runs in Penpot's tab, so while it computes without pausing,
+  Penpot does not respond. For long work, pause now and then with
+  `await new Promise(r => setTimeout(r))`; then Stop works at once and the
+  time limit does not apply.
+- To make the loop checks, the console adds a call to every loop before it
+  runs the script (on the same line, so line numbers stay right). Nothing
+  else about the script changes.
+- `fetch`, `setTimeout` and `setInterval` work; the DOM does not exist in
+  the plugin sandbox.
+- Penpot's `fetch` sends no cookies and always an empty `Authorization`
+  header. So every request is checked first (a CORS preflight), and the
+  server must allow requests from Penpot *with that header*. Most public APIs
+  do; some don't (the geocoding API of open-meteo, for one). For those, use
+  `fetchJson` and its kin.
+- Gradient positions (`startX`, `startY`, `endX`, `endY`) go from 0 to 1
+  across the layer, not 0 to 100.
+- Penpot's own API (the one personal access tokens are for) cannot be
+  called from a plugin: Penpot empties the `Authorization` header that
+  carries the token and sends no cookies, and its API does not accept
+  requests from other sites, so `fetchJson` cannot reach it either. Much of
+  it is in the plugin API for the open file: versions, libraries, comments,
+  who is here (see the *Penpot* examples). Other APIs that take a token
+  work through `fetchJson` (the *GitHub* example). Ask for a token with
+  `prompt(…, null, { secret: true })` instead of writing it into the script:
+  saved and exported scripts keep it as plain text.
+
+## Install
+
+In Penpot, open *Plugins* (⌘⌥P / Ctrl+Alt+P), paste the URL of
+`manifest.json` and choose *Install*. The plugin asks for:
+
+- `content:read`, `content:write` — read and change the file;
+- `library:read`, `library:write` — use and edit components, colors, tokens;
+- `comment:read`, `comment:write` — read comments and add them (two examples);
+- `user:read` — your name and who else has the file open (the file overview);
+- `allow:localstorage` — keep your saved scripts;
+- `allow:downloads` — export scripts as files.
+
+## Development
+
+```sh
+bun install
+bun run dev        # builds on change and serves http://localhost:4410
+```
+
+Then install `http://localhost:4410/manifest.json` in Penpot. Two bundles come
+out of one build: `index.html` (the UI iframe: React and Monaco) and
+`plugin.js` (the sandbox with the `penpot` API, where scripts run).
+
+| Path                        | What                                                      |
+| --------------------------- | --------------------------------------------------------- |
+| `src/plugin.ts`             | sandbox entry: opens the UI, routes messages              |
+| `src/sandbox/runner.ts`     | runs a script like the MCP (globals, flags, error lines)  |
+| `src/sandbox/helpers.ts`, `live.ts` | the helpers: data, colours, shapes, search; sliders, timers, animation, viewport |
+| `src/sandbox/workers.ts`    | the script's side of workers, windows and `fetchJson` & co. |
+| `src/ui/worker-host.ts`, `worker-runtime.js` | the plugin window's side: Web Workers, iframes, windows |
+| `src/sandbox/serialize.ts`  | return values and log arguments → plain data              |
+| `src/sandbox/vendor/`       | `PenpotUtils.ts` from the Penpot MCP                      |
+| `src/editor/`               | Monaco setup, types for the editor, TS → JS, source maps, loop checks (`instrument.ts`) |
+| `src/ui/files.ts`           | import and export (`.js`/`.ts`, zip)                      |
+| `src/components/`, `src/App.tsx` | the UI                                               |
+| `src/examples/`             | the built-in examples                                     |
+
+`scripts/build-dts.mjs` turns `PenpotUtils.ts` into the declarations the
+editor autocompletes; `dev` and `build` run it first.
+
+`node scripts/e2e/screenshots.mjs` takes the screenshots in `docs/` in a
+real Penpot (the same setup as the tests below) and renders the cover from
+`scripts/cover.html`.
+
+### Tests
+
+```sh
+bun run test                          # unit tests (serializer, console, source maps, loop checks, files, helpers)
+bun run preview &                     # serve dist/ on :4410
+node scripts/e2e/ui-standalone.mjs    # the UI alone: editor, autocompletion, TS, errors
+node scripts/e2e/devenv.mjs           # inside a real Penpot, through the UI
+```
+
+`devenv.mjs` logs into the Penpot at `PENPOT_URL` (default
+`https://localhost:3449`) with the account in
+`~/.config/penpot-harness/account.json`, installs the plugin through the
+plugin manager, creates its own files (a library, a file linked to it) and
+deletes them afterwards. It runs every example, the script from the forum
+case unchanged, unlinks the library and checks the copies; it checks the
+live output, the values next to the code, `confirm`, `prompt` and
+`selection`; it undoes runs
+with one ⌘Z (also across pages and after a failure); it stops a loop
+that never ends, a waiting script and its timers; it exports, deletes and
+imports scripts, and checks the draft and `storage`; it runs workers and
+windows, and checks that the plugin window keeps the size you gave it. It
+drives system Chrome through `playwright-core`. An example that needs the
+internet and cannot reach it counts as skipped.
+
+## License
+
+[MPL-2.0](LICENSE). `src/sandbox/vendor/PenpotUtils.ts` is copied from the
+[Penpot repository](https://github.com/penpot/penpot) (`mcp/packages/plugin`),
+and `src/sandbox/runner.ts` and `src/sandbox/console-capture.ts` are adapted
+from the MCP's `ExecuteCodeTaskHandler.ts` and `ExecuteCodeTaskConsole.ts`;
+each says so at its top. Monaco Editor, acorn and fflate are MIT-licensed.

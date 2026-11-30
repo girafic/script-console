@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Script Console. Reads at 24px: a prompt chevron and a cursor, with two
+       lines of output above. Penpot's dark surface and accent, like the
+       other plugins' icons. -->
+  <rect width="128" height="128" rx="28" fill="#18181A"/>
+  <rect x="20" y="24" width="88" height="80" rx="10" fill="none" stroke="#8F9DA3" stroke-width="5"/>
+  <g stroke="#2E3434" stroke-width="6" stroke-linecap="round">
+    <path d="M36 42h40 M36 54h26"/>
+  </g>
+  <g fill="none" stroke="#7EFFF5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M36 70l12 10-12 10"/>
+    <path d="M58 90h22"/>
+  </g>
+</svg>

@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- The cover, 1200 × 630. scripts/e2e/screenshots.mjs fills in the
+     placeholders (the dark panel, the pattern Penpot exported, the icon)
+     and renders it to docs/cover.png. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Script Console cover</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #18181a;
+    --fg: #ffffff;
+    --text: #c9d1d4;
+    --muted: #8f9da3;
+    --accent: #7efff5;
+    --chip: #212426;
+    --line: #2e3434;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1200px; height: 630px; overflow: hidden; background: var(--bg); }
+  body { position: relative; font-family: "Work Sans", system-ui, sans-serif; color: var(--fg); }
+
+  /* The pattern the Truchet example drew, fading out towards the text. */
+  .art {
+    position: absolute;
+    right: -120px;
+    top: -90px;
+    width: 760px;
+    height: 760px;
+    background: url(__ART__) center / cover;
+    opacity: 0.5;
+    transform: rotate(-6deg);
+    -webkit-mask-image: linear-gradient(to left, #000 35%, transparent 85%);
+    mask-image: linear-gradient(to left, #000 35%, transparent 85%);
+  }
+  .panel {
+    position: absolute;
+    right: 64px;
+    top: 50%;
+    width: 440px;
+    transform: translateY(-50%);
+    border-radius: 10px;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+  .text {
+    position: absolute;
+    left: 72px;
+    top: 0;
+    bottom: 0;
+    width: 560px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 24px;
+  }
+  .icon { width: 72px; height: 72px; }
+  h1 { font-size: 66px; font-weight: 600; letter-spacing: -0.02em; line-height: 1; }
+  h1 span { display: block; margin-top: 12px; font-size: 28px; font-weight: 500; letter-spacing: 0; color: var(--accent); }
+  p { max-width: 520px; font-size: 21px; line-height: 1.45; color: var(--text); }
+  ul { display: flex; flex-wrap: wrap; gap: 8px; max-width: 540px; padding: 0; list-style: none; }
+  li { padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--chip); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="art"></div>
+  <img class="panel" src="__PANEL__" alt="">
+  <div class="text">
+    <img class="icon" src="__ICON__" alt="">
+    <h1>Script Console<span>for Penpot</span></h1>
+    <p>Write JavaScript or TypeScript against the plugin API and run it on the open file. No AI, no tokens.</p>
+    <ul>
+      <li>Autocompletion</li>
+      <li>85 examples</li>
+      <li>One undo step per run</li>
+      <li>Runs MCP scripts unchanged</li>
+      <li>Workers and windows</li>
+    </ul>
+  </div>
+</body>
+</html>

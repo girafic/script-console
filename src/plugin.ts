@@ -1,0 +1,123 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+// The sandbox: it has `penpot`, no DOM. Scripts run here; the UI iframe
+// (main.tsx) only edits them and shows what comes back.
+
+import type { PluginToUi, UiToPlugin } from "./protocol";
+import { ScriptRunner } from "./sandbox/runner";
+import {
+  deleteScript,
+  importScripts,
+  loadDraft,
+  loadScripts,
+  loadWindowSize,
+  saveDraft,
+  saveWindowSize,
+  saveScript,
+  storageAvailable,
+} from "./sandbox/scripts-store";
+
+function send(message: PluginToUi): void {
+  // Throw when Penpot cannot clone it (a shape sent to a worker, say), so
+  // the script gets an error instead of silence.
+  penpot.ui.sendMessage(message, true);
+}
+
+const runner = new ScriptRunner(send);
+
+// Open at the size the user left the window at last time.
+const windowSize = loadWindowSize() ?? { width: 640, height: 760 };
+penpot.ui.open("Script Console", `?theme=${penpot.theme}`, windowSize);
+
+penpot.on("themechange", (theme) => {
+  send({ type: "theme", content: theme });
+});
+
+// One script at a time: a second Run waits for the first to finish.
+let queue: Promise<void> = Promise.resolve();
+
+penpot.ui.onMessage<UiToPlugin>((msg) => {
+  switch (msg?.type) {
+    case "ready":
+      send({
+        type: "init",
+        theme: penpot.theme,
+        scripts: loadScripts(),
+        draft: loadDraft(),
+        storageAvailable: storageAvailable(),
+        windowSize: penpot.ui.size ?? windowSize,
+      });
+      break;
+    case "run": {
+      const { runId, code, limitMs } = msg;
+      queue = queue.then(async () => {
+        const outcome = await runner.run(code, runId, limitMs ?? null);
+        try {
+          send({ type: "run-result", runId, ...outcome });
+        } catch (e) {
+          // Should not happen, everything is serialized; but never leave the UI waiting.
+          send({
+            type: "run-result",
+            runId,
+            ok: false,
+            log: [],
+            ms: outcome.ms,
+            warnings: outcome.warnings,
+            error: { name: "Internal error", message: `Could not send the result: ${String(e)}` },
+          });
+        }
+      });
+      break;
+    }
+    case "stop":
+      runner.stop(msg.runId);
+      break;
+    case "worker-event": {
+      const { type: _type, workerId, ...event } = msg;
+      runner.workerEvent(workerId, event as never);
+      break;
+    }
+    case "fetch-result":
+      runner.fetchResult(msg);
+      break;
+    case "input-value":
+      runner.inputValue(msg.runId, msg.inputId, msg.value);
+      break;
+    case "input-close":
+      runner.inputClosed(msg.runId, msg.inputId);
+      break;
+    case "answer":
+      runner.answer(msg.runId, msg.askId, msg.value);
+      break;
+    case "scripts-import":
+      send({ type: "scripts", scripts: importScripts(msg.scripts) });
+      break;
+    case "resize":
+      penpot.ui.resize(msg.width, msg.height);
+      break;
+    case "window-resized": {
+      const size = penpot.ui.size;
+      if (size) {
+        saveWindowSize(size);
+        send({ type: "window-size", width: size.width, height: size.height });
+      }
+      break;
+    }
+    case "storage-reset":
+      runner.resetStorage();
+      break;
+    case "scripts-save":
+      send({ type: "scripts", scripts: saveScript(msg.script) });
+      break;
+    case "scripts-delete":
+      send({ type: "scripts", scripts: deleteScript(msg.id) });
+      break;
+    case "draft-save":
+      saveDraft(msg.draft);
+      break;
+  }
+});

@@ -1,0 +1,17 @@
+{
+  "name": "Script Console",
+  "description": "Write JavaScript or TypeScript against the Penpot plugin API and run it on the open file. Runs scripts made for the Penpot MCP unchanged.",
+  "code": "plugin.js",
+  "icon": "/assets/icon.png",
+  "permissions": [
+    "content:read",
+    "content:write",
+    "library:read",
+    "library:write",
+    "comment:read",
+    "comment:write",
+    "user:read",
+    "allow:localstorage",
+    "allow:downloads"
+  ]
+}

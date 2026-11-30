@@ -1,0 +1,594 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ *
+ * Adapted from the Penpot repository, mcp/packages/plugin/src/task-handlers/
+ * ExecuteCodeTaskHandler.ts (https://github.com/penpot/penpot), as of commit
+ * 4c8fd0dc26 of the Penpot Motion fork. A script sees the same globals and
+ * the same flags as with the MCP `execute_code` tool, so it runs unchanged.
+ * Changes: returns { result, log, error } instead of answering an MCP task;
+ * the result and log are serialized for display; a Penpot without
+ * `penpot.flags` runs the script with a warning instead of refusing; the code
+ * goes on its own line inside the wrapper (so a trailing `// comment` cannot
+ * swallow the closing brace), and runtime errors carry the script's line.
+ */
+
+import type { Ask, LogEntry, PluginToUi, RunError, SNode } from "../protocol";
+import { ConsoleCapture } from "./console-capture";
+import { serialize } from "./serialize";
+import { PenpotUtils } from "./vendor/PenpotUtils";
+import { WorkerBroker } from "./workers";
+import {
+  assert,
+  Base64,
+  Bytes,
+  COLORS,
+  fileType,
+  fill,
+  find,
+  findOne,
+  guards,
+  hsl,
+  jsonfmt,
+  jsonparse,
+  Path,
+  range,
+  rgb,
+  shapes,
+  stroke,
+  visit,
+} from "./helpers";
+import { LiveHelpers } from "./live";
+
+declare const penpotMgmt: unknown;
+
+/** The name scripts carry in stack traces. */
+const SCRIPT_URL = "script-console:///script.js";
+
+export interface RunOutcome {
+  ok: boolean;
+  result?: SNode;
+  log: LogEntry[];
+  error?: RunError;
+  ms: number;
+  warnings: string[];
+}
+
+/**
+ * The check the UI puts into every loop (src/editor/instrument.ts, TICK).
+ * Kept as its own constant so plugin.js imports nothing from the UI bundle.
+ */
+export const TICK = "__scriptConsoleTick";
+
+/** One run: what Stop and the time limit need to know. */
+interface RunState {
+  runId: number;
+  /** Stop when the script has not paused for this long; null = never. */
+  limitMs: number | null;
+  /** Last time the event loop was free (a heartbeat timer ran). */
+  lastBeat: number;
+  stopReason: string | null;
+  ended: boolean;
+  timeouts: Set<number>;
+  intervals: Set<number>;
+  onStop: (() => void) | null;
+  /** Questions from confirm()/prompt() that wait for the panel. */
+  asks: Map<number, (value: unknown) => void>;
+  /** Lines of the code that ran, to tell its frames from others. */
+  lines: number;
+  /** Timers, animations, sliders and the viewport of this run. */
+  live?: LiveHelpers;
+}
+
+type Handler = (...args: unknown[]) => void;
+
+export class ScriptRunner {
+  /** The globals a script sees. `storage` lives as long as the plugin is open. */
+  private readonly context: {
+    penpot: typeof penpot;
+    penpotMgmt: unknown;
+    storage: Record<string, unknown>;
+    console: ConsoleCapture;
+    penpotUtils: typeof PenpotUtils;
+  };
+
+  /** How many lines the engine puts before the script's first line; null = unknown. */
+  private lineOffset: number | null | undefined = undefined;
+  private evalSite: string | null = null;
+  private current: RunState | null = null;
+  private askSeq = 0;
+  private readonly workers: WorkerBroker | null;
+
+  /**
+   * `send` reaches the UI: live console lines and questions go through it.
+   * `layoutWaitMs`: how long to wait for Penpot's layout before a run.
+   */
+  constructor(
+    private readonly send: ((message: PluginToUi) => void) | null = null,
+    private readonly layoutWaitMs = 10_000,
+  ) {
+    this.workers = send ? new WorkerBroker(send) : null;
+    this.context = {
+      penpot: penpot,
+      penpotMgmt: typeof penpotMgmt === "undefined" ? null : penpotMgmt,
+      storage: {},
+      console: new ConsoleCapture(),
+      penpotUtils: PenpotUtils,
+    };
+  }
+
+  resetStorage(): void {
+    this.context.storage = {};
+  }
+
+  /**
+   * The function parameters a script gets: the MCP's globals, timers that
+   * Stop can clear, and the loop check. The order of the keys is the
+   * parameter order, so it must not depend on the run.
+   */
+  private globalsFor(state: RunState): Record<string, unknown> {
+    const timers = {
+      setTimeout: (handler: Handler, ms?: number, ...args: unknown[]) => {
+        const id: number = setTimeout(() => {
+          state.timeouts.delete(id);
+          handler(...args);
+        }, ms);
+        state.timeouts.add(id);
+        return id;
+      },
+      clearTimeout: (id: number | undefined) => {
+        if (id !== undefined) state.timeouts.delete(id);
+        clearTimeout(id);
+      },
+      setInterval: (handler: Handler, ms?: number, ...args: unknown[]) => {
+        const id: number = setInterval(() => handler(...args), ms);
+        state.intervals.add(id);
+        return id;
+      },
+      clearInterval: (id: number | undefined) => {
+        if (id !== undefined) state.intervals.delete(id);
+        clearInterval(id);
+      },
+    };
+    state.live ??= new LiveHelpers({
+      runId: state.runId,
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+      checkStopped: () => {
+        if (state.stopReason) throw stopError(state.stopReason);
+      },
+      send: this.send,
+    });
+    // The order of these keys is the order of the script's parameters:
+    // keep it the same for every run (no conditional keys).
+    return {
+      ...this.context,
+      ...timers,
+      // Script Console's own helpers (the MCP has none of these).
+      print: (...values: unknown[]) => this.context.console.write("log", "print", values),
+      selection: (index?: number) => {
+        const selected = penpot.selection;
+        return index === undefined ? selected : (selected.at(index) ?? null);
+      },
+      setSelection: (shapes: unknown) => {
+        const list = (Array.isArray(shapes) ? shapes : [shapes]).filter(Boolean);
+        penpot.selection = list as typeof penpot.selection;
+        return shapes;
+      },
+      confirm: (question: unknown) =>
+        this.ask(state, { kind: "confirm", question: String(question) }).then((v) => v === true),
+      prompt: (question: unknown, initial?: unknown, options?: { secret?: unknown }) =>
+        this.ask(state, {
+          kind: "prompt",
+          question: String(question),
+          initial: initial === undefined || initial === null ? undefined : String(initial),
+          secret: Boolean(options?.secret),
+        }).then((v) => (typeof v === "string" ? v : null)),
+      // Workers, windows and fetch through the plugin window (sandbox/workers.ts).
+      createWorker: (a: never, b?: never) => this.broker().createWorker(this.workerRun(state), a, b),
+      createWindow: (a: never, b?: never) => this.broker().createWindow(this.workerRun(state), a, b),
+      fetchText: (url: unknown, init?: unknown) => this.broker().fetch(url, init, "text"),
+      fetchJson: (url: unknown, init?: unknown) => this.broker().fetch(url, init, "json"),
+      fetchData: (url: unknown, init?: unknown) => this.broker().fetch(url, init, "bytes"),
+      // The small standard library (sandbox/helpers.ts) and what lives with
+      // the run: timers, animate, viewport, slider, notify (sandbox/live.ts).
+      assert,
+      jsonfmt,
+      jsonparse,
+      Base64,
+      Bytes,
+      fileType,
+      Path,
+      range,
+      rgb,
+      hsl,
+      fill,
+      stroke,
+      ...COLORS,
+      ...shapes,
+      ...guards,
+      find,
+      findOne,
+      visit,
+      ...state.live.globals(),
+      [TICK]: () => this.check(state),
+    };
+  }
+
+  private broker(): WorkerBroker {
+    if (!this.workers) throw new Error("Workers and fetchText/Json/Data need the plugin window.");
+    return this.workers;
+  }
+
+  private workerRun(state: RunState) {
+    return {
+      runId: state.runId,
+      log: (level: LogEntry["level"], text: string) => {
+        if (!state.ended) this.context.console.write(level, "worker", [text]);
+      },
+    };
+  }
+
+  /** A slider in the panel moved, or was closed. */
+  inputValue(runId: number, inputId: number, value: number): void {
+    if (this.current?.runId === runId) this.current.live?.inputValue(inputId, value);
+  }
+
+  inputClosed(runId: number, inputId: number): void {
+    if (this.current?.runId === runId) this.current.live?.inputClosed(inputId);
+  }
+
+  /** Reports from the plugin window about workers and fetches. */
+  workerEvent(workerId: number, event: Parameters<WorkerBroker["event"]>[1]): void {
+    this.workers?.event(workerId, event);
+  }
+
+  fetchResult(result: Parameters<WorkerBroker["fetchResult"]>[0]): void {
+    this.workers?.fetchResult(result);
+  }
+
+  /** Shows a question in the panel and waits for the answer. */
+  private ask(state: RunState, question: Omit<Ask, "askId">): Promise<unknown> {
+    if (state.stopReason) return Promise.reject(stopError(state.stopReason));
+    if (state.ended || !this.send) return Promise.resolve(null);
+    const askId = ++this.askSeq;
+    return new Promise((resolve) => {
+      state.asks.set(askId, resolve);
+      this.send!({ type: "ask", runId: state.runId, askId, ...question });
+    });
+  }
+
+  answer(runId: number, askId: number, value: unknown): void {
+    const state = this.current;
+    const resolve = state && state.runId === runId ? state.asks.get(askId) : undefined;
+    if (!state || !resolve) return;
+    state.asks.delete(askId);
+    // Answering is a pause: the time limit starts over.
+    state.lastBeat = Date.now();
+    resolve(value);
+  }
+
+  /** Runs in every loop iteration of a script. */
+  private check(state: RunState): void {
+    if (state.stopReason) throw stopError(state.stopReason);
+    if (state.ended || state.limitMs === null) return;
+    if (Date.now() - state.lastBeat > state.limitMs) {
+      this.halt(
+        state,
+        `The script ran for ${seconds(state.limitMs)} without a pause, which freezes Penpot. ` +
+          "To allow longer, put `// @timeout 60` (seconds) or `// @timeout off` in the script.",
+      );
+      throw stopError(state.stopReason!);
+    }
+  }
+
+  /**
+   * Stops the run with this id. An async script stops at once; a loop that
+   * blocks Penpot cannot even receive this message, so the time limit is
+   * what ends it.
+   */
+  stop(runId: number): void {
+    const state = this.current;
+    if (state && state.runId === runId && !state.stopReason) this.halt(state, "Stopped.");
+  }
+
+  private halt(state: RunState, reason: string): void {
+    state.stopReason = reason;
+    for (const id of state.timeouts) clearTimeout(id);
+    for (const id of state.intervals) clearInterval(id);
+    state.timeouts.clear();
+    state.intervals.clear();
+    state.asks.clear();
+    this.workers?.endRun(state.runId);
+    state.live?.end();
+    state.onStop?.();
+  }
+
+  async run(code: string, runId = 0, limitMs: number | null = null): Promise<RunOutcome> {
+    const warnings: string[] = [];
+    const console = this.context.console;
+    console.resetLog();
+
+    // Same as the MCP: natural child order and validation errors that throw
+    // while the script runs, restored afterwards.
+    const flags = (penpot as { flags?: { naturalChildOrdering: boolean; throwValidationErrors: boolean } }).flags;
+    let originalNaturalChildOrdering: boolean | undefined;
+    let originalThrowValidationErrors: boolean | undefined;
+    if (flags) {
+      originalNaturalChildOrdering = flags.naturalChildOrdering;
+      originalThrowValidationErrors = flags.throwValidationErrors;
+      flags.naturalChildOrdering = true;
+      flags.throwValidationErrors = true;
+    } else {
+      warnings.push(
+        "This Penpot has no penpot.flags, so child order and validation may differ from the MCP.",
+      );
+    }
+
+    const state: RunState = {
+      runId,
+      limitMs,
+      lastBeat: Date.now(),
+      stopReason: null,
+      ended: false,
+      timeouts: new Set(),
+      intervals: new Set(),
+      onStop: null,
+      asks: new Map(),
+      lines: code.split("\n").length,
+    };
+    this.current = state;
+
+    // Console lines carry the script line that wrote them, and go to the
+    // panel while the script runs (whenever the event loop is free).
+    const live: LogEntry[] = [];
+    let flushTimer: number | null = null;
+    const flush = () => {
+      flushTimer = null;
+      if (live.length > 0 && !state.ended) this.send?.({ type: "run-log", runId, entries: live.splice(0) });
+    };
+    console.locate = () => this.callerLine(state);
+    console.onEntry = (entry) => {
+      live.push(entry);
+      flushTimer ??= setTimeout(flush, 100);
+    };
+    // Runs whenever the event loop is free; a blocking loop starves it.
+    const heartbeat = setInterval(() => {
+      state.lastBeat = Date.now();
+    }, 50);
+
+    const started = Date.now();
+    let undoBlock: Symbol | null = null;
+    // Stop works from here on, also while waiting for Penpot below.
+    const stopped = new Promise<never>((_, reject) => {
+      state.onStop = () => reject(stopError(state.stopReason ?? "Stopped."));
+    });
+    stopped.catch(() => {});
+    try {
+      // Like the MCP: let Penpot finish pending layout work first. Penpot
+      // waits up to 30 s by itself; a Penpot whose renderer broke may never
+      // settle, so wait less, say so, and run anyway.
+      const management = this.context.penpotMgmt as { workspace?: { status?: string } } | null;
+      if ((!management || management.workspace?.status === "ready") && penpot.waitForLayoutUpdate) {
+        this.send?.({ type: "run-phase", runId, phase: "layout" });
+        let timer: number | undefined;
+        try {
+          await Promise.race([
+            penpot.waitForLayoutUpdate(this.layoutWaitMs),
+            // Older Penpot versions may ignore the timeout argument.
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("timeout")), this.layoutWaitMs + 500);
+            }),
+            stopped,
+          ]);
+        } catch (e) {
+          if (state.stopReason) throw e;
+          warnings.push(
+            `Penpot's layout did not settle within ${seconds(this.layoutWaitMs)} (${errorText(e)}); ` +
+              "the script ran anyway. If this keeps happening, reload Penpot.",
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+        this.send?.({ type: "run-phase", runId, phase: "script" });
+      }
+
+      let fn: (...args: unknown[]) => Promise<unknown>;
+      try {
+        fn = this.compile(code);
+      } catch (e) {
+        // A syntax error: the engine names no line for code made by
+        // `new Function`; the editor marks it before the run.
+        return { ok: false, error: this.describeError(e, null), log: console.getEntries(), ms: 0, warnings };
+      }
+      // One run, one undo step: ⌘Z takes back everything the script changed,
+      // also when it failed or was stopped half-way. Penpot nests these
+      // blocks, drops an empty one, and closes one after 20 s by itself.
+      undoBlock = beginUndo(warnings);
+      state.lastBeat = Date.now();
+      const running = fn(...Object.values(this.globalsFor(state)));
+      // When Stop wins the race, the script's own promise may still settle.
+      running.catch(() => {});
+      const value = await Promise.race([running, stopped]);
+      const ms = Date.now() - started;
+      return { ok: true, result: serialize(value), log: console.getEntries(), ms, warnings };
+    } catch (e) {
+      const ms = Date.now() - started;
+      return { ok: false, error: this.describeError(e, code), log: console.getEntries(), ms, warnings };
+    } finally {
+      if (undoBlock) endUndo(undoBlock);
+      if (flushTimer !== null) clearTimeout(flushTimer);
+      console.locate = null;
+      console.onEntry = null;
+      // A question nobody answered counts as "no" / cancel.
+      for (const resolve of state.asks.values()) resolve(null);
+      state.asks.clear();
+      // Workers and windows live as long as the run (`await w` keeps it going).
+      this.workers?.endRun(state.runId);
+      state.live?.end();
+      state.ended = true;
+      clearInterval(heartbeat);
+      if (this.current === state) this.current = null;
+      if (flags) {
+        flags.naturalChildOrdering = originalNaturalChildOrdering!;
+        flags.throwValidationErrors = originalThrowValidationErrors!;
+      }
+    }
+  }
+
+  private compile(code: string): (...args: unknown[]) => Promise<unknown> {
+    return this.compileBody(`return (async () => {\n${code}\n})();`) as (...args: unknown[]) => Promise<unknown>;
+  }
+
+  /**
+   * Scripts and the line probe both go through here. The sourceURL names the
+   * script in stack traces, so its frames differ from the plugin's own code,
+   * which the SES sandbox also evaluates.
+   */
+  private compileBody(body: string): (...args: unknown[]) => unknown {
+    return new Function(...Object.keys(this.globalsFor(PROBE_STATE)), `${body}\n//# sourceURL=${SCRIPT_URL}`) as (
+      ...args: unknown[]
+    ) => unknown;
+  }
+
+  /** The script line that called into the runner (for console calls). */
+  private callerLine(state: RunState): number | undefined {
+    return this.positionInScript(new Error().stack, state.lines)?.line;
+  }
+
+  /** `code` is the script that ran, or null when it did not compile. */
+  private describeError(e: unknown, code: string | null): RunError {
+    if (!(e instanceof Error)) {
+      return { name: "Thrown value", message: describeThrown(e) };
+    }
+    const error: RunError = {
+      name: e.name || "Error",
+      message: e.message,
+      stack: typeof e.stack === "string" ? e.stack : undefined,
+    };
+    const position = code === null ? null : this.positionInScript(error.stack, code.split("\n").length);
+    if (position) {
+      error.line = position.line;
+      error.column = position.column;
+    }
+    return error;
+  }
+
+  /**
+   * Finds the script's line in a stack trace. Engines and the SES sandbox put
+   * a different number of lines before the code, so a probe that makes an
+   * Error on line 1 measures that offset once, through `compileBody`.
+   */
+  private positionInScript(stack: string | undefined, lines: number): { line: number; column: number } | null {
+    if (!stack) return null;
+    if (this.lineOffset === undefined) this.measureOffset();
+    const offset = this.lineOffset;
+    if (offset === null || offset === undefined || this.evalSite === null) return null;
+    for (const raw of stack.split("\n")) {
+      const frame = parseFrame(raw);
+      if (frame && frame.site === this.evalSite) {
+        const line = frame.line - offset;
+        // Without a working sourceURL the plugin's own frames share the
+        // site; a line outside the script cannot be the script's.
+        if (line >= 1 && line <= lines) return { line, column: frame.column };
+      }
+    }
+    return null;
+  }
+
+  private measureOffset(): void {
+    this.lineOffset = null;
+    try {
+      // The same layout as `compile`, with the Error made on the script's
+      // line 1. Synchronous, because only the stack is needed.
+      const probe = this.compileBody(`return (() => {\nreturn new Error('probe');\n})();`);
+      const made = probe(...Object.values(this.globalsFor(PROBE_STATE)));
+      const stack = made instanceof Error ? (made.stack ?? "") : "";
+      for (const raw of stack.split("\n")) {
+        const frame = parseFrame(raw);
+        if (frame) {
+          this.evalSite = frame.site;
+          this.lineOffset = frame.line - 1;
+          return;
+        }
+      }
+    } catch {
+      this.lineOffset = null;
+    }
+  }
+}
+
+/** One stack line → where it points. Chrome: "at f (site:L:C)"; Firefox: "f@site:L:C". */
+export function parseFrame(raw: string): { site: string; line: number; column: number } | null {
+  const m = raw.match(/:(\d+):(\d+)\)?\s*$/);
+  if (!m || m.index === undefined) return null;
+  let head = raw.slice(0, m.index).trim();
+  if (head.startsWith("at ")) {
+    const paren = head.indexOf("(");
+    head = paren >= 0 ? head.slice(paren + 1) : head.slice(3);
+  } else {
+    const at = head.indexOf("@");
+    if (at >= 0) head = head.slice(at + 1);
+  }
+  return { site: head, line: Number(m[1]), column: Number(m[2]) };
+}
+
+const PROBE_STATE: RunState = {
+  runId: -1,
+  limitMs: null,
+  lastBeat: 0,
+  stopReason: null,
+  ended: true,
+  timeouts: new Set(),
+  intervals: new Set(),
+  onStop: null,
+  asks: new Map(),
+  lines: 0,
+};
+
+// Typed loosely: older Penpot versions may lack `history`.
+type History = { undoBlockBegin?: () => Symbol; undoBlockFinish?: (id: Symbol) => void };
+
+function beginUndo(warnings: string[]): Symbol | null {
+  const history = (penpot as { history?: History }).history;
+  if (!history?.undoBlockBegin) return null;
+  try {
+    return history.undoBlockBegin();
+  } catch (e) {
+    warnings.push(`Could not group the changes into one undo step: ${String(e)}`);
+    return null;
+  }
+}
+
+function endUndo(block: Symbol): void {
+  try {
+    (penpot as { history?: History }).history?.undoBlockFinish?.(block);
+  } catch {
+    // Penpot closes an open block by itself after 20 s.
+  }
+}
+
+function stopError(reason: string): Error {
+  const e = new Error(reason);
+  e.name = "Stopped";
+  return e;
+}
+
+function seconds(ms: number): string {
+  const s = ms / 1000;
+  return `${Number.isInteger(s) ? s : s.toFixed(1)} s`;
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function describeThrown(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}

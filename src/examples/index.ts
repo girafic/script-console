@@ -1,0 +1,1989 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+import type { Lang } from "../protocol";
+
+export interface Example {
+  id: string;
+  name: string;
+  /** The heading it is listed under in the menu. */
+  group: string;
+  lang: Lang;
+  code: string;
+}
+
+/** What a new script starts with. */
+export const NEW_SCRIPT = `// Script Console has the same globals as the Penpot MCP's execute_code:
+// penpot, penpotUtils, storage and console. \`return\` a value to see it below.
+// Run with ⌘↩, stop with ⌘. (Ctrl+↩ / Ctrl+. on Windows and Linux).
+// The API button shows everything a script can use; ⌘-click a name to jump there.
+
+return penpot.selection.map(s => ({ id: s.id, name: s.name, type: s.type }));
+`;
+
+const hideBoards = `// Hides boards from view mode (the prototype) on every page.
+// A top-level board is hidden when its name matches HIDE and not KEEP.
+// Penpot lets a plugin change only the open page, so the script opens
+// each page that needs a change and comes back to where you were.
+// One ⌘Z in Penpot takes the whole run back.
+const HIDE = /.*/;                 // e.g. /^Icon \\//
+const KEEP = /^v6 \\/ iPad Mini/;   // these stay in view mode
+
+// First find them all, then ask, then change.
+const plan = [];
+for (const { id } of penpotUtils.getPages()) {
+  const page = penpotUtils.getPageById(id);
+  const boards = page.root.children.filter(s =>
+    s.type === "board" && s.showInViewMode && HIDE.test(s.name) && !KEEP.test(s.name));
+  if (boards.length > 0) plan.push({ page, boards });
+}
+const count = plan.reduce((n, p) => n + p.boards.length, 0);
+if (count === 0) return "Nothing to hide.";
+print(plan.map(p => \`\${p.page.name}: \${p.boards.map(b => b.name).join(", ")}\`).join("\\n"));
+const plural = (n, word) => \`\${n} \${word}\${n === 1 ? "" : "s"}\`;
+if (!(await confirm(\`Hide \${plural(count, "board")} on \${plural(plan.length, "page")} from view mode?\`))) {
+  return "Nothing changed.";
+}
+
+const start = penpot.currentPage;
+for (const { page, boards } of plan) {
+  await openPage(page);
+  for (const board of boards) board.showInViewMode = false;
+}
+if (start && penpot.currentPage?.id !== start.id) await openPage(start);
+return plan.map(p => ({ page: p.page.name, hidden: p.boards.map(b => b.name) }));
+
+async function openPage(page) {
+  await penpot.openPage(page);
+  // Older Penpot versions return before the page has switched.
+  for (let i = 0; i < 100 && penpot.currentPage?.id !== page.id; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+`;
+
+const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
+// the top-level boards with "Show in view mode" on.
+const pages = penpotUtils.getPages().map(({ id }) => {
+  const page = penpotUtils.getPageById(id);
+  const shown = page.root.children.filter(s => s.type === "board" && s.showInViewMode);
+  return { page: page.name, count: shown.length, boards: shown.map(b => b.name) };
+});
+return { total: pages.reduce((n, p) => n + p.count, 0), pages };
+`;
+
+const missingMains = `// Finds component copies whose main component cannot be found, for example
+// after the library they came from was unlinked. "Show main component" and
+// "Restore original component" do not work on these copies.
+const broken = [];
+for (const { id } of penpotUtils.getPages()) {
+  const page = penpotUtils.getPageById(id);
+  const copies = penpotUtils.findShapes(
+    s => s.isComponentCopyInstance() && s.isComponentRoot(), page.root);
+  for (const copy of copies) {
+    let component = null;
+    let main = null;
+    try {
+      component = copy.component();
+      main = component ? component.mainInstance() : null;
+    } catch {
+      // Penpot throws here when the copy's library is no longer linked.
+    }
+    if (!component || !main) {
+      broken.push({
+        page: page.name,
+        id: copy.id,
+        name: copy.name,
+        component: component ? component.name : null,
+      });
+    }
+  }
+}
+console.log(\`\${broken.length} copies without a main component\`);
+return broken;
+`;
+
+const renameSelection = `// Renames the selected layers, in the order they were selected.
+// In the pattern, {name} is the old name and {n} the number.
+const START = 1;
+const DIGITS = 2;          // 2 → 01, 02, …
+
+const layers = selection();
+if (layers.length === 0) return "Select the layers to rename first.";
+const PATTERN = await prompt(\`New name for \${layers.length} layers ({name} = old name, {n} = number)\`, "Item {n}");
+if (PATTERN === null) return "Nothing changed.";
+return layers.map((shape, i) => {
+  const before = shape.name;
+  const n = String(START + i).padStart(DIGITS, "0");
+  shape.name = PATTERN.replaceAll("{name}", before).replaceAll("{n}", n);
+  return { before, after: shape.name };
+});
+`;
+
+const countByType = `// Counts the layers on the open page by type. Written in TypeScript:
+// the editor checks the types; the script runs as JavaScript.
+const counts: Record<string, number> = {};
+const all: Shape[] = penpotUtils.findShapes(() => true, penpot.root);
+for (const shape of all) {
+  counts[shape.type] = (counts[shape.type] ?? 0) + 1;
+}
+return Object.entries(counts).sort((a, b) => b[1] - a[1]);
+
+type Shape = import("@penpot/plugin-types").Shape;
+`;
+
+const introduction = `/*
+Welcome to Script Console.
+
+Scripts are JavaScript, or TypeScript (switch with JS / TS above). They run
+in Penpot, on the open file, with the same globals as the Penpot MCP's
+execute_code tool: penpot, penpotUtils, storage and console.
+
+Run this script with ⌘↩ or the Run button.
+*/
+print(\`Today is \${new Date().toDateString()}\`);
+print("This page:", penpot.currentPage.name);
+print("Selected layers:", selection().length);
+print("The viewport:", penpot.viewport.bounds);
+
+/*
+How it works
+• The ☰ menu lists your scripts, more examples and the API
+  reference. ⚙ opens the settings.
+• Type "penpot." to explore the API. Hover a name for its docs;
+  ⌘-click it (or F12) to open it in the API reference.
+• print() and console.log() show their values below, and next to
+  the line that wrote them.
+• \`return\` a value to see it below as a tree.
+• \`await\` works at the top level. Ask with await confirm("…") or
+  await prompt("…").
+• storage keeps values between runs while the plugin is open.
+• A run is one undo step: ⌘Z in Penpot takes all of it back.
+• Penpot lets a script change only the open page; open another
+  with await penpot.openPage(page).
+• Save a script with ⌘S. Export and import scripts in the menu.
+
+Keyboard shortcuts (Ctrl instead of ⌘ on Windows and Linux)
+  Run the script                       ⌘↩
+  Stop a running script                ⌘.
+  Save the script                      ⌘S
+  Show or hide the menu                ⌃M
+  Settings                             ⌘,
+  Text bigger / smaller / normal       ⌘+  ⌘−  ⌘0
+  All editor commands                  F1
+  Go to definition                     F12  or  ⌘-click
+  Peek definition                      ⌥F12
+  Find / replace                       ⌘F  /  ⌥⌘F
+  Go to a name in the script           ⇧⌘O
+*/
+return "Hello from Script Console";
+`;
+
+const createShapes = `// Makes a board with a grid of coloured rectangles in the middle of the view.
+const COLS = 6;
+const ROWS = 4;
+const SIZE = 40;
+const GAP = 8;
+
+const board = penpot.createBoard();
+board.name = "Swatches";
+board.resize(COLS * (SIZE + GAP) + GAP, ROWS * (SIZE + GAP) + GAP);
+const center = penpot.viewport.center;
+board.x = Math.round(center.x - board.width / 2);
+board.y = Math.round(center.y - board.height / 2);
+
+for (let row = 0; row < ROWS; row++) {
+  for (let col = 0; col < COLS; col++) {
+    const rect = penpot.createRectangle();
+    board.appendChild(rect);
+    rect.name = \`Swatch \${row + 1}.\${col + 1}\`;
+    rect.resize(SIZE, SIZE);
+    // x and y are on the page; parentX / parentY are inside the board.
+    rect.x = board.x + GAP + col * (SIZE + GAP);
+    rect.y = board.y + GAP + row * (SIZE + GAP);
+    rect.borderRadius = 6;
+    rect.fills = [{ fillColor: hsl((col / COLS) * 360, 70, 35 + row * 12), fillOpacity: 1 }];
+  }
+}
+penpot.selection = [board];
+return board;
+
+function hsl(h, s, l) {
+  s /= 100;
+  l /= 100;
+  const f = (n) => {
+    const k = (n + h / 30) % 12;
+    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(c * 255).toString(16).padStart(2, "0");
+  };
+  return \`#\${f(0)}\${f(8)}\${f(4)}\`;
+}
+`;
+
+const selectImages = `// Selects every layer on this page that shows an image: image layers and
+// layers with an image fill. Then zooms to them.
+const images = penpotUtils.findShapes(
+  s => s.type === "image" || (Array.isArray(s.fills) && s.fills.some(f => f.fillImage)),
+  penpot.currentPage.root);
+penpot.selection = images;
+if (images.length > 0) penpot.viewport.zoomIntoView(images);
+return \`\${images.length} layers with images selected\`;
+`;
+
+const zoomToSelection = `// Zooms to the selection, or to everything when nothing is selected.
+const shapes = selection();
+if (shapes.length === 0) {
+  penpot.viewport.zoomToFitAll();
+  print("Nothing selected: showing everything.");
+} else {
+  penpot.viewport.zoomIntoView(shapes);
+}
+return { zoom: penpot.viewport.zoom, center: penpot.viewport.center };
+`;
+
+const trimText = `// Tidies the text of text layers: no spaces at the start or end of a line,
+// no double spaces. Works on the selection, or on the whole page.
+// Note: a text with mixed styles gets the style of its first character.
+const scope = selection().length > 0 ? selection() : [penpot.currentPage.root];
+const texts = scope
+  .flatMap(s => [s, ...penpotUtils.findShapes(() => true, s)])
+  .filter(s => s.type === "text");
+
+const changed = [];
+for (const text of texts) {
+  const tidy = text.characters
+    .split("\\n")
+    .map(line => line.replace(/[ \\t]+/g, " ").trim())
+    .join("\\n")
+    .trim();
+  if (tidy !== text.characters) {
+    changed.push({ before: text.characters, after: tidy });
+    text.characters = tidy;
+  }
+}
+print(\`\${changed.length} of \${texts.length} text layers changed\`);
+return changed;
+`;
+
+const structure = `// Shows how the selected layers are built: names, types, layouts and the
+// components they come from, three levels deep.
+const shapes = selection();
+if (shapes.length === 0) return "Select a layer first.";
+return shapes.map(s => penpotUtils.shapeStructure(s, 3));
+`;
+
+const tokens = `// Lists the design tokens of this file by set and type.
+const overview = penpotUtils.tokenOverview();
+if (Object.keys(overview).length === 0) return "This file has no tokens.";
+return overview;
+`;
+
+const timers = `// Counts to 10, once a second. Press Stop (⌘.) to end it early:
+// Stop also cancels any timers the script set.
+for (let i = 1; i <= 10; i++) {
+  print(\`tick \${i}\`);
+  await sleep(1000);
+}
+return "done";
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+`;
+
+const storageExample = `// \`storage\` keeps its contents between runs while the plugin is open.
+// Run this a few times.
+storage.runs = (storage.runs ?? 0) + 1;
+storage.firstRun ??= new Intl.DateTimeFormat(undefined, { timeStyle: "medium" }).format(new Date());
+return storage;
+`;
+
+const consoleExample = `// What the console can do. Everything also shows next to its line.
+console.log("A line with a value:", { a: 1, b: [1, 2, 3] });
+console.info("Information");
+console.warn("A warning");
+console.error("An error (the script goes on)");
+
+console.group("A group");
+console.log("inside the group");
+console.groupEnd();
+
+console.time("loop");
+let sum = 0;
+for (let i = 0; i < 100000; i++) sum += i;
+console.timeEnd("loop");
+
+for (const name of ["a", "b", "a"]) console.count(name);
+console.table([{ name: "Board", w: 100 }, { name: "Text", w: 40 }]);
+console.assert(sum > 0, "never shown");
+console.assert(sum < 0, "shown, because the assertion fails");
+`;
+
+const runaway = `// @timeout 3
+// A loop that never ends. It freezes Penpot, so Script Console stops it
+// after 3 s, as set in the first line (the default is 10 s), and points
+// at the loop. \`// @timeout off\` would let it run.
+let i = 0;
+while (true) {
+  i++;
+}
+`;
+
+const dialogs = `// Asks in the panel below, then adds a text layer.
+const words = await prompt("What should the text say?", "Hello, Penpot");
+if (words === null) return "Cancelled.";
+if (!(await confirm(\`Add a text layer "\${words}" to this page?\`))) return "Nothing added.";
+
+const text = penpot.createText(words);
+if (!text) throw new Error("Penpot could not make the text layer.");
+const center = penpot.viewport.center;
+text.x = Math.round(center.x - text.width / 2);
+text.y = Math.round(center.y - text.height / 2);
+penpot.selection = [text];
+return text;
+`;
+
+const fetchExample = `// Gets JSON from the web. In Penpot's sandbox, fetch sends no cookies and
+// always an empty Authorization header. So the server must allow requests
+// from Penpot (CORS) including that header; most public APIs do.
+const response = await fetch("https://jsonplaceholder.typicode.com/users");
+if (!response.ok) throw new Error(\`HTTP \${response.status} \${response.statusText}\`);
+const users = await response.json();
+console.table(users.map(u => ({ name: u.name, city: u.address.city })));
+return users.map(u => u.name);
+`;
+
+const scatter = `// Scatters circles with Poisson-disc sampling: random, but no two closer
+// than R. Makes a new board in the middle of the view.
+const W = 400;
+const H = 300;
+const R = 26;
+
+const board = penpot.createBoard();
+board.name = "Scatter";
+board.resize(W, H);
+const center = penpot.viewport.center;
+board.x = Math.round(center.x - W / 2);
+board.y = Math.round(center.y - H / 2);
+board.fills = [{ fillColor: "#18181a", fillOpacity: 1 }];
+
+const points = poissonDisc(W, H, R);
+for (const [x, y] of points) {
+  const d = 6 + Math.random() * 12;
+  const dot = penpot.createEllipse();
+  board.appendChild(dot);
+  dot.resize(d, d);
+  dot.x = board.x + x - d / 2;
+  dot.y = board.y + y - d / 2;
+  dot.fills = [{ fillColor: "#7efff5", fillOpacity: 0.4 + Math.random() * 0.6 }];
+}
+penpot.selection = [board];
+return \`\${points.length} circles\`;
+
+// Bridson's algorithm: grow from active points, try K candidates around each.
+function poissonDisc(width, height, r, k = 30) {
+  const cell = r / Math.SQRT2;
+  const cols = Math.ceil(width / cell);
+  const rows = Math.ceil(height / cell);
+  const grid = new Array(cols * rows).fill(null);
+  const result = [];
+  const active = [];
+  const add = (p) => {
+    result.push(p);
+    active.push(p);
+    grid[Math.floor(p[1] / cell) * cols + Math.floor(p[0] / cell)] = p;
+  };
+  add([Math.random() * width, Math.random() * height]);
+  while (active.length > 0) {
+    const i = Math.floor(Math.random() * active.length);
+    const [px, py] = active[i];
+    let found = false;
+    for (let n = 0; n < k; n++) {
+      const a = Math.random() * 2 * Math.PI;
+      const dist = r * (1 + Math.random());
+      const x = px + Math.cos(a) * dist;
+      const y = py + Math.sin(a) * dist;
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      const gx = Math.floor(x / cell);
+      const gy = Math.floor(y / cell);
+      let ok = true;
+      for (let yy = Math.max(0, gy - 2); ok && yy <= Math.min(rows - 1, gy + 2); yy++) {
+        for (let xx = Math.max(0, gx - 2); xx <= Math.min(cols - 1, gx + 2); xx++) {
+          const q = grid[yy * cols + xx];
+          if (q && (q[0] - x) ** 2 + (q[1] - y) ** 2 < r * r) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (ok) {
+        add([x, y]);
+        found = true;
+        break;
+      }
+    }
+    if (!found) active.splice(i, 1);
+  }
+  return result;
+}
+`;
+
+const sendJson = `// Sends JSON with POST and reads the answer. This test server echoes what
+// it got and adds an id. Here it gets the names of the selected layers.
+const response = await fetch("https://jsonplaceholder.typicode.com/posts", {
+  method: "POST",
+  headers: { "Content-Type": "application/json; charset=UTF-8" },
+  body: JSON.stringify({ title: "Layers", layers: selection().map(s => s.name) }),
+});
+if (!response.ok) throw new Error(\`HTTP \${response.status} \${response.statusText}\`);
+return await response.json();
+`;
+
+const webImages = `// Puts photos from the web into rectangles. penpot.uploadMediaUrl lets
+// Penpot's server get each image, so the site needs no CORS.
+const COLS = 3;
+const ROWS = 2;
+const W = 160;
+const H = 120;
+const GAP = 12;
+
+const board = penpot.createBoard();
+board.name = "Photos";
+board.resize(COLS * (W + GAP) + GAP, ROWS * (H + GAP) + GAP);
+const center = penpot.viewport.center;
+board.x = Math.round(center.x - board.width / 2);
+board.y = Math.round(center.y - board.height / 2);
+
+const uploads = [];
+for (let i = 0; i < COLS * ROWS; i++) {
+  const rect = penpot.createRectangle();
+  board.appendChild(rect);
+  rect.name = \`Photo \${i + 1}\`;
+  rect.resize(W, H);
+  rect.x = board.x + GAP + (i % COLS) * (W + GAP);
+  rect.y = board.y + GAP + Math.floor(i / COLS) * (H + GAP);
+  rect.borderRadius = 8;
+  const url = \`https://picsum.photos/seed/penpot-\${i + 1}/\${W * 2}/\${H * 2}\`;
+  uploads.push(
+    penpot.uploadMediaUrl(rect.name, url).then(image => {
+      rect.fills = [{ fillOpacity: 1, fillImage: image }];
+    }),
+  );
+}
+await Promise.all(uploads);
+penpot.selection = [board];
+return \`\${uploads.length} photos\`;
+`;
+
+const peopleCards = `// Turns JSON from a web API into a layout: one card per person, with
+// photo, name and city. The people are made up, by randomuser.me.
+const COUNT = 6;
+const CARD_W = 190;
+const CARD_H = 64;
+const GAP = 12;
+
+const response = await fetch(\`https://randomuser.me/api/?results=\${COUNT}&inc=name,picture,location&noinfo\`);
+if (!response.ok) throw new Error(\`HTTP \${response.status} \${response.statusText}\`);
+const { results } = await response.json();
+
+const board = penpot.createBoard();
+board.name = "People";
+board.resize(2 * CARD_W + 3 * GAP, Math.ceil(COUNT / 2) * (CARD_H + GAP) + GAP);
+const center = penpot.viewport.center;
+board.x = Math.round(center.x - board.width / 2);
+board.y = Math.round(center.y - board.height / 2);
+board.fills = [{ fillColor: "#eef0f2", fillOpacity: 1 }];
+
+for (const [i, person] of results.entries()) {
+  const x = board.x + GAP + (i % 2) * (CARD_W + GAP);
+  const y = board.y + GAP + Math.floor(i / 2) * (CARD_H + GAP);
+  const card = penpot.createBoard();
+  board.appendChild(card);
+  card.name = \`\${person.name.first} \${person.name.last}\`;
+  card.resize(CARD_W, CARD_H);
+  card.x = x;
+  card.y = y;
+  card.borderRadius = 10;
+  card.fills = [{ fillColor: "#ffffff", fillOpacity: 1 }];
+
+  const photo = penpot.createEllipse();
+  card.appendChild(photo);
+  photo.name = "Photo";
+  photo.resize(44, 44);
+  photo.x = x + 10;
+  photo.y = y + 10;
+  photo.fills = [{ fillColor: "#d1d5db", fillOpacity: 1 }];
+  try {
+    const image = await penpot.uploadMediaUrl(card.name, person.picture.medium);
+    photo.fills = [{ fillOpacity: 1, fillImage: image }];
+  } catch (e) {
+    console.warn(\`No photo for \${card.name}:\`, e);
+  }
+
+  const name = penpot.createText(card.name);
+  card.appendChild(name);
+  name.x = x + 66;
+  name.y = y + 14;
+  name.fontSize = "14";
+  const city = penpot.createText(person.location.city);
+  card.appendChild(city);
+  city.x = x + 66;
+  city.y = y + 34;
+  city.fontSize = "12";
+  city.fills = [{ fillColor: "#6b7280", fillOpacity: 1 }];
+}
+penpot.selection = [board];
+return board;
+`;
+
+const weather = `// Writes the weather of a city into the selected text layer, or into a new
+// one. The data comes from open-meteo.com; it needs no key. fetchJson asks
+// from the plugin window, because the geocoding API refuses Penpot's fetch.
+const city = await prompt("Weather for which city?", "Berlin");
+if (!city) return "Cancelled.";
+
+const found = await fetchJson(
+  \`https://geocoding-api.open-meteo.com/v1/search?count=1&name=\${encodeURIComponent(city)}\`);
+const place = found.results?.[0];
+if (!place) return \`No place called "\${city}".\`;
+const { current: now } = await fetchJson(
+  \`https://api.open-meteo.com/v1/forecast?latitude=\${place.latitude}&longitude=\${place.longitude}\` +
+  "&current=temperature_2m,wind_speed_10m");
+const line = \`\${place.name}: \${Math.round(now.temperature_2m)} °C, wind \${Math.round(now.wind_speed_10m)} km/h\`;
+
+let text = selection().find(s => s.type === "text");
+if (text) {
+  text.characters = line;
+} else {
+  text = penpot.createText(line);
+  const center = penpot.viewport.center;
+  text.x = Math.round(center.x - text.width / 2);
+  text.y = Math.round(center.y - text.height / 2);
+}
+penpot.selection = [text];
+return line;
+`;
+
+const releases = `// The latest Penpot releases, from GitHub's public API. It needs no key
+// for a few requests an hour.
+const response = await fetch("https://api.github.com/repos/penpot/penpot/releases?per_page=8");
+if (!response.ok) throw new Error(\`HTTP \${response.status} \${response.statusText}\`);
+const list = await response.json();
+console.table(list.map(r => ({ version: r.tag_name, date: r.published_at.slice(0, 10), preview: r.prerelease })));
+return list.map(r => \`\${r.tag_name} (\${r.published_at.slice(0, 10)})\`);
+`;
+
+const sunflower = `// Places dots on a sunflower spiral: each one turned by the golden angle.
+// It pauses every 50 dots, so Penpot stays responsive and Stop works.
+const N = 240;
+const SCALE = 9;
+const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+
+const size = Math.ceil(SCALE * Math.sqrt(N)) * 2 + 40;
+const board = penpot.createBoard();
+board.name = "Sunflower";
+board.resize(size, size);
+const center = penpot.viewport.center;
+board.x = Math.round(center.x - size / 2);
+board.y = Math.round(center.y - size / 2);
+board.fills = [{ fillColor: "#18181a", fillOpacity: 1 }];
+
+for (let i = 0; i < N; i++) {
+  const r = SCALE * Math.sqrt(i);
+  const a = i * GOLDEN;
+  const d = 4 + (i / N) * 8;
+  const dot = penpot.createEllipse();
+  board.appendChild(dot);
+  dot.resize(d, d);
+  dot.x = board.x + size / 2 + Math.cos(a) * r - d / 2;
+  dot.y = board.y + size / 2 + Math.sin(a) * r - d / 2;
+  dot.fills = [{ fillColor: hsl(30 + (i / N) * 30, 90, 40 + (i / N) * 25), fillOpacity: 1 }];
+  if (i % 50 === 49) await new Promise(resolve => setTimeout(resolve));
+}
+penpot.selection = [board];
+return \`\${N} dots\`;
+
+function hsl(h, s, l) {
+  s /= 100;
+  l /= 100;
+  const f = (n) => {
+    const k = (n + h / 30) % 12;
+    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(c * 255).toString(16).padStart(2, "0");
+  };
+  return \`#\${f(0)}\${f(8)}\${f(4)}\`;
+}
+`;
+
+const arrangeGrid = `// Arranges the selected layers in a grid, in reading order (top to bottom,
+// left to right), from where the selection starts. Layers in a flex or
+// grid layout keep their place: the layout decides there.
+const layers = selection();
+if (layers.length < 2) return "Select two or more layers.";
+const answer = await prompt("Columns and gap, e.g. 4, 16", \`\${Math.ceil(Math.sqrt(layers.length))}, 16\`);
+if (answer === null) return "Nothing changed.";
+const [cols, gap] = answer.split(/[\\s,]+/).map(Number);
+if (!(cols >= 1) || !(gap >= 0)) throw new Error(\`"\${answer}" is not "columns, gap".\`);
+
+const sorted = [...layers].sort((a, b) => a.y - b.y || a.x - b.x);
+const cellW = Math.max(...sorted.map(s => s.width));
+const cellH = Math.max(...sorted.map(s => s.height));
+const left = Math.min(...sorted.map(s => s.x));
+const top = Math.min(...sorted.map(s => s.y));
+sorted.forEach((s, i) => {
+  s.x = left + (i % cols) * (cellW + gap);
+  s.y = top + Math.floor(i / cols) * (cellH + gap);
+});
+return \`\${sorted.length} layers in \${cols} columns\`;
+`;
+
+const randomColours = `// Gives each selected layer a random fill colour. Run it again for others;
+// one ⌘Z in Penpot takes a run back.
+const layers = selection().filter(s => s.type !== "group");
+if (layers.length === 0) return "Select some layers first.";
+for (const shape of layers) {
+  const color = hsl(Math.random() * 360, 60 + Math.random() * 25, 45 + Math.random() * 15);
+  shape.fills = [{ fillColor: color, fillOpacity: 1 }];
+}
+return layers.map(s => ({ name: s.name, color: s.fills[0].fillColor }));
+
+function hsl(h, s, l) {
+  s /= 100;
+  l /= 100;
+  const f = (n) => {
+    const k = (n + h / 30) % 12;
+    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(c * 255).toString(16).padStart(2, "0");
+  };
+  return \`#\${f(0)}\${f(8)}\${f(4)}\`;
+}
+`;
+
+const sortLayers = `// Sorts the layers inside the selected board or group by name, with A at
+// the top of the layers panel. Numbers sort naturally: 2 before 10.
+const parent = selection(0);
+if (!parent || !("children" in parent)) return "Select a board or group.";
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const sorted = [...parent.children].sort((a, b) => byName.compare(a.name, b.name));
+// \`children\` runs from back to front, so the last name goes in first.
+sorted.reverse().forEach((child, i) => parent.insertChild(i, child));
+// Front to back, as the layers panel lists them:
+return [...parent.children].reverse().map(c => c.name);
+`;
+
+const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
+const find = await prompt("Find", "");
+if (!find) return "Nothing to find.";
+const replace = await prompt(\`Replace "\${find}" with\`, "");
+if (replace === null) return "Nothing changed.";
+
+const scope = selection().length > 0 ? selection() : [penpot.currentPage.root];
+const texts = scope
+  .flatMap(s => [s, ...penpotUtils.findShapes(() => true, s)])
+  .filter(s => s.type === "text");
+const changed = [];
+for (const text of texts) {
+  if (!text.characters.includes(find)) continue;
+  const before = text.characters;
+  text.characters = before.split(find).join(replace);
+  changed.push({ name: text.name, before, after: text.characters });
+}
+print(\`\${changed.length} of \${texts.length} text layers changed\`);
+return changed;
+`;
+
+const contrastCheck = `// Checks the contrast of every text layer on this page against the board
+// behind it (WCAG 2): 4.5:1 for normal text, 3:1 for large text.
+// Selects the text layers that fall short.
+const texts = penpotUtils.findShapes(s => s.type === "text", penpot.currentPage.root);
+const rows = [];
+const failing = [];
+for (const text of texts) {
+  const color = solid(text.fills);
+  if (!color) continue;
+  const ratio = contrast(color, background(text));
+  const size = parseFloat(text.fontSize) || 14;
+  const large = size >= 24 || (size >= 18.66 && Number(text.fontWeight) >= 700);
+  const need = large ? 3 : 4.5;
+  rows.push({ name: text.name, ratio: Math.round(ratio * 100) / 100, need, ok: ratio >= need });
+  if (ratio < need) failing.push(text);
+}
+penpot.selection = failing;
+console.table(rows);
+return \`\${failing.length} of \${rows.length} text layers need more contrast\`;
+
+function solid(fills) {
+  if (!Array.isArray(fills)) return null;
+  const fill = fills.find(f => f.fillColor && !f.fillImage && (f.fillOpacity ?? 1) > 0);
+  return fill ? fill.fillColor : null;
+}
+
+function background(shape) {
+  for (let p = shape.parent; p && p.id !== penpot.currentPage.root.id; p = p.parent) {
+    const color = p.type === "group" ? null : solid(p.fills);
+    if (color) return color;
+  }
+  return "#ffffff";
+}
+
+function contrast(a, b) {
+  const la = luminance(a);
+  const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function luminance(hex) {
+  const n = parseInt(hex.slice(1, 7), 16);
+  const [r, g, b] = [n >> 16, (n >> 8) & 255, n & 255].map(v => {
+    v /= 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+`;
+
+const placeholder = `// Fills the selected text layers with placeholder text, about as many
+// words as they have now (at least three).
+const texts = selection().filter(s => s.type === "text");
+if (texts.length === 0) return "Select some text layers first.";
+const WORDS = ("lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod " +
+  "tempor incididunt ut labore et dolore magna aliqua ut enim ad minim veniam").split(" ");
+for (const text of texts) {
+  const count = Math.max(3, text.characters.split(/\\s+/).filter(Boolean).length);
+  const start = Math.floor(Math.random() * WORDS.length);
+  const words = Array.from({ length: count }, (_, i) => WORDS[(start + i) % WORDS.length]);
+  const sentence = words.join(" ");
+  text.characters = sentence[0].toUpperCase() + sentence.slice(1) + ".";
+}
+return texts.map(t => t.characters);
+`;
+
+const workerBasics = `// Counts primes in a Web Worker. Work that would freeze Penpot here runs in
+// the plugin window instead. request() sends a question and waits for the
+// answer; the worker answers with onrequest.
+// The worker cannot see the script's variables or use \`penpot\`.
+const w = createWorker(w => {
+  w.onrequest = ({ data: limit }) => {
+    const sieve = new Uint8Array(limit + 1);
+    let count = 0;
+    for (let i = 2; i <= limit; i++) {
+      if (sieve[i]) continue;
+      count++;
+      for (let j = i * i; j <= limit; j += i) sieve[j] = 1;
+    }
+    return count;
+  };
+});
+
+for (const limit of [1e5, 1e6, 1e7]) {
+  const start = Date.now();
+  const count = await w.request(limit);
+  print(\`\${count.toLocaleString()} primes below \${limit.toLocaleString()} (\${Date.now() - start} ms)\`);
+}
+w.terminate();
+`;
+
+const workerLibrary = `// Uses an npm library in a worker: w.import() loads chroma-js from jsDelivr.
+// It makes a colour scale in the Lab colour space; the script draws it.
+const FROM = "#fafa6e";
+const TO = "#2a4858";
+const STEPS = 9;
+
+const w = createWorker(async w => {
+  const chroma = await w.import("chroma-js@2.4.2");
+  w.onrequest = ({ data }) => chroma.scale(data.colors).mode("lab").colors(data.steps);
+});
+const colors = await w.request({ colors: [FROM, TO], steps: STEPS });
+w.terminate();
+
+const SIZE = 48;
+const board = penpot.createBoard();
+board.name = "Colour scale";
+board.resize(STEPS * SIZE, SIZE);
+const center = penpot.viewport.center;
+board.x = Math.round(center.x - board.width / 2);
+board.y = Math.round(center.y - SIZE / 2);
+colors.forEach((color, i) => {
+  const swatch = penpot.createRectangle();
+  board.appendChild(swatch);
+  swatch.name = color;
+  swatch.resize(SIZE, SIZE);
+  swatch.x = board.x + i * SIZE;
+  swatch.y = board.y;
+  swatch.fills = [{ fillColor: color, fillOpacity: 1 }];
+});
+penpot.selection = [board];
+return colors;
+`;
+
+const d3Chart = `// Charts the fill colours used on this page with D3: a ring with one slice
+// per colour, drawn in that colour and sized by how many layers use it.
+// D3 needs a DOM, so it runs in a hidden iframe worker; the chart comes
+// back as SVG and goes into Penpot as layers.
+const counts = {};
+for (const shape of find(() => true)) {
+  for (const f of Array.isArray(shape.fills) ? shape.fills : []) {
+    if (f.fillColor) counts[f.fillColor.toLowerCase()] = (counts[f.fillColor.toLowerCase()] ?? 0) + 1;
+  }
+}
+const colors = Object.entries(counts)
+  .map(([color, count]) => ({ color, count }))
+  .sort((a, b) => b.count - a.count)
+  .slice(0, 12);
+if (colors.length === 0) return "No fill colours on this page.";
+
+const w = createWorker({ iframe: true }, async w => {
+  const d3 = await w.import("d3@7.9.0");
+  const data = await w.recv();
+  const size = 440;
+  const radius = size / 2 - 70;
+  const slices = d3.pie().value(d => d.count).sort(null)(data);
+  const ring = d3.arc().innerRadius(radius * 0.58).outerRadius(radius).cornerRadius(3).padAngle(0.01);
+  const labelAt = d3.arc().innerRadius(radius + 30).outerRadius(radius + 30);
+
+  const svg = d3.create("svg").attr("width", size).attr("height", size).attr("viewBox", [0, 0, size, size]);
+  const g = svg.append("g").attr("transform", \`translate(\${size / 2},\${size / 2})\`);
+  g.selectAll("path").data(slices).join("path")
+    .attr("d", ring).attr("fill", d => d.data.color).attr("stroke", "#ffffff").attr("stroke-width", 1.5);
+  g.selectAll("text").data(slices).join("text")
+    .attr("transform", d => \`translate(\${labelAt.centroid(d)})\`)
+    .attr("text-anchor", "middle").attr("font-family", "sans-serif").attr("font-size", 11).attr("fill", "#333333")
+    .text(d => \`\${d.data.color} ×\${d.data.count}\`);
+  g.append("text").attr("text-anchor", "middle").attr("dy", "0.35em")
+    .attr("font-family", "sans-serif").attr("font-size", 16).attr("fill", "#333333")
+    .text(\`\${data.length} colours\`);
+  w.send(svg.node().outerHTML);
+});
+w.send(colors);
+const chart = penpot.createShapeFromSvg(await w.recv());
+if (!chart) throw new Error("Penpot could not read the SVG.");
+chart.name = "Colours on this page";
+const center = penpot.viewport.center;
+chart.x = Math.round(center.x - chart.width / 2);
+chart.y = Math.round(center.y - chart.height / 2);
+penpot.viewport.zoomIntoView([chart]);
+penpot.selection = [chart];
+return colors;
+`;
+
+const findWindow = `// A small tool window: it lists the layers of this page, with a filter.
+// Click a layer to select it in Penpot and zoom to it. The script runs
+// until you close the window.
+const layers = find(() => true).map(s => ({ id: s.id, name: s.name, type: s.type }));
+
+const win = createWindow({ title: "Find layers", width: 320, height: 440 }, async w => {
+  const layers = await w.recv();
+  const doc = w.document;
+  doc.head.append(w.createElement("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    input { margin: 10px; padding: 6px 8px; border-radius: 6px; border: 1px solid #8f9da3; font: inherit; }
+    ul { list-style: none; margin: 0; padding: 0 6px 10px; overflow: auto; flex: 1; }
+    li { padding: 5px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; }
+    li:hover { background: #8f9da333; }
+    small { opacity: 0.6; margin-left: auto; }
+  \`));
+  const filter = w.createElement("input", { type: "search", placeholder: \`Filter \${layers.length} layers…\` });
+  const list = w.createElement("ul");
+  const render = () => {
+    const q = filter.value.toLowerCase();
+    const shown = layers.filter(l => l.name.toLowerCase().includes(q)).slice(0, 300);
+    list.replaceChildren(...shown.map(l =>
+      w.createElement("li", { onclick: () => w.send(l.id) }, l.name, w.createElement("small", null, l.type))));
+  };
+  filter.addEventListener("input", render);
+  doc.body.append(filter, list);
+  render();
+  filter.focus();
+});
+
+win.send(layers);
+win.onmessage = ({ data: id }) => {
+  const shape = penpot.currentPage.getShapeById(id);
+  if (!shape) return;
+  penpot.selection = [shape];
+  viewport.focus(shape);
+};
+await win;
+return "Window closed.";
+`;
+
+const qrCode = `// Makes a QR code in a worker with the npm package qrcode-generator, and
+// puts it into Penpot as vector layers (via SVG).
+const text = await prompt("Text or link for the QR code", "https://penpot.app");
+if (!text) return "Cancelled.";
+
+const w = createWorker(async w => {
+  const qrcode = await w.import("qrcode-generator@1.4.4");
+  w.onrequest = ({ data }) => {
+    const qr = qrcode(0, "M");   // type 0: as small as fits; error correction M
+    qr.addData(data);
+    qr.make();
+    return qr.createSvgTag(8, 16);   // cell size, margin
+  };
+});
+const svg = await w.request(text);
+w.terminate();
+
+const code = penpot.createShapeFromSvg(svg);
+if (!code) throw new Error("Penpot could not read the SVG.");
+code.name = "QR code";
+const center = penpot.viewport.center;
+code.x = Math.round(center.x - code.width / 2);
+code.y = Math.round(center.y - code.height / 2);
+penpot.selection = [code];
+return code;
+`;
+
+const grayscale = `// Turns the selected layer into a greyscale picture: the script exports it
+// as PNG, a worker changes the pixels (OffscreenCanvas), and the result
+// comes back as an image fill on a new rectangle next to it.
+const shape = selection(0);
+if (!shape) return "Select a layer first.";
+const png = await shape.export({ type: "png", scale: 2 });
+
+const w = createWorker(async w => {
+  w.onrequest = async ({ data }) => {
+    const bitmap = await createImageBitmap(new Blob([data], { type: "image/png" }));
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const px = image.data;
+    for (let i = 0; i < px.length; i += 4) {
+      const grey = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      px[i] = px[i + 1] = px[i + 2] = grey;
+    }
+    ctx.putImageData(image, 0, 0);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    return new Uint8Array(await blob.arrayBuffer());
+  };
+});
+const grey = await w.request(png);
+w.terminate();
+print(grey);   // a preview below
+
+const image = await penpot.uploadMediaData(\`\${shape.name} (grey)\`, grey, "image/png");
+const copy = Rectangle({
+  name: \`\${shape.name} (grey)\`,
+  x: shape.x + shape.width + 24,
+  y: shape.y,
+  width: shape.width,
+  height: shape.height,
+  fills: [{ fillOpacity: 1, fillImage: image }],
+});
+penpot.selection = [copy];
+return copy;
+`;
+
+const mandelbrot = `// Computes a Mandelbrot picture in a worker (millions of steps, without
+// freezing Penpot) and puts it into a rectangle as an image fill.
+const WIDTH = 480;
+const HEIGHT = 320;
+
+const w = createWorker(async w => {
+  w.onrequest = async ({ data: { width, height, iterations } }) => {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    const image = ctx.createImageData(width, height);
+    for (let py = 0; py < height; py++) {
+      for (let px = 0; px < width; px++) {
+        const x0 = (px / width) * 3.2 - 2.2;
+        const y0 = (py / height) * 2.2 - 1.1;
+        let x = 0, y = 0, n = 0;
+        while (x * x + y * y < 4 && n < iterations) {
+          const t = x * x - y * y + x0;
+          y = 2 * x * y + y0;
+          x = t;
+          n++;
+        }
+        const i = (py * width + px) * 4;
+        const v = n === iterations ? 0 : Math.sqrt(n / iterations);
+        image.data[i] = 255 * v * 0.5;
+        image.data[i + 1] = 255 * v;
+        image.data[i + 2] = 255 * Math.min(1, v * 1.6);
+        image.data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    return new Uint8Array(await blob.arrayBuffer());
+  };
+});
+const start = Date.now();
+const png = await w.request({ width: WIDTH * 2, height: HEIGHT * 2, iterations: 400 });
+w.terminate();
+print(\`computed in \${Date.now() - start} ms\`);
+
+const image = await penpot.uploadMediaData("Mandelbrot", png, "image/png");
+const center = penpot.viewport.center;
+const rect = Rectangle({
+  name: "Mandelbrot",
+  x: Math.round(center.x - WIDTH / 2),
+  y: Math.round(center.y - HEIGHT / 2),
+  width: WIDTH,
+  height: HEIGHT,
+  fills: [{ fillOpacity: 1, fillImage: image }],
+});
+penpot.selection = [rect];
+return rect;
+`;
+
+const voronoi = `// Splits the area of the selected layers into Voronoi cells around their
+// centres (with d3-delaunay in a worker) and adds the cells as layers.
+// With fewer than three layers selected, it uses random points.
+const picked = selection();
+let points = picked.map(s => [s.x + s.width / 2, s.y + s.height / 2]);
+let box;
+if (points.length >= 3) {
+  const xs = picked.flatMap(s => [s.x, s.x + s.width]);
+  const ys = picked.flatMap(s => [s.y, s.y + s.height]);
+  box = [Math.min(...xs) - 20, Math.min(...ys) - 20, Math.max(...xs) + 20, Math.max(...ys) + 20];
+} else {
+  const c = penpot.viewport.center;
+  box = [c.x - 240, c.y - 160, c.x + 240, c.y + 160];
+  points = range(24).map(() => [box[0] + Math.random() * 480, box[1] + Math.random() * 320]);
+}
+
+const w = createWorker(async w => {
+  const { Delaunay } = await w.import("d3-delaunay@6.0.4");
+  w.onrequest = ({ data: { points, box } }) =>
+    Array.from(Delaunay.from(points).voronoi(box).cellPolygons(), cell => cell.map(([x, y]) => [x, y]));
+});
+const cells = await w.request({ points, box });
+w.terminate();
+
+const [x0, y0, x1, y1] = box;
+const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${x1 - x0}" height="\${y1 - y0}" viewBox="\${x0} \${y0} \${x1 - x0} \${y1 - y0}">\` +
+  cells.map((cell, i) =>
+    \`<polygon points="\${cell.map(p => p.join(",")).join(" ")}" fill="\${hsl((i * 47) % 360, 70, 80)}" stroke="#ffffff" stroke-width="2"/>\`).join("") +
+  "</svg>";
+const group = penpot.createShapeFromSvg(svg);
+if (!group) throw new Error("Penpot could not read the SVG.");
+group.name = "Voronoi";
+group.x = x0;
+group.y = y0;
+penpot.selection = [group];
+return \`\${cells.length} cells\`;
+`;
+
+const fuzzyFind = `// Finds layers by name even with typos (fuzzy search with Fuse.js in a
+// worker) and selects the best matches.
+const query = await prompt("Find layers named like…", "buton");
+if (!query) return "Cancelled.";
+const layers = find(() => true).map(s => ({ id: s.id, name: s.name }));
+
+const w = createWorker(async w => {
+  const Fuse = await w.import("fuse.js@7.0.0");
+  w.onrequest = ({ data: { layers, query } }) =>
+    new Fuse(layers, { keys: ["name"], threshold: 0.4, includeScore: true })
+      .search(query)
+      .slice(0, 20)
+      .map(r => ({ ...r.item, score: Math.round((1 - r.score) * 100) }));
+});
+const hits = await w.request({ layers, query });
+w.terminate();
+
+penpot.selection = hits.map(h => penpot.currentPage.getShapeById(h.id)).filter(Boolean);
+if (penpot.selection.length > 0) viewport.focus(penpot.selection);
+console.table(hits.map(h => ({ name: h.name, match: h.score + " %" })));
+return \`\${hits.length} layers selected\`;
+`;
+
+const fetchTwoWays = `// Penpot's own fetch adds an empty Authorization header, and some servers
+// refuse that. fetchText/fetchJson/fetchData ask from the plugin window
+// instead, without it. Here the geocoding API of open-meteo.com:
+const url = "https://geocoding-api.open-meteo.com/v1/search?count=1&name=Berlin";
+try {
+  await fetch(url);
+  print("fetch: worked");
+} catch (e) {
+  print("fetch: refused –", e.message);
+}
+const place = (await fetchJson(url)).results[0];
+print("fetchJson:", place.name, place.latitude, place.longitude);
+return place;
+`;
+
+// --- more Penpot ----------------------------------------------------------------
+
+const makeComponent = `// Turns the selected layers into a component of this file's library, under
+// a name you give. "Buttons / Primary" files it in the group "Buttons".
+const layers = selection();
+if (layers.length === 0) return "Select the layers for the component first.";
+const name = await prompt("Component name", layers.length === 1 ? layers[0].name : "New component");
+if (!name) return "Cancelled.";
+
+const component = penpot.library.local.createComponent(layers);
+const parts = name.split("/").map(p => p.trim()).filter(Boolean);
+component.name = parts.pop() ?? name;
+if (parts.length > 0) component.path = parts.join(" / ");
+return { name: component.name, path: component.path, main: component.mainInstance()?.name };
+`;
+
+const alignDistribute = `// Lines up the selected layers on their vertical centre and spaces them
+// evenly from left to right, with Penpot's own align and distribute.
+const layers = selection();
+if (layers.length < 2) return "Select two or more layers.";
+penpot.alignVertical(layers, "center");
+if (layers.length >= 3) penpot.distributeHorizontal(layers);
+return layers.map(s => ({ name: s.name, x: Math.round(s.x), y: Math.round(s.y) }));
+`;
+
+const swapColour = `// Replaces one fill colour with another on every layer of this page, for
+// example after a brand colour changed.
+const from = (await prompt("Replace this fill colour (#rrggbb)", "#ff0000"))?.trim().toLowerCase();
+if (!from) return "Cancelled.";
+const to = (await prompt(\`Replace \${from} with\`, "#00aa66"))?.trim().toLowerCase();
+if (!to) return "Cancelled.";
+if (!/^#[0-9a-f]{6}$/.test(from) || !/^#[0-9a-f]{6}$/.test(to)) throw new Error("Write the colours as #rrggbb.");
+
+const changed = [];
+for (const shape of find(s => Array.isArray(s.fills))) {
+  if (!shape.fills.some(f => f.fillColor?.toLowerCase() === from)) continue;
+  shape.fills = shape.fills.map(f => (f.fillColor?.toLowerCase() === from ? { ...f, fillColor: to } : f));
+  changed.push(shape.name);
+}
+print(\`\${changed.length} layers changed\`);
+return changed;
+`;
+
+const fontsUsed = `// Lists the fonts the text layers on this page use: family, weight, sizes
+// and how many layers.
+const fonts = {};
+for (const text of find(isText)) {
+  const key = \`\${text.fontFamily} \${text.fontWeight}\`;
+  fonts[key] ??= { font: text.fontFamily, weight: text.fontWeight, sizes: new Set(), layers: 0 };
+  fonts[key].sizes.add(text.fontSize);
+  fonts[key].layers++;
+}
+const rows = Object.values(fonts)
+  .map(f => ({ ...f, sizes: [...f.sizes].join(", ") }))
+  .sort((a, b) => b.layers - a.layers);
+if (rows.length === 0) return "No text layers on this page.";
+console.table(rows);
+return rows;
+`;
+
+const flexLayout = `// Gives the selected boards a flex layout: a row with 12 px gaps and
+// padding, so their children line up and move with them. Boards that
+// already have a layout keep it.
+const boards = selection().filter(isBoard);
+if (boards.length === 0) return "Select one or more boards.";
+for (const board of boards) {
+  if (board.flex || board.grid) continue;
+  const flex = board.addFlexLayout();
+  flex.dir = "row";
+  flex.alignItems = "center";
+  flex.columnGap = 12;
+  flex.horizontalPadding = 12;
+  flex.verticalPadding = 12;
+}
+return boards.map(b => ({ name: b.name, layout: b.flex ? b.flex.dir : "none" }));
+`;
+
+const exportPreview = `// Exports the selected layers as PNG and shows the pictures below; nothing
+// is saved. A quick look at how they export.
+const shapes = selection();
+if (shapes.length === 0) return "Select some layers first.";
+for (const shape of shapes) {
+  print(shape.name, await shape.export({ type: "png", scale: 1 }));
+}
+`;
+
+// --- more input -------------------------------------------------------------------
+
+const sliderScale = `// Scales the selected layer live with a slider in the panel below.
+// "Done" keeps the size; one ⌘Z in Penpot takes it back.
+const shape = selection(0);
+if (!shape) return "Select a layer first.";
+const width = shape.width;
+const height = shape.height;
+for await (const percent of slider({ label: "Scale %", min: 10, max: 300, value: 100 })) {
+  shape.resize(Math.max(1, (width * percent) / 100), Math.max(1, (height * percent) / 100));
+}
+return { width: Math.round(shape.width), height: Math.round(shape.height) };
+`;
+
+const twoSliders = `// Two sliders at once: corner radius and opacity of the selected layers.
+// Each slider has its own loop; both run side by side until "Done".
+const layers = selection();
+if (layers.length === 0) return "Select some layers first.";
+const radius = slider({ label: "Corner radius", min: 0, max: 60, value: layers[0].borderRadius ?? 0 });
+const opacity = slider({ label: "Opacity %", min: 0, max: 100, value: Math.round((layers[0].opacity ?? 1) * 100) });
+await Promise.all([
+  (async () => {
+    for await (const r of radius) for (const s of layers) if ("borderRadius" in s) s.borderRadius = r;
+  })(),
+  (async () => {
+    for await (const o of opacity) for (const s of layers) s.opacity = o / 100;
+  })(),
+]);
+return "Done.";
+`;
+
+const pickFromList = `// Asks you to pick from a list: here, which page to open.
+const pages = penpotUtils.getPages();
+const list = pages.map((p, i) => \`\${i + 1}. \${p.name}\`).join("\\n");
+const answer = await prompt(\`Open which page?\\n\${list}\`, "1");
+if (answer === null) return "Cancelled.";
+const page = pages[Number(answer) - 1];
+if (!page) return \`There is no page \${answer}.\`;
+await penpot.openPage(penpotUtils.getPageById(page.id));
+return \`Opened "\${page.name}".\`;
+`;
+
+const formWindow = `// A form in a window: fill it in, press "Create", and the script makes a
+// grid of tiles from your answers.
+const win = createWindow({ title: "Make tiles", width: 300, height: 280 }, w => {
+  const field = (label, input) => w.createElement("label", { style: { display: "grid", gap: "4px" } }, label, input);
+  const count = w.createElement("input", { type: "number", value: 6, min: 1, max: 50 });
+  const size = w.createElement("input", { type: "number", value: 60, min: 10, max: 400 });
+  const color = w.createElement("input", { type: "color", value: "#6911d4" });
+  const form = w.createElement("form", { style: { display: "grid", gap: "12px", padding: "14px" } },
+    field("How many", count), field("Size (px)", size), field("Colour", color),
+    w.createElement("button", { type: "submit" }, "Create"));
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    w.send({ count: Number(count.value), size: Number(size.value), color: color.value });
+    w.close();
+  });
+  w.document.body.append(form);
+});
+
+const answer = await win.recv().catch(() => null);
+if (!answer) return "Closed without creating anything.";
+const { count, size, color } = answer;
+const cols = Math.ceil(Math.sqrt(count));
+const c = viewport.center;
+const tiles = range(count).map(i => Rectangle({
+  name: \`Tile \${i + 1}\`,
+  x: c.x + (i % cols) * (size + 8),
+  y: c.y + Math.floor(i / cols) * (size + 8),
+  width: size,
+  height: size,
+  borderRadius: 6,
+  fills: [fill(color)],
+}));
+penpot.selection = tiles;
+return \`\${tiles.length} tiles\`;
+`;
+
+// --- more basics -------------------------------------------------------------------
+
+const shapesInOneCall = `// Builds a small card with the shape constructors: each takes its props at
+// once, and Board takes its children too. fill(), stroke() and hsl() make
+// the colours.
+const c = viewport.center;
+const accent = hsl(200, 80, 55);
+const card = Board(
+  { name: "Card", x: c.x - 120, y: c.y - 70, width: 240, height: 140, borderRadius: 12,
+    fills: [fill(WHITE)], strokes: [stroke(hsl(220, 15, 85))] },
+  Ellipse({ name: "Avatar", x: c.x - 104, y: c.y - 54, width: 48, height: 48, fills: [fill(accent)] }),
+  Text("Ada Lovelace", { x: c.x - 44, y: c.y - 50, fontSize: "16" }),
+  Text("Analytical Engine", { x: c.x - 44, y: c.y - 26, fontSize: "12", fills: [fill(GREY)] }),
+  Rectangle({ name: "Bar", x: c.x - 104, y: c.y + 20, width: 208, height: 8, borderRadius: 4, fills: [fill(accent, 0.3)] }),
+);
+penpot.selection = [card];
+return card;
+`;
+
+const findAndVisit = `// find(), findOne() and visit() walk the layers of the open page (or of the
+// layer you give them); isText(), isBoard() and the like check the type.
+const texts = find(isText);
+const firstBoard = findOne(isBoard);
+const types = {};
+visit(penpot.currentPage.root, s => {
+  types[s.type] = (types[s.type] ?? 0) + 1;
+});
+return { texts: texts.length, firstBoard: firstBoard?.name ?? null, types };
+`;
+
+const animateEasing = `// Moves a square back and forth with a few easing functions, then glides
+// the view to it. animate.transition(seconds, easing, f) calls f with the
+// progress from 0 to 1.
+const c = viewport.center;
+const square = Rectangle({ name: "Mover", x: c.x - 200, y: c.y - 20, width: 40, height: 40,
+  borderRadius: 8, fills: [fill(hsl(280, 70, 55))] });
+const left = c.x - 200;
+const right = c.x + 160;
+for (const name of ["easeInOut", "easeOutBack", "easeOutBounce", "easeOutElastic"]) {
+  print(name);
+  const from = square.x;
+  const to = from < c.x ? right : left;
+  await animate.transition(0.8, animate[name], p => {
+    square.x = from + (to - from) * p;
+  });
+  await sleep(150);
+}
+await viewport.focusAnimated(square, 0.6);
+return square;
+`;
+
+const dataHelpers = `// Small helpers for data: relaxed JSON, Base64, bytes, file types, paths
+// and number ranges.
+const settings = jsonparse(\`{
+  // comments and trailing commas are fine here
+  "sizes": [8, 16, 24,],
+}\`);
+print("jsonparse:", settings);
+print("jsonfmt:", jsonfmt(settings, false));
+print("Base64:", Base64.encode("Penpot ✨"));
+print("Bytes:", Bytes("89 50 4E 47"));
+print("fileType:", fileType(Bytes("89 50 4E 47")).type, fileType("logo.svg").type);
+print("Path:", Path.join("assets/", "icons", "../logo.svg"), Path.ext("logo.svg"));
+print("range:", range(0, 100, 25).array(), range(4).map(i => i * i));
+`;
+
+const timeouts = `// Waiting with a limit: withTimeout() gives "TIMEOUT" when something takes
+// too long, and a timer() can be cancelled. Stop cancels all of them.
+print("quick:", await withTimeout(sleep(100).then(() => "in time"), 1000));
+print("slow:", await withTimeout(sleep(5000).then(() => "in time"), 300));
+const t = timer(10000);
+setTimeout(() => t.cancel(), 200);
+try {
+  await t;
+} catch (e) {
+  print("timer:", e.name);
+}
+`;
+
+const errorsAssert = `// When something goes wrong, the error shows below with its line; click
+// the line to jump there. assert() stops a script with your own message.
+const layers = selection();
+try {
+  print("first layer:", layers[0].name.toUpperCase());
+} catch (e) {
+  console.warn("No layer selected, so:", e.message);
+}
+assert(layers.length > 0, "Select at least one layer, then run this again.");
+return layers.map(s => s.name);
+`;
+
+// --- batch 3: Penpot ----------------------------------------------------------------
+
+const removeHidden = `// Deletes the hidden layers on this page, after asking. Hidden layers are
+// often forgotten leftovers; one ⌘Z in Penpot brings them back.
+const hidden = find(s => s.hidden);
+if (hidden.length === 0) return "No hidden layers on this page.";
+print(hidden.map(s => s.name).join(", "));
+if (!(await confirm(\`Delete \${hidden.length} hidden layers?\`))) return "Nothing deleted.";
+const names = hidden.map(s => s.name);
+// Inner layers first, so a hidden group's hidden children go before it.
+for (const shape of [...hidden].reverse()) {
+  try {
+    shape.remove();
+  } catch {
+    // Already gone with its parent.
+  }
+}
+return names;
+`;
+
+const showUnlock = `// Shows and unlocks every layer on this page: handy when a file has layers
+// you cannot find or select.
+let shown = 0;
+let unlocked = 0;
+for (const shape of find(() => true)) {
+  if (shape.hidden) {
+    shape.hidden = false;
+    shown++;
+  }
+  if (shape.blocked) {
+    shape.blocked = false;
+    unlocked++;
+  }
+}
+return { shown, unlocked };
+`;
+
+const removeEmpty = `// Removes the boards and groups on this page that have nothing in them,
+// after asking.
+const empty = find(s => (s.type === "board" || s.type === "group") && s.children.length === 0);
+if (empty.length === 0) return "No empty boards or groups.";
+if (!(await confirm(\`Remove \${empty.length} empty boards and groups?\`))) return "Nothing removed.";
+const names = empty.map(s => s.name);
+for (const shape of empty) shape.remove();
+return names;
+`;
+
+const roundPixels = `// Rounds the position and size of the selected layers (or of all layers on
+// this page) to whole pixels, which keeps edges crisp.
+const layers = selection().length > 0 ? selection() : find(s => s.type !== "group");
+let changed = 0;
+for (const s of layers) {
+  const x = Math.round(s.x);
+  const y = Math.round(s.y);
+  const w = Math.max(1, Math.round(s.width));
+  const h = Math.max(1, Math.round(s.height));
+  if (x === s.x && y === s.y && w === s.width && h === s.height) continue;
+  if (w !== s.width || h !== s.height) s.resize(w, h);
+  s.x = x;
+  s.y = y;
+  changed++;
+}
+return \`\${changed} of \${layers.length} layers rounded\`;
+`;
+
+const saveColours = `// Adds the fill colours used on this page to the file's library, under
+// "Page colours", so they can be reused. Colours already there are skipped.
+const library = penpot.library.local;
+const known = new Set(library.colors.map(c => c.color?.toLowerCase()));
+const used = new Set();
+for (const shape of find(s => Array.isArray(s.fills))) {
+  for (const f of shape.fills) if (f.fillColor) used.add(f.fillColor.toLowerCase());
+}
+const added = [];
+for (const hex of used) {
+  if (known.has(hex)) continue;
+  const color = library.createColor();
+  color.name = hex;
+  color.path = "Page colours";
+  color.color = hex;
+  added.push(hex);
+}
+return added.length > 0 ? added : "The library has all of them already.";
+`;
+
+const duplicateGrid = `// Repeats the selected layer in a grid. Asks for columns, rows and the gap.
+const shape = selection(0);
+if (!shape) return "Select a layer first.";
+const answer = await prompt("Columns, rows and gap", "4, 3, 16");
+if (answer === null) return "Cancelled.";
+const [cols, rows, gap] = answer.split(/[\\s,]+/).map(Number);
+if (!(cols >= 1 && rows >= 1 && gap >= 0)) throw new Error(\`"\${answer}" is not "columns, rows, gap".\`);
+
+const copies = [];
+for (let r = 0; r < rows; r++) {
+  for (let c = 0; c < cols; c++) {
+    if (r === 0 && c === 0) continue;
+    const copy = shape.clone();
+    copy.x = shape.x + c * (shape.width + gap);
+    copy.y = shape.y + r * (shape.height + gap);
+    copies.push(copy);
+  }
+}
+penpot.selection = [shape, ...copies];
+return \`\${copies.length} copies\`;
+`;
+
+// --- the file: versions, libraries, people, comments --------------------------------
+
+const fileOverview = `// An overview of this file: pages, saved versions, libraries and who is
+// here. Much of what Penpot's own API tells you, through the plugin API.
+// (Who is here needs the plugin's user:read permission.)
+const file = penpot.currentFile;
+if (!file) return "No file is open.";
+const versions = (await file.findVersions())
+  .map(v => ({ label: v.label, at: new Date(v.createdAt), by: v.createdBy?.name, auto: v.isAutosave }))
+  .sort((a, b) => b.at - a.at);
+const named = versions.filter(v => !v.auto);
+// Intl formats dates for people; in the plugin sandbox toLocaleString() does not.
+const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const available = await penpot.library.availableLibraries();
+return {
+  file: file.name,
+  revision: file.revn,
+  pages: penpotUtils.getPages().map(p => p.name),
+  versions: {
+    named: named.length,
+    autosaved: versions.length - named.length,
+    latest: named.slice(0, 5).map(v => [v.label, when.format(v.at), v.by].filter(Boolean).join(" · ")),
+  },
+  libraries: {
+    connected: penpot.library.connected.map(l => l.name),
+    available: available.map(l => \`\${l.name} (\${l.numComponents} components, \${l.numColors} colours)\`),
+  },
+  you: penpot.currentUser.name,
+  here: penpot.activeUsers.map(u => u.name ?? "someone"),
+};
+`;
+
+const saveVersion = `// Saves a named version of this file, e.g. before a big batch change.
+// It shows in Penpot's version history, where you can restore it.
+const file = penpot.currentFile;
+if (!file) return "No file is open.";
+const now = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date());
+const label = await prompt("Name of the version", \`Before a script · \${now}\`);
+if (!label) return "Cancelled.";
+const version = await file.saveVersion(label);
+const named = (await file.findVersions()).filter(v => !v.isAutosave);
+print(\`\${named.length} named versions in this file\`);
+return \`Saved "\${version.label}".\`;
+`;
+
+const listComments = `// Lists the comment threads on this page: who started each one, on which
+// board, the first message and the number of replies. Resolved ones too.
+const threads = await penpot.currentPage.findCommentThreads({ onlyYours: false, showResolved: true });
+if (threads.length === 0) return "No comments on this page.";
+const rows = [];
+for (const t of threads) {
+  const comments = await t.findComments();
+  rows.push({
+    "#": t.seqNumber,
+    by: t.owner?.name ?? "?",
+    board: t.board?.name ?? "–",
+    resolved: t.resolved,
+    text: comments[0]?.content ?? "",
+    replies: Math.max(0, comments.length - 1),
+  });
+}
+console.table(rows);
+const open = threads.filter(t => !t.resolved).length;
+return \`\${open} open, \${threads.length - open} resolved\`;
+`;
+
+const commentSelection = `// Leaves a comment at each selected layer, e.g. "Check the contrast".
+// Everyone with access to the file sees it, as with any comment.
+const layers = selection();
+if (layers.length === 0) return "Select the layers to comment on first.";
+const text = await prompt(\`Comment on \${layers.length} layer(s)\`, "Please check this.");
+if (!text) return "Cancelled.";
+for (const s of layers) {
+  // At the layer's top right corner.
+  await penpot.currentPage.addCommentThread(\`\${text} (\${s.name})\`, { x: s.x + s.width, y: s.y });
+}
+return \`\${layers.length} comments\`;
+`;
+
+// --- batch 3: basics ---------------------------------------------------------------
+
+const promiseAll = `// Doing things at the same time: Promise.all waits for tasks that run side
+// by side, so three 500 ms waits take about 500 ms, not 1500.
+const task = async (name, ms) => {
+  await sleep(ms);
+  return \`\${name} after \${ms} ms\`;
+};
+
+let start = Date.now();
+for (const name of ["a", "b", "c"]) await task(name, 500);
+print(\`one after another: \${Date.now() - start} ms\`);
+
+start = Date.now();
+print(await Promise.all([task("a", 500), task("b", 500), task("c", 500)]));
+print(\`side by side: \${Date.now() - start} ms\`);
+`;
+
+const intlFormat = `// Numbers, dates and lists written for people, with JavaScript's Intl.
+const layers = find(() => true).length;
+print(new Intl.NumberFormat("en", { notation: "compact" }).format(1234567));
+print(new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(1234.5));
+print(new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "short" }).format(new Date()));
+print(new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-1, "day"));
+print(new Intl.ListFormat("en", { type: "conjunction" }).format(["boards", "groups", "texts"]));
+const ordinal = { one: "st", two: "nd", few: "rd", other: "th" };
+print(range(1, 5).map(n => n + ordinal[new Intl.PluralRules("en", { type: "ordinal" }).select(n)]).join(" "));
+return \`\${new Intl.NumberFormat("en").format(layers)} layers on this page\`;
+`;
+
+const regexNames = `// Regular expressions on layer names: "Icon / arrow-left" becomes
+// "arrow left". The group in the pattern, ([\\w-]+), picks out the name.
+const PATTERN = /^Icon\\s*\\/\\s*([\\w-]+)$/;
+const layers = selection().length > 0 ? selection() : find(s => PATTERN.test(s.name));
+const renamed = [];
+for (const shape of layers) {
+  const match = shape.name.match(PATTERN);
+  if (!match) continue;
+  const before = shape.name;
+  shape.name = match[1].replace(/-/g, " ");
+  renamed.push({ before, after: shape.name });
+}
+return renamed.length > 0 ? renamed : 'No layer named like "Icon / name".';
+`;
+
+const tsTypes = `// TypeScript in a script: interfaces, types and generics are checked in the
+// editor and removed before it runs. Hover a name to see its type.
+interface Swatch {
+  name: string;
+  color: string;
+}
+
+function lightness(hex: string): number {
+  const n = parseInt(hex.slice(1, 7), 16);
+  return ((n >> 16) + ((n >> 8) & 255) + (n & 255)) / 3;
+}
+
+function sortBy<T>(items: T[], key: (item: T) => number): T[] {
+  return [...items].sort((a, b) => key(a) - key(b));
+}
+
+const swatches: Swatch[] = [];
+for (const shape of find(s => Array.isArray(s.fills))) {
+  const solid = (shape.fills as { fillColor?: string }[]).find(f => f.fillColor);
+  if (solid?.fillColor) swatches.push({ name: shape.name, color: solid.fillColor });
+}
+return sortBy(swatches, s => lightness(s.color)).map(s => \`\${s.color}  \${s.name}\`);
+`;
+
+const generators = `// A generator makes values one at a time, only as many as you take: here an
+// endless walk around the colour wheel, used for twelve dots.
+function* hues(step = 37) {
+  for (let h = 0; ; h = (h + step) % 360) yield hsl(h, 70, 55);
+}
+const colors = hues();
+const c = viewport.center;
+const dots = range(12).map(i =>
+  Ellipse({ x: c.x - 180 + i * 30, y: c.y, width: 24, height: 24, fills: [fill(colors.next().value)] }));
+penpot.selection = dots;
+return dots.map(d => d.fills[0].fillColor);
+`;
+
+// --- batch 3: input ---------------------------------------------------------------
+
+const askUntilValid = `// Asks until the answer makes sense: here a whole number from 1 to 100.
+let count = null;
+while (count === null) {
+  const answer = await prompt("How many circles? (1–100)", "12");
+  if (answer === null) return "Cancelled.";
+  const n = Number(answer);
+  if (Number.isInteger(n) && n >= 1 && n <= 100) count = n;
+  else notify(\`"\${answer}" is not a whole number from 1 to 100.\`);
+}
+const c = viewport.center;
+const circles = range(count).map(i => {
+  const a = (i / count) * 2 * Math.PI;
+  return Ellipse({ x: c.x + Math.cos(a) * 120 - 10, y: c.y + Math.sin(a) * 120 - 10, width: 20, height: 20,
+    fills: [fill(hsl((i / count) * 360, 70, 55))] });
+});
+penpot.selection = circles;
+return \`\${count} circles\`;
+`;
+
+const sliderPattern = `// A slider that rebuilds a pattern: it sets the number of rings, and the
+// old rings go each time. "Done" keeps the last ones.
+const c = viewport.center;
+let rings = [];
+for await (const count of slider({ label: "Rings", min: 1, max: 20, value: 6 })) {
+  for (const ring of rings) ring.remove();
+  rings = range(count).map(i => {
+    const size = 20 + i * 16;
+    return Ellipse({ name: \`Ring \${i + 1}\`, x: c.x - size / 2, y: c.y - size / 2, width: size, height: size,
+      fills: [], strokes: [stroke(hsl(200 + i * 8, 70, 50), 2)] });
+  });
+}
+penpot.selection = rings;
+return \`\${rings.length} rings\`;
+`;
+
+const buttonsWindow = `// Buttons in a window: each one aligns the selected layers another way.
+// Close the window when you are done.
+if (selection().length < 2) return "Select two or more layers first.";
+const win = createWindow({ title: "Align", width: 280, height: 160 }, w => {
+  const button = (label, value) => w.createElement("button", { onclick: () => w.send(value), style: { padding: "8px" } }, label);
+  w.document.body.append(w.createElement("div",
+    { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px", padding: "14px" } },
+    button("Left", ["h", "left"]), button("Centre", ["h", "center"]), button("Right", ["h", "right"]),
+    button("Top", ["v", "top"]), button("Middle", ["v", "center"]), button("Bottom", ["v", "bottom"])));
+});
+win.onmessage = ({ data: [axis, where] }) => {
+  const layers = selection();
+  if (axis === "h") penpot.alignHorizontal(layers, where);
+  else penpot.alignVertical(layers, where);
+  print(\`\${layers.length} layers: \${where}\`);
+};
+await win;
+return "Window closed.";
+`;
+
+// --- batch 3: HTTP -----------------------------------------------------------------
+
+const iconify = `// Puts an icon from Iconify (over 200,000 open icons) into Penpot as vector
+// layers. Find icon names at icon-sets.iconify.design, e.g. "mdi:palette".
+const name = await prompt("Icon (set:name)", "mdi:palette-outline");
+if (!name) return "Cancelled.";
+const [set, icon] = name.split(":");
+if (!icon) return \`"\${name}" is not "set:name".\`;
+const svg = await fetchText(\`https://api.iconify.design/\${set}/\${icon}.svg?height=96&color=%23333333\`);
+const shape = penpot.createShapeFromSvg(svg);
+if (!shape) throw new Error("Penpot could not read the SVG.");
+shape.name = name;
+const c = viewport.center;
+shape.x = Math.round(c.x - shape.width / 2);
+shape.y = Math.round(c.y - shape.height / 2);
+penpot.selection = [shape];
+return shape;
+`;
+
+const avatars = `// Fills the selected layers with made-up avatars from DiceBear (open
+// source, no key): a different face for each layer. Circles work best.
+const layers = selection();
+if (layers.length === 0) return "Select some layers first.";
+for (const [i, shape] of layers.entries()) {
+  const url = \`https://api.dicebear.com/9.x/notionists/png?size=256&seed=\${encodeURIComponent(shape.id)}\`;
+  shape.fills = [{ fillOpacity: 1, fillImage: await penpot.uploadMediaUrl(\`avatar-\${i + 1}\`, url) }];
+}
+return \`\${layers.length} avatars\`;
+`;
+
+const wikipedia = `// Writes the summary of a Wikipedia article into a new text layer.
+const title = await prompt("Wikipedia article", "Penpot");
+if (!title) return "Cancelled.";
+const page = await fetchJson(\`https://en.wikipedia.org/api/rest_v1/page/summary/\${encodeURIComponent(title)}\`);
+const text = penpot.createText(page.extract);
+if (!text) throw new Error("Penpot could not make the text layer.");
+text.name = page.title;
+text.resize(360, text.height);
+text.growType = "auto-height";
+const c = viewport.center;
+text.x = Math.round(c.x - 180);
+text.y = Math.round(c.y - text.height / 2);
+penpot.selection = [text];
+return { title: page.title, link: page.content_urls?.desktop?.page };
+`;
+
+const photosIntoSelection = `// Fills the selected layers with photos from Lorem Picsum, a different one
+// for each, at twice the layer's size.
+const layers = selection();
+if (layers.length === 0) return "Select some layers first.";
+await Promise.all(layers.map(async (shape, i) => {
+  const w = Math.max(64, Math.round(shape.width * 2));
+  const h = Math.max(64, Math.round(shape.height * 2));
+  const url = \`https://picsum.photos/seed/\${encodeURIComponent(shape.id)}/\${w}/\${h}\`;
+  shape.fills = [{ fillOpacity: 1, fillImage: await penpot.uploadMediaUrl(\`photo-\${i + 1}\`, url) }];
+}));
+return \`\${layers.length} photos\`;
+`;
+
+const tokenApi = `// An API that needs your own access token: GitHub's, to list your
+// repositories. Make a token at github.com/settings/tokens (read access
+// is enough). The panel asks for it once and keeps it in \`storage\`, which
+// lives only while the plugin is open. Don't write tokens into a script:
+// saved and exported scripts keep them as plain text.
+// (Penpot's own API cannot be called like this: Penpot removes the
+// Authorization header from requests that plugins make.)
+storage.githubToken ??= await prompt("GitHub access token", null, { secret: true });
+if (!storage.githubToken) {
+  delete storage.githubToken;
+  return "Cancelled.";
+}
+try {
+  const repos = await fetchJson("https://api.github.com/user/repos?sort=updated&per_page=10", {
+    headers: { Authorization: \`Bearer \${storage.githubToken}\`, Accept: "application/vnd.github+json" },
+  });
+  return repos.map(r => \`\${r.full_name} · ★ \${r.stargazers_count}\`);
+} catch (e) {
+  // A wrong or expired token: ask again next run.
+  if (/HTTP 401/.test(e.message)) delete storage.githubToken;
+  throw e;
+}
+`;
+
+// --- batch 3: misc -----------------------------------------------------------------
+
+const gradients = `// Gives the selected layers random two-colour linear gradients, from the
+// top left corner to the bottom right.
+const layers = selection().filter(s => s.type !== "group");
+if (layers.length === 0) return "Select some layers first.";
+for (const shape of layers) {
+  const h = Math.random() * 360;
+  shape.fills = [{
+    fillOpacity: 1,
+    fillColorGradient: {
+      type: "linear", startX: 0, startY: 0, endX: 1, endY: 1, width: 1,
+      stops: [
+        { color: hsl(h, 80, 60), opacity: 1, offset: 0 },
+        { color: hsl((h + 70) % 360, 80, 40), opacity: 1, offset: 1 },
+      ],
+    },
+  }];
+}
+return \`\${layers.length} gradients\`;
+`;
+
+const truchet = `// Truchet tiles: two quarter circles in each square, turned at random, make
+// winding lines. Built as SVG and imported as layers.
+const N = 12;
+const S = 32;
+const r = S / 2;
+let paths = "";
+for (let y = 0; y < N; y++) {
+  for (let x = 0; x < N; x++) {
+    const ax = x * S;
+    const ay = y * S;
+    paths += Math.random() < 0.5
+      ? \`<path d="M\${ax + r} \${ay} A\${r} \${r} 0 0 1 \${ax + S} \${ay + r} M\${ax} \${ay + r} A\${r} \${r} 0 0 0 \${ax + r} \${ay + S}"/>\`
+      : \`<path d="M\${ax + r} \${ay} A\${r} \${r} 0 0 0 \${ax} \${ay + r} M\${ax + S} \${ay + r} A\${r} \${r} 0 0 1 \${ax + r} \${ay + S}"/>\`;
+  }
+}
+const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${N * S}" height="\${N * S}">
+  <rect width="\${N * S}" height="\${N * S}" fill="#18181a"/>
+  <g fill="none" stroke="#7efff5" stroke-width="4" stroke-linecap="round">\${paths}</g></svg>\`;
+const pattern = penpot.createShapeFromSvg(svg);
+pattern.name = "Truchet";
+const c = viewport.center;
+pattern.x = Math.round(c.x - (N * S) / 2);
+pattern.y = Math.round(c.y - (N * S) / 2);
+penpot.selection = [pattern];
+return pattern;
+`;
+
+const maze = `// A maze: a depth-first search knocks down walls between cells, and what is
+// left is drawn as one SVG path.
+const W = 16;
+const H = 12;
+const S = 24;
+const right = range(W * H).map(() => true);   // wall to the right of a cell
+const bottom = range(W * H).map(() => true);  // wall below a cell
+const visited = new Set([0]);
+const stack = [0];
+while (stack.length > 0) {
+  const cell = stack[stack.length - 1];
+  const x = cell % W;
+  const y = Math.floor(cell / W);
+  const next = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]
+    .filter(([nx, ny]) => nx >= 0 && ny >= 0 && nx < W && ny < H && !visited.has(ny * W + nx));
+  if (next.length === 0) {
+    stack.pop();
+    continue;
+  }
+  const [nx, ny] = next[Math.floor(Math.random() * next.length)];
+  if (nx > x) right[cell] = false;
+  else if (nx < x) right[cell - 1] = false;
+  else if (ny > y) bottom[cell] = false;
+  else bottom[cell - W] = false;
+  visited.add(ny * W + nx);
+  stack.push(ny * W + nx);
+}
+let d = \`M\${S} 0 H\${W * S} M0 0 V\${H * S}\`;   // a gap at the top left: the way in
+for (let i = 0; i < W * H; i++) {
+  const x = (i % W) * S;
+  const y = Math.floor(i / W) * S;
+  if (right[i] && i !== W * H - 1) d += \` M\${x + S} \${y} V\${y + S}\`;   // no wall at the way out
+  if (bottom[i]) d += \` M\${x} \${y + S} H\${x + S}\`;
+}
+const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${W * S}" height="\${H * S}">
+  <path d="\${d}" fill="none" stroke="#333333" stroke-width="3" stroke-linecap="square"/></svg>\`;
+const shape = penpot.createShapeFromSvg(svg);
+shape.name = "Maze";
+const c = viewport.center;
+shape.x = Math.round(c.x - (W * S) / 2);
+shape.y = Math.round(c.y - (H * S) / 2);
+penpot.selection = [shape];
+return shape;
+`;
+
+const shufflePositions = `// Shuffles the positions of the selected layers among them.
+const layers = selection();
+if (layers.length < 2) return "Select two or more layers.";
+const spots = layers.map(s => ({ x: s.x, y: s.y }));
+for (let i = spots.length - 1; i > 0; i--) {
+  const j = Math.floor(Math.random() * (i + 1));
+  [spots[i], spots[j]] = [spots[j], spots[i]];
+}
+layers.forEach((s, i) => {
+  s.x = spots[i].x;
+  s.y = spots[i].y;
+});
+return layers.map(s => s.name);
+`;
+
+const dotGrid = `// A dot grid, e.g. as a background: small circles in rows, made as one SVG
+// and imported as layers.
+const COLS = 24;
+const ROWS = 16;
+const GAP = 20;
+const dots = range(COLS * ROWS)
+  .map(i => \`<circle cx="\${(i % COLS) * GAP + GAP / 2}" cy="\${Math.floor(i / COLS) * GAP + GAP / 2}" r="1.5"/>\`)
+  .join("");
+const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${COLS * GAP}" height="\${ROWS * GAP}">
+  <g fill="#b1b2b5">\${dots}</g></svg>\`;
+const grid = penpot.createShapeFromSvg(svg);
+grid.name = "Dot grid";
+const c = viewport.center;
+grid.x = Math.round(c.x - (COLS * GAP) / 2);
+grid.y = Math.round(c.y - (ROWS * GAP) / 2);
+penpot.selection = [grid];
+return \`\${COLS * ROWS} dots\`;
+`;
+
+export const EXAMPLE_GROUPS = ["Introduction", "Penpot", "Basics", "Input", "HTTP", "Workers", "Misc"] as const;
+
+export const EXAMPLES: Example[] = [
+  { id: "example:introduction", name: "Introduction", group: "Introduction", lang: "js", code: introduction },
+  { id: "example:create-shapes", name: "Create shapes", group: "Penpot", lang: "js", code: createShapes },
+  { id: "example:rename-selection", name: "Rename the selected layers", group: "Penpot", lang: "js", code: renameSelection },
+  { id: "example:hide-boards", name: "Hide boards from view mode", group: "Penpot", lang: "js", code: hideBoards },
+  { id: "example:list-boards", name: "List boards view mode shows", group: "Penpot", lang: "js", code: listBoards },
+  { id: "example:missing-mains", name: "Find copies without a main component", group: "Penpot", lang: "js", code: missingMains },
+  { id: "example:select-images", name: "Select all images", group: "Penpot", lang: "js", code: selectImages },
+  { id: "example:zoom", name: "Zoom to the selection", group: "Penpot", lang: "js", code: zoomToSelection },
+  { id: "example:trim-text", name: "Tidy up text layers", group: "Penpot", lang: "js", code: trimText },
+  { id: "example:structure", name: "Show how layers are built", group: "Penpot", lang: "js", code: structure },
+  { id: "example:tokens", name: "List the design tokens", group: "Penpot", lang: "js", code: tokens },
+  { id: "example:count-by-type", name: "Count layers by type (TypeScript)", group: "Penpot", lang: "ts", code: countByType },
+  { id: "example:make-component", name: "Make a component from the selection", group: "Penpot", lang: "js", code: makeComponent },
+  { id: "example:align", name: "Align and distribute the selection", group: "Penpot", lang: "js", code: alignDistribute },
+  { id: "example:swap-colour", name: "Swap a colour on the page", group: "Penpot", lang: "js", code: swapColour },
+  { id: "example:fonts", name: "Fonts used on this page", group: "Penpot", lang: "js", code: fontsUsed },
+  { id: "example:flex", name: "Flex layout for the selected boards", group: "Penpot", lang: "js", code: flexLayout },
+  { id: "example:export-preview", name: "Export preview of the selection", group: "Penpot", lang: "js", code: exportPreview },
+  { id: "example:remove-hidden", name: "Delete hidden layers", group: "Penpot", lang: "js", code: removeHidden },
+  { id: "example:show-unlock", name: "Show and unlock everything", group: "Penpot", lang: "js", code: showUnlock },
+  { id: "example:remove-empty", name: "Remove empty boards and groups", group: "Penpot", lang: "js", code: removeEmpty },
+  { id: "example:round-pixels", name: "Round to whole pixels", group: "Penpot", lang: "js", code: roundPixels },
+  { id: "example:save-colours", name: "Save the page's colours to the library", group: "Penpot", lang: "js", code: saveColours },
+  { id: "example:duplicate-grid", name: "Repeat a layer in a grid", group: "Penpot", lang: "js", code: duplicateGrid },
+  { id: "example:file-overview", name: "File overview: versions, libraries, people", group: "Penpot", lang: "js", code: fileOverview },
+  { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
+  { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
+  { id: "example:comment-selection", name: "Comment on the selected layers", group: "Penpot", lang: "js", code: commentSelection },
+  { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
+  { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
+  { id: "example:console", name: "The console", group: "Basics", lang: "js", code: consoleExample },
+  { id: "example:runaway", name: "A loop that never ends", group: "Basics", lang: "js", code: runaway },
+  { id: "example:shapes", name: "Shapes in one call", group: "Basics", lang: "js", code: shapesInOneCall },
+  { id: "example:find-visit", name: "find, visit and type checks", group: "Basics", lang: "js", code: findAndVisit },
+  { id: "example:animate", name: "Animate with easing", group: "Basics", lang: "js", code: animateEasing },
+  { id: "example:data", name: "Data helpers", group: "Basics", lang: "js", code: dataHelpers },
+  { id: "example:timeouts", name: "Timeouts and cancelling", group: "Basics", lang: "js", code: timeouts },
+  { id: "example:errors", name: "Errors and assert", group: "Basics", lang: "js", code: errorsAssert },
+  { id: "example:promise-all", name: "Several things at once (Promise.all)", group: "Basics", lang: "js", code: promiseAll },
+  { id: "example:intl", name: "Numbers and dates for people (Intl)", group: "Basics", lang: "js", code: intlFormat },
+  { id: "example:regex", name: "Regular expressions on names", group: "Basics", lang: "js", code: regexNames },
+  { id: "example:ts-types", name: "TypeScript types", group: "Basics", lang: "ts", code: tsTypes },
+  { id: "example:generators", name: "Generators", group: "Basics", lang: "js", code: generators },
+  { id: "example:dialogs", name: "Ask: confirm and prompt", group: "Input", lang: "js", code: dialogs },
+  { id: "example:slider-scale", name: "Scale with a slider", group: "Input", lang: "js", code: sliderScale },
+  { id: "example:two-sliders", name: "Two sliders at once", group: "Input", lang: "js", code: twoSliders },
+  { id: "example:pick-list", name: "Pick from a list", group: "Input", lang: "js", code: pickFromList },
+  { id: "example:form-window", name: "A form in a window", group: "Input", lang: "js", code: formWindow },
+  { id: "example:ask-valid", name: "Ask until the answer fits", group: "Input", lang: "js", code: askUntilValid },
+  { id: "example:slider-pattern", name: "A slider that rebuilds a pattern", group: "Input", lang: "js", code: sliderPattern },
+  { id: "example:buttons-window", name: "Buttons in a window", group: "Input", lang: "js", code: buttonsWindow },
+  { id: "example:fetch", name: "Fetch JSON", group: "HTTP", lang: "js", code: fetchExample },
+  { id: "example:send-json", name: "Send JSON (POST)", group: "HTTP", lang: "js", code: sendJson },
+  { id: "example:web-images", name: "Images from the web", group: "HTTP", lang: "js", code: webImages },
+  { id: "example:people-cards", name: "Cards from JSON data", group: "HTTP", lang: "js", code: peopleCards },
+  { id: "example:weather", name: "Live weather into a text layer", group: "HTTP", lang: "js", code: weather },
+  { id: "example:releases", name: "Penpot releases from GitHub", group: "HTTP", lang: "js", code: releases },
+  { id: "example:fetch-two-ways", name: "fetch or fetchJson", group: "HTTP", lang: "js", code: fetchTwoWays },
+  { id: "example:iconify", name: "Icons from Iconify", group: "HTTP", lang: "js", code: iconify },
+  { id: "example:avatars", name: "Avatars into the selection (DiceBear)", group: "HTTP", lang: "js", code: avatars },
+  { id: "example:wikipedia", name: "A Wikipedia summary as text", group: "HTTP", lang: "js", code: wikipedia },
+  { id: "example:photos", name: "Photos into the selection", group: "HTTP", lang: "js", code: photosIntoSelection },
+  { id: "example:token-api", name: "An API with your own token (GitHub)", group: "HTTP", lang: "js", code: tokenApi },
+  { id: "example:worker-basics", name: "Worker basics", group: "Workers", lang: "js", code: workerBasics },
+  { id: "example:worker-library", name: "npm libraries in a worker", group: "Workers", lang: "js", code: workerLibrary },
+  { id: "example:d3-chart", name: "Colour chart with D3 (SVG)", group: "Workers", lang: "js", code: d3Chart },
+  { id: "example:find-window", name: "A window to find layers", group: "Workers", lang: "js", code: findWindow },
+  { id: "example:qr-code", name: "QR code (qrcode-generator)", group: "Workers", lang: "js", code: qrCode },
+  { id: "example:grayscale", name: "Greyscale copy of a layer (OffscreenCanvas)", group: "Workers", lang: "js", code: grayscale },
+  { id: "example:mandelbrot", name: "Mandelbrot picture", group: "Workers", lang: "js", code: mandelbrot },
+  { id: "example:voronoi", name: "Voronoi cells (d3-delaunay)", group: "Workers", lang: "js", code: voronoi },
+  { id: "example:fuzzy-find", name: "Fuzzy find layers (Fuse.js)", group: "Workers", lang: "js", code: fuzzyFind },
+  { id: "example:scatter", name: "Poisson-disc scatter", group: "Misc", lang: "js", code: scatter },
+  { id: "example:sunflower", name: "Sunflower spiral", group: "Misc", lang: "js", code: sunflower },
+  { id: "example:arrange-grid", name: "Arrange the selection in a grid", group: "Misc", lang: "js", code: arrangeGrid },
+  { id: "example:random-colours", name: "Random colours", group: "Misc", lang: "js", code: randomColours },
+  { id: "example:sort-layers", name: "Sort layers by name", group: "Misc", lang: "js", code: sortLayers },
+  { id: "example:find-replace", name: "Find and replace in text layers", group: "Misc", lang: "js", code: findReplace },
+  { id: "example:contrast", name: "Check text contrast (WCAG)", group: "Misc", lang: "js", code: contrastCheck },
+  { id: "example:placeholder", name: "Placeholder text", group: "Misc", lang: "js", code: placeholder },
+  { id: "example:gradients", name: "Random gradients", group: "Misc", lang: "js", code: gradients },
+  { id: "example:truchet", name: "Truchet tiles", group: "Misc", lang: "js", code: truchet },
+  { id: "example:maze", name: "A maze", group: "Misc", lang: "js", code: maze },
+  { id: "example:shuffle", name: "Shuffle positions", group: "Misc", lang: "js", code: shufflePositions },
+  { id: "example:dot-grid", name: "Dot grid", group: "Misc", lang: "js", code: dotGrid },
+];

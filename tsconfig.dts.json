@@ -1,0 +1,19 @@
+{
+  // Emits the declarations of the `penpotUtils` global for Monaco's
+  // autocompletion (scripts/build-dts.mjs runs this before every build).
+  "compilerOptions": {
+    "typeRoots": ["./node_modules/@penpot"],
+    "types": ["plugin-types"],
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "skipLibCheck": true,
+    "strict": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "removeComments": false,
+    "rootDir": "./src/sandbox/vendor",
+    "outDir": "./src/editor/generated"
+  },
+  "files": ["src/sandbox/vendor/PenpotUtils.ts"]
+}
