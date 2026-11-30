@@ -24,20 +24,24 @@ export const NEW_SCRIPT = `// Script Console has the same globals as the Penpot 
 return penpot.selection.map(s => ({ id: s.id, name: s.name, type: s.type }));
 `;
 
-const hideBoards = `// Hides boards from view mode (the prototype) on every page.
-// A top-level board is hidden when its name matches HIDE and not KEEP.
-// Penpot lets a plugin change only the open page, so the script opens
-// each page that needs a change and comes back to where you were.
-// One ⌘Z in Penpot takes the whole run back.
+const hideBoards = `// Hides boards from view mode (the prototype) on the open page: every
+// board whose name matches HIDE and not KEEP, also boards inside other
+// boards. With ALL_PAGES = true it does this on every page: Penpot lets a
+// plugin change only the open page, so the script opens each page that
+// needs a change and comes back to where you were.
+// It asks before it changes anything; one ⌘Z in Penpot takes it all back.
 const HIDE = /.*/;                 // e.g. /^Icon \\//
 const KEEP = /^v6 \\/ iPad Mini/;   // these stay in view mode
+const ALL_PAGES = false;
 
 // First find them all, then ask, then change.
+const pages = ALL_PAGES
+  ? penpotUtils.getPages().map(({ id }) => penpotUtils.getPageById(id))
+  : [penpot.currentPage];
 const plan = [];
-for (const { id } of penpotUtils.getPages()) {
-  const page = penpotUtils.getPageById(id);
-  const boards = page.root.children.filter(s =>
-    s.type === "board" && s.showInViewMode && HIDE.test(s.name) && !KEEP.test(s.name));
+for (const page of pages) {
+  const boards = penpotUtils.findShapes(s =>
+    s.type === "board" && s.showInViewMode && HIDE.test(s.name) && !KEEP.test(s.name), page.root);
   if (boards.length > 0) plan.push({ page, boards });
 }
 const count = plan.reduce((n, p) => n + p.boards.length, 0);
@@ -66,11 +70,13 @@ async function openPage(page) {
 `;
 
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
-// the top-level boards with "Show in view mode" on.
+// boards with "Show in view mode" on, also boards inside other boards
+// (with the board they are in). It changes nothing.
 const pages = penpotUtils.getPages().map(({ id }) => {
   const page = penpotUtils.getPageById(id);
-  const shown = page.root.children.filter(s => s.type === "board" && s.showInViewMode);
-  return { page: page.name, count: shown.length, boards: shown.map(b => b.name) };
+  const shown = penpotUtils.findShapes(s => s.type === "board" && s.showInViewMode, page.root);
+  const label = b => (b.parent && b.parent.id !== page.root.id ? \`\${b.name} (in \${b.parent.name})\` : b.name);
+  return { page: page.name, count: shown.length, boards: shown.map(label) };
 });
 return { total: pages.reduce((n, p) => n + p.count, 0), pages };
 `;

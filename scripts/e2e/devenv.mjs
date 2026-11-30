@@ -20,6 +20,14 @@ import { unzipSync } from "fflate";
 
 const NEW = "__new";
 
+/** An example's code as the plugin has it, read from src/examples/index.ts. */
+function exampleCode(name) {
+  const source = readFileSync(new URL("../../src/examples/index.ts", import.meta.url), "utf8");
+  const body = source.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\n\`;`))?.[1];
+  if (body === undefined) throw new Error(`No example ${name} in src/examples/index.ts`);
+  return new Function(`return \`${body}\n\`;`)();
+}
+
 // The script from the forum post, verbatim.
 const FORUM_SCRIPT = `let n = 0;
 for (const p of penpotUtils.getPages()) {
@@ -107,8 +115,12 @@ return JSON.stringify({ libs: penpot.library.connected.length, copy: copy.name }
     r.output.replace(/\n/g, " ").slice(0, 160),
   );
 
-  // A second page; then go back, so the example has to switch pages.
+  // A board inside a board on this page, and a second page; then go back,
+  // so the example has to switch pages when it does all of them.
   const two = await u.json(`const screens = penpot.currentPage;
+const home = penpotUtils.findShape(s => s.name === "v6 / iPad Mini / Home", screens.root);
+const badge = penpot.createBoard(); badge.name = "Icon / badge"; badge.resize(20, 20);
+home.appendChild(badge); badge.showInViewMode = true;
 const p2 = penpot.createPage(); p2.name = "Icons";
 await penpot.openPage(p2);
 for (const [name, x] of [["Icon / home", 0], ["v6 / iPad Mini / Icons", 100]]) {
@@ -119,7 +131,7 @@ return JSON.stringify({ current: penpot.currentPage.name, pages: penpotUtils.get
   report(two.current === "Screens" && two.pages === 2, "a second page with boards, back on page 1", two);
 
   await u.pick("example:hide-boards");
-  // It asks first: No changes nothing, Yes hides.
+  // It asks first: No changes nothing, Yes hides; by default on the open page only.
   let before = await u.start();
   let asked = await u.question();
   await u.reply("No");
@@ -130,8 +142,19 @@ return JSON.stringify({ current: penpot.currentPage.name, pages: penpotUtils.get
   await u.reply("Yes");
   r = await u.done(before);
   report(
+    r.ok && /"Icon \/ badge"/.test(r.output) && !/Icon \/ home/.test(r.output),
+    "… Yes hides the board inside a board, on the open page only",
+    r.output.replace(/\n/g, " ").slice(0, 200),
+  );
+  // With ALL_PAGES = true: the example as it is in the source, with that one change.
+  await u.setCode(exampleCode("hideBoards").replace("const ALL_PAGES = false;", "const ALL_PAGES = true;"));
+  before = await u.start();
+  await u.question();
+  await u.reply("Yes");
+  r = await u.done(before);
+  report(
     r.ok && /Icons/.test(r.output) && /"Icon \/ home"/.test(r.output) && !/iPad Mini \/ Icons/.test(r.output),
-    "… Yes switches to page 2 and hides only 'Icon / home'",
+    "… with ALL_PAGES it switches to page 2 and hides only 'Icon / home'",
     r.output.replace(/\n/g, " ").slice(0, 200),
   );
   const after = await u.json(`return JSON.stringify({ current: penpot.currentPage.name });`);
