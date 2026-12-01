@@ -26,6 +26,8 @@ export interface Settings {
   inlineValues: boolean;
   /** After a run, list the layers it changed. */
   reportChanges: boolean;
+  /** The ☰ menu stays open on the left, next to the editor. */
+  menuDocked: boolean;
 }
 
 /** Sizes to pick from; the window remembers any size, also one set by hand. */
@@ -52,6 +54,7 @@ export const DEFAULT_SETTINGS: Settings = {
   zoom: 100,
   inlineValues: true,
   reportChanges: true,
+  menuDocked: false,
 };
 
 const KEY = "script-console:settings";

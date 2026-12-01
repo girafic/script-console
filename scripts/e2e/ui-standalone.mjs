@@ -261,7 +261,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 96,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 98,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
@@ -518,6 +518,58 @@ return [keep, all, n, c, s];`);
     await quickTop.innerText(),
   );
   await page.keyboard.press("Escape");
+
+  // --- "Keep the menu open": the menu as a column next to the editor ---
+  const setDocked = async (on) => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const box = page.getByRole("dialog", { name: "Settings" }).locator(".side-check", { hasText: "Keep the menu open" }).locator("input");
+    if ((await box.isChecked()) !== on) await box.click();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+  };
+  await setDocked(true);
+  const side = page.locator(".sidebar");
+  const sideBox = await side.boundingBox().catch(() => null);
+  const editorBox = await page.locator(".script-editor").boundingBox();
+  report(
+    !!sideBox && (await page.locator(".side-backdrop").count()) === 0 && editorBox.x >= sideBox.x + sideBox.width - 1,
+    "with the setting on, the menu stays open beside the editor, not over it",
+    { side: sideBox && Math.round(sideBox.width), editorX: Math.round(editorBox.x) },
+  );
+  await side.locator('[data-id="example:zoom"]').click();
+  await page.locator(".confirm-dialog button[data-appearance=primary]").click({ timeout: 1_000 }).catch(() => {});
+  await page.waitForTimeout(300);
+  report(
+    (await side.count()) === 1 && (await page.locator("#script-name").inputValue()) === "Zoom to the selection",
+    "picking a script keeps it open",
+  );
+  // Its width: drag the edge; ← → on the edge; kept after a reload.
+  const edge = page.getByRole("separator", { name: "Resize the menu" });
+  const widthBefore = (await side.boundingBox()).width;
+  const at = await edge.boundingBox();
+  await page.mouse.move(at.x + at.width / 2, at.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(at.x + at.width / 2 + 60, at.y + 200, { steps: 5 });
+  await page.mouse.up();
+  const dragged = (await side.boundingBox()).width;
+  await edge.focus();
+  await page.keyboard.press("ArrowLeft");
+  const keyed = (await side.boundingBox()).width;
+  const editorNow = await page.locator(".script-editor").boundingBox();
+  report(
+    Math.abs(dragged - widthBefore - 60) <= 3 && Math.abs(dragged - keyed - 16) <= 1 && editorNow.x >= keyed - 1,
+    "dragging the menu's edge (or ← →) changes its width, and the editor moves along",
+    { before: Math.round(widthBefore), dragged: Math.round(dragged), keyed: Math.round(keyed) },
+  );
+  await page.reload();
+  await page.locator(".monaco-editor").waitFor({ timeout: 20_000 });
+  await side.waitFor({ timeout: 5_000 });
+  report(Math.abs((await side.boundingBox()).width - keyed) <= 1, "the width is kept for next time", Math.round((await side.boundingBox()).width));
+  await page.getByRole("button", { name: /^Menu/ }).click();
+  report((await side.count()) === 0, "☰ still hides it");
+  await page.getByRole("button", { name: /^Menu/ }).click();
+  await setDocked(false);
+  report((await side.count()) === 0, "switching the setting off closes it");
 
   // --- share link: copy it, open it, import it ---
   await setCode("// shared\nreturn 42;");

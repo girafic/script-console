@@ -230,6 +230,12 @@ declare function hsl(h: number, s: number, l: number): string;
 declare function fill(color: string, opacity?: number): import("@penpot/plugin-types").Fill;
 /** A solid stroke: `shape.strokes = [stroke("#000", 2)]`. */
 declare function stroke(color: string, width?: number, opacity?: number): import("@penpot/plugin-types").Stroke;
+/**
+ * Any CSS colour as "#rrggbb", the only form Penpot takes: hex("white"),
+ * hex("#eee"), hex("rgb(255 0 0)"), hex("hsl(200 50% 40%)"). (Penpot reads
+ * "#eee" as "#000eee" and refuses "white".) fill() and stroke() use it.
+ */
+declare function hex(color: string): string;
 declare const BLACK: string;
 declare const WHITE: string;
 declare const GREY: string;
@@ -255,6 +261,12 @@ declare function Board(
   props?: ShapeProps<import("@penpot/plugin-types").Board> | null,
   ...children: import("@penpot/plugin-types").Shape[]
 ): import("@penpot/plugin-types").Board;
+/**
+ * An SVG as layers on the open page (or null if Penpot cannot read it).
+ * Use it instead of penpot.createShapeFromSvg, which puts the new layer at
+ * the page's 0,0 inside whatever board is there, even a component copy.
+ */
+declare function fromSvg(svg: string): import("@penpot/plugin-types").Group | null;
 /** Groups layers: Group(a, b) or Group({ name: "Icons" }, a, b) */
 declare function Group(...shapes: import("@penpot/plugin-types").Shape[]): import("@penpot/plugin-types").Group;
 declare function Group(

@@ -38,6 +38,7 @@ import {
   rgb,
   shapes,
   stroke,
+  hex,
   visit,
 } from "./helpers";
 import { LiveHelpers } from "./live";
@@ -242,6 +243,7 @@ export class ScriptRunner {
       hsl,
       fill,
       stroke,
+      hex,
       ...COLORS,
       ...shapes,
       ...guards,

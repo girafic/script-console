@@ -114,10 +114,17 @@ export default function App() {
   const [ask, setAsk] = useState<Ask | null>(null);
   const [sliders, setSliders] = useState<SliderInput[]>([]);
   const [settings, setSettings] = useState<Settings>(loadSettings);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(() => loadSettings().menuDocked);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** ⌘K: Run a script. */
   const [quickOpen, setQuickOpen] = useState(false);
+  /** The ☰ menu's width in px; drag its edge to change it. */
+  const [menuWidth, setMenuWidth] = useState(loadMenuWidth);
+  const resizeMenu = (width: number) => {
+    const next = Math.round(Math.min(Math.max(width, 180), Math.max(220, window.innerWidth * 0.7)));
+    setMenuWidth(next);
+    saveMenuWidth(next);
+  };
   const [confirmState, setConfirmState] = useState<
     (ConfirmRequest & { resolve: (ok: boolean, text?: string) => void }) | null
   >(null);
@@ -588,10 +595,17 @@ export default function App() {
   flashRef.current = flash;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  /** Closes the ☰ menu, unless the settings keep it open on the left. */
+  const closeMenu = () => {
+    if (!settingsRef.current.menuDocked) setMenuOpen(false);
+  };
+  // Switching "Keep the menu open" on opens it; off closes it.
+  const docked = settings.menuDocked;
+  useEffect(() => setMenuOpen(docked), [docked]);
 
   /** Opens a script; false when the user kept the edits instead. */
   const pick = async (id: string): Promise<boolean> => {
-    setMenuOpen(false);
+    closeMenu();
     const current = doc.sourceId ?? NEW_ID;
     // Picking what is open reloads it; that only matters with edits.
     if (id === current && !dirty) return true;
@@ -640,7 +654,7 @@ export default function App() {
     [scripts, fileScripts],
   );
   const openQuickRun = useCallback(() => {
-    setMenuOpen(false);
+    if (!settingsRef.current.menuDocked) setMenuOpen(false);
     setSettingsOpen(false);
     setQuickOpen(true);
     if (connected) send({ type: "file-scripts-load" });
@@ -889,7 +903,7 @@ export default function App() {
       }
       if (e.key === ",") {
         e.preventDefault();
-        setMenuOpen(false);
+        if (!settingsRef.current.menuDocked) setMenuOpen(false);
         setSettingsOpen((open) => !open);
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
@@ -916,7 +930,10 @@ export default function App() {
   }, [runScript, stopScript, save, openQuickRun]);
 
   return (
-    <div className="app">
+    <div
+      className={docked && menuOpen ? "app menu-docked" : "app"}
+      style={{ "--menu-width": `${menuWidth}px` } as React.CSSProperties}
+    >
       <Toolbar
         menuOpen={menuOpen}
         onMenu={() => setMenuOpen(!menuOpen)}
@@ -952,7 +969,7 @@ export default function App() {
         referenceOpen={reference !== null}
         onReference={() => (reference ? closeReference() : openReference(lastReference.current))}
         onSettings={() => {
-          setMenuOpen(false);
+          closeMenu();
           setSettingsOpen(true);
         }}
         onNew={() => pick(NEW_ID)}
@@ -1010,11 +1027,14 @@ export default function App() {
           currentId={doc.sourceId}
           dirty={dirty}
           connected={connected}
+          docked={docked}
+          width={menuWidth}
+          onResize={resizeMenu}
           onPick={pick}
           onRun={(id) => void quickPick(id, true)}
           onNew={() => pick(NEW_ID)}
           onReference={(uri) => {
-            setMenuOpen(false);
+            closeMenu();
             openReference(uri);
           }}
           onImport={() => importInput.current?.click()}
@@ -1128,6 +1148,26 @@ export default function App() {
       )}
     </div>
   );
+}
+
+const MENU_WIDTH_KEY = "script-console:menu-width";
+
+/** The ☰ menu's width, as left last time; 260 px at first. */
+function loadMenuWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(MENU_WIDTH_KEY));
+    return n >= 180 && n <= 2000 ? n : 260;
+  } catch {
+    return 260;
+  }
+}
+
+function saveMenuWidth(width: number): void {
+  try {
+    localStorage.setItem(MENU_WIDTH_KEY, String(width));
+  } catch {
+    // Storage may be blocked; the width then lasts until the plugin closes.
+  }
 }
 
 const PARAMS_KEY = "script-console:params";

@@ -114,7 +114,7 @@ button.icon-only {
   position: absolute;
   inset: 0 auto 0 0;
   z-index: 40;
-  width: min(290px, 85%);
+  width: min(var(--menu-width, 260px), 85%);
   overflow-y: auto;
   padding: 8px 6px 12px;
   box-sizing: border-box;
@@ -1394,4 +1394,38 @@ button.danger[data-appearance="primary"]:hover:not(:disabled) {
   white-space: nowrap;
   font-size: 11px;
   color: var(--foreground-secondary);
+}
+
+/* "Keep the menu open next to the editor": a column on the left. */
+.app.menu-docked {
+  padding-inline-start: min(var(--menu-width, 260px), 70%);
+}
+
+.sidebar.docked {
+  width: min(var(--menu-width, 260px), 70%);
+  box-shadow: none;
+  z-index: 30;
+}
+
+/* The menu's right edge: drag it (or use ← →) to make the menu wider. */
+.side-resize {
+  position: absolute;
+  inset-block: 0;
+  left: calc(min(var(--menu-width, 260px), 85%) - 3px);
+  z-index: 41;
+  inline-size: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.side-resize.docked {
+  left: calc(min(var(--menu-width, 260px), 70%) - 3px);
+  z-index: 31;
+}
+
+.side-resize:hover,
+.side-resize:focus-visible {
+  background: var(--accent-primary);
+  opacity: 0.5;
+  outline: none;
 }

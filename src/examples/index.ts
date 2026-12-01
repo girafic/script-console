@@ -868,7 +868,7 @@ const w = createWorker({ iframe: true }, async w => {
   w.send(svg.node().outerHTML);
 });
 w.send(colors);
-const chart = penpot.createShapeFromSvg(await w.recv());
+const chart = fromSvg(await w.recv());
 if (!chart) throw new Error("Penpot could not read the SVG.");
 chart.name = "Colours on this page";
 const center = penpot.viewport.center;
@@ -937,7 +937,7 @@ const w = createWorker(async w => {
 const svg = await w.request(text);
 w.terminate();
 
-const code = penpot.createShapeFromSvg(svg);
+const code = fromSvg(svg);
 if (!code) throw new Error("Penpot could not read the SVG.");
 code.name = "QR code";
 const center = penpot.viewport.center;
@@ -1070,7 +1070,7 @@ const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${x1 - x0}" height
   cells.map((cell, i) =>
     \`<polygon points="\${cell.map(p => p.join(",")).join(" ")}" fill="\${hsl((i * 47) % 360, 70, 80)}" stroke="#ffffff" stroke-width="2"/>\`).join("") +
   "</svg>";
-const group = penpot.createShapeFromSvg(svg);
+const group = fromSvg(svg);
 if (!group) throw new Error("Penpot could not read the SVG.");
 group.name = "Voronoi";
 group.x = x0;
@@ -1579,6 +1579,323 @@ describe(selection());
 on("selection", describe);
 `;
 
+// --- files from disk: icons, drawings -----------------------------------------------
+
+const syncIcons = `// Keeps icon components in step with a folder of SVG files (for example
+// the icons in your app's source code). It lists the icons that are new,
+// changed or no longer in the folder; after you confirm, it makes the new
+// ones components and puts the new artwork into the changed ones (their
+// copies follow). It remembers a fingerprint of each file on its component,
+// so the next run knows what changed. The files are read in the window,
+// in this browser: nothing is uploaded.
+const base = param("Library path", "Icons");
+const updateChanged = param("Update changed icons", true);
+
+const win = createWindow({ title: "SVG icons", width: 340, height: 220 }, w => {
+  const read = async list => {
+    const icons = [];
+    for (const f of list) {
+      if (/\\.svg$/i.test(f.name)) icons.push({ path: f.webkitRelativePath || f.name, svg: await f.text() });
+    }
+    w.send(icons);
+    w.close();
+  };
+  const picker = (label, attrs) => {
+    const input = w.createElement("input", { type: "file", accept: ".svg", multiple: "", style: { display: "none" }, ...attrs });
+    input.addEventListener("change", () => read([...input.files]));
+    const button = w.createElement("button", { onclick: () => input.click(), style: { padding: "8px 12px" } }, label);
+    return [input, button];
+  };
+  w.document.body.append(w.createElement("div", { style: { display: "grid", gap: "10px", padding: "14px" } },
+    w.createElement("p", { style: { margin: 0 } }, "Choose the folder with your SVG icons, or some .svg files."),
+    ...picker("Choose a folder…", { webkitdirectory: "" }),
+    ...picker("Choose files…", {})));
+});
+const files = await win.recv().catch(() => null);
+if (!files) return "No files chosen.";
+if (files.length === 0) return "There are no .svg files there.";
+
+// "icons/arrows/left.svg" in the folder "icons": path "Icons / arrows", name "left".
+const tidy = p => p.split("/").map(x => x.trim()).filter(Boolean).join(" / ");
+const keyOf = (path, name) => \`\${tidy(path)} / \${name}\`.toLowerCase();
+const fingerprint = text => {
+  let h = 0x811c9dc5;
+  for (const ch of text.replace(/\\s+/g, " ").trim()) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+};
+const icons = files.map(f => {
+  const parts = f.path.split("/");
+  const name = parts.pop().replace(/\\.svg$/i, "");
+  return { name, path: tidy([base, ...parts.slice(1)].join("/")), svg: f.svg, print: fingerprint(f.svg) };
+});
+
+const library = penpot.library.local;
+const NS = "script-console";
+const ours = library.components.filter(c => tidy(c.path).toLowerCase().startsWith(tidy(base).toLowerCase()));
+const byKey = new Map(ours.map(c => [keyOf(c.path, c.name), c]));
+const added = [], changed = [], unknown = [];
+let same = 0;
+for (const icon of icons) {
+  const c = byKey.get(keyOf(icon.path, icon.name));
+  const stored = c?.getSharedPluginData(NS, "svg-print");
+  if (!c) added.push(icon);
+  else if (!stored) unknown.push({ icon, c });
+  else if (stored !== icon.print) changed.push({ icon, c });
+  else same++;
+}
+const inFolder = new Set(icons.map(i => keyOf(i.path, i.name)));
+const gone = ours.filter(c => !inFolder.has(keyOf(c.path, c.name))).map(c => \`\${c.path} / \${c.name}\`);
+print(\`\${icons.length} files: \${added.length} new, \${changed.length} changed, \${same} the same, \${unknown.length} without a fingerprint yet\`);
+if (added.length) print("New:", added.map(i => i.name));
+if (changed.length) print("Changed:", changed.map(x => x.icon.name));
+if (gone.length) print("Not in the folder (left as they are):", gone);
+
+const update = updateChanged ? changed : [];
+if (added.length + update.length + unknown.length === 0) return "The components match the folder.";
+const n = (count, one, many) => \`\${count} \${count === 1 ? one : many}\`;
+const question = [
+  added.length && \`make \${n(added.length, "new component", "new components")}\`,
+  update.length && \`update \${n(update.length, "icon", "icons")}\`,
+  unknown.length && \`remember the files of \${n(unknown.length, "existing icon", "existing icons")}\`,
+].filter(Boolean).join(", ");
+if (!(await confirm(\`\${question[0].toUpperCase()}\${question.slice(1)}?\`))) return "Nothing changed.";
+
+// New icons: components on a board named like the path, in rows of ten.
+let made = 0;
+if (added.length) {
+  let board = penpotUtils.findShape(s => s.type === "board" && s.name === base, penpot.currentPage.root);
+  if (!board) {
+    // Right of everything on the page, so it covers nothing.
+    const all = penpot.currentPage.root.children;
+    const x = all.length ? Math.max(...all.map(s => s.x + s.width)) + 100 : 0;
+    const y = all.length ? Math.min(...all.map(s => s.y)) : 0;
+    board = Board({ name: base, x: Math.round(x), y: Math.round(y), width: 520, height: 80 });
+  }
+  const start = board.children.length;
+  for (const icon of added) {
+    const shape = fromSvg(icon.svg);
+    if (!shape) { print(\`Could not read \${icon.name}.svg\`); continue; }
+    shape.name = icon.name;
+    board.appendChild(shape);
+    const i = start + made;
+    shape.x = board.x + 16 + (i % 10) * 48;
+    shape.y = board.y + 16 + Math.floor(i / 10) * 48;
+    const component = library.createComponent([shape]);
+    component.name = icon.name;
+    component.path = icon.path;
+    component.setSharedPluginData(NS, "svg-print", icon.print);
+    made++;
+  }
+  board.resize(Math.max(board.width, 16 + 10 * 48), 16 + Math.ceil((start + made) / 10) * 48 + 16);
+  viewport.focus(board);
+}
+
+// Changed icons: the new artwork goes into the main component; copies follow.
+const back = penpot.currentPage;
+for (const { icon, c } of update) {
+  const page = penpotUtils.getPageForShape(c.mainInstance());
+  if (page && penpot.currentPage?.id !== page.id) await penpot.openPage(page);
+  const main = c.mainInstance();
+  const fresh = fromSvg(icon.svg);
+  if (!fresh) { print(\`Could not read \${icon.name}.svg\`); continue; }
+  const old = [...main.children];
+  main.appendChild(fresh);
+  fresh.name = icon.name;
+  fresh.x = main.x;
+  fresh.y = main.y;
+  await penpot.waitForLayoutUpdate();
+  for (const shape of old) shape.remove();
+  c.setSharedPluginData(NS, "svg-print", icon.print);
+}
+if (back && penpot.currentPage?.id !== back.id) await penpot.openPage(back);
+for (const { icon, c } of unknown) c.setSharedPluginData(NS, "svg-print", icon.print);
+return { made, updated: update.length, remembered: unknown.length, notInFolder: gone.length };
+`;
+
+const excalidraw = `// Brings Excalidraw into Penpot. An .excalidraw drawing becomes a wireframe
+// board, each element where it was in the drawing. An .excalidrawlib
+// library (e.g. from libraries.excalidraw.com) becomes components, one per
+// library item, under "Excalidraw / <library>". Colours, dashed lines,
+// opacity and fonts come across: Excalidraw's own fonts become the nearest
+// ones Penpot has (its handwriting: Architects Daughter). "greys" draws a
+// plain wireframe instead. The file is read in the window, in this browser.
+const colours = param("Colours", "as drawn", { choices: ["as drawn", "greys (wireframe)"] });
+const fonts = param("Fonts", "as drawn", { choices: ["as drawn", "Work Sans"] });
+
+const win = createWindow({ title: "Excalidraw", width: 320, height: 170 }, w => {
+  const input = w.createElement("input", { type: "file", accept: ".excalidraw,.excalidrawlib,.json", style: { display: "none" } });
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (file) w.send({ name: file.name.replace(/\\.(excalidraw|excalidrawlib|json)$/i, ""), text: await file.text() });
+    w.close();
+  });
+  w.document.body.append(w.createElement("div", { style: { display: "grid", gap: "10px", padding: "14px" } },
+    w.createElement("p", { style: { margin: 0 } }, "Choose an .excalidraw drawing or an .excalidrawlib library."), input,
+    w.createElement("button", { onclick: () => input.click(), style: { padding: "8px 12px" } }, "Choose a file…")));
+});
+const picked = await win.recv().catch(() => null);
+if (!picked) return "No file chosen.";
+const data = jsonparse(picked.text);
+
+const greys = colours !== "as drawn";
+// hex() turns "#eee", "white" or "rgb(…)" into "#rrggbb", the only form Penpot takes.
+/** Line and text colour; null for none. */
+const ink = c => (!c || c === "transparent" ? null : greys ? "#333333" : hex(c));
+/** Fill colour; null for none. */
+const paper = c => (!c || c === "transparent" ? null : greys ? "#eeeeee" : hex(c));
+/** Penpot has no hatching: a hatched fill becomes a lighter solid one. */
+const fillOpacity = e => (!e.fillStyle || e.fillStyle === "solid" ? 1 : 0.5);
+const dashes = e => (e.strokeStyle === "dashed" ? "dashed" : e.strokeStyle === "dotted" ? "dotted" : "solid");
+const svgDash = (e, width) => (e.strokeStyle === "dashed" ? \` stroke-dasharray="\${width * 4} \${width * 3}"\` : e.strokeStyle === "dotted" ? \` stroke-dasharray="1 \${width * 3}"\` : "");
+
+// Excalidraw's fonts, by number, and the nearest ones in Penpot.
+const FONTS = { 1: "Architects Daughter", 2: "Arimo", 3: "Cascadia Code", 5: "Architects Daughter", 6: "Nunito", 7: "Lilita One", 8: "Comic Neue", 9: "Arimo", 10: "Assistant" };
+const found = new Map();
+const fontFor = family => {
+  const name = fonts === "as drawn" ? FONTS[family] ?? "Architects Daughter" : fonts;
+  if (!found.has(name)) found.set(name, penpot.fonts.all.find(f => f.name === name) ?? null);
+  return found.get(name);
+};
+const svgOf = (w, h, body) => \`<svg xmlns="http://www.w3.org/2000/svg" width="\${w}" height="\${h}" viewBox="0 0 \${w} \${h}">\${body}</svg>\`;
+const live = elements => (elements ?? []).filter(e => !e.isDeleted);
+/** The box around elements, with a margin. */
+const boxOf = (elements, margin) => {
+  const left = Math.min(...elements.map(e => e.x)) - margin;
+  const top = Math.min(...elements.map(e => e.y)) - margin;
+  const right = Math.max(...elements.map(e => e.x + Math.max(e.width, 1))) + margin;
+  const bottom = Math.max(...elements.map(e => e.y + Math.max(e.height, 1))) + margin;
+  return { left, top, width: Math.round(right - left), height: Math.round(bottom - top) };
+};
+/** Right of everything on the page, so a new board covers nothing. */
+const freeSpot = () => {
+  const all = penpot.currentPage.root.children;
+  return {
+    x: Math.round(all.length ? Math.max(...all.map(s => s.x + s.width)) + 100 : 0),
+    y: Math.round(all.length ? Math.min(...all.map(s => s.y)) : 0),
+  };
+};
+
+/**
+ * Draws Excalidraw elements into a board; (left, top) of the drawing is its
+ * corner. It pauses now and then, so Penpot stays responsive with big files.
+ */
+async function draw(elements, board, left, top) {
+  const X = x => board.x + x - left;
+  const Y = y => board.y + y - top;
+  let count = 0;
+  for (const e of elements) {
+    const line = ink(e.strokeColor);
+    const width = Math.max(1, e.strokeWidth ?? 1);
+    let shape = null;
+    if (["rectangle", "ellipse", "frame", "magicframe", "image", "embeddable", "iframe"].includes(e.type)) {
+      const make = e.type === "ellipse" ? Ellipse : Rectangle;
+      const placeholder = ["image", "embeddable", "iframe"].includes(e.type);
+      const bg = placeholder ? "#dddddd" : paper(e.backgroundColor);
+      shape = make({
+        name: placeholder ? "Image" : e.type,
+        x: X(e.x), y: Y(e.y), width: Math.max(1, e.width), height: Math.max(1, e.height),
+        fills: bg ? [{ ...fill(bg), fillOpacity: fillOpacity(e) }] : [],
+        strokes: line ? [{ ...stroke(line, width), strokeStyle: dashes(e) }] : [],
+        ...(e.type !== "ellipse" && e.roundness ? { borderRadius: Math.min(16, Math.min(e.width, e.height) / 4) } : {}),
+      });
+    } else if (e.type === "diamond") {
+      const w = Math.max(1, e.width), h = Math.max(1, e.height);
+      const bg = paper(e.backgroundColor);
+      shape = fromSvg(svgOf(w, h,
+        \`<polygon points="\${w / 2},0 \${w},\${h / 2} \${w / 2},\${h} 0,\${h / 2}" fill="\${bg ?? "none"}" fill-opacity="\${fillOpacity(e)}" stroke="\${line ?? "none"}" stroke-width="\${width}"\${svgDash(e, width)}/>\`));
+      if (shape) { shape.name = "diamond"; shape.x = X(e.x); shape.y = Y(e.y); }
+    } else if (e.type === "text") {
+      shape = Text(e.text || " ", { x: X(e.x), y: Y(e.y) });
+      const font = fontFor(e.fontFamily);
+      if (font) font.applyToText(shape, font.variants.find(v => v.fontWeight === "400" && v.fontStyle !== "italic") ?? font.variants[0]);
+      shape.fontSize = String(Math.round(e.fontSize ?? 20));
+      if (e.lineHeight) shape.lineHeight = String(e.lineHeight);
+      shape.fills = [fill(ink(e.strokeColor) ?? "#1e1e1e")];
+      shape.name = (e.text || "Text").split("\\n")[0].slice(0, 40);
+      if (e.textAlign === "center" || e.textAlign === "right") {
+        // Penpot's font is a little wider or narrower than Excalidraw's: a
+        // roomier box in the same place, and Penpot aligns the text in it.
+        const w = Math.max(e.width * 1.3, e.width + 24);
+        shape.resize(w, Math.max(1, e.height));
+        shape.growType = "auto-height";
+        shape.align = e.textAlign;
+        shape.x = e.textAlign === "center" ? X(e.x + e.width / 2) - w / 2 : X(e.x + e.width) - w;
+        shape.y = Y(e.y);
+      }
+    } else if (["line", "arrow", "freedraw", "draw"].includes(e.type) && e.points?.length > 1) {
+      const xs = e.points.map(p => p[0]), ys = e.points.map(p => p[1]);
+      const minX = Math.min(...xs), minY = Math.min(...ys);
+      const pad = 12;
+      const w = Math.max(...xs) - minX + pad * 2, h = Math.max(...ys) - minY + pad * 2;
+      const pts = e.points.map(p => [p[0] - minX + pad, p[1] - minY + pad]);
+      const colour = line ?? "#1e1e1e";
+      const polyline = (points, dashed) => \`<polyline points="\${points.map(p => p.join(",")).join(" ")}" fill="none" stroke="\${colour}" stroke-width="\${width}" stroke-linecap="round" stroke-linejoin="round"\${dashed ? svgDash(e, width) : ""}/>\`;
+      let body = polyline(pts, true);
+      if (e.type === "arrow" && e.endArrowhead !== null) {
+        // A head at the end, along the last segment.
+        const [a, b] = pts.slice(-2);
+        const angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        body += polyline([angle + 2.6, b, angle - 2.6].map(t => (Array.isArray(t) ? t : [b[0] + 12 * Math.cos(t), b[1] + 12 * Math.sin(t)])), false);
+      }
+      shape = fromSvg(svgOf(w, h, body));
+      if (shape) { shape.name = e.type === "draw" ? "freedraw" : e.type; shape.x = X(e.x + minX) - pad; shape.y = Y(e.y + minY) - pad; }
+    }
+    if (!shape) continue;
+    if (e.angle) shape.rotation = (e.angle * 180) / Math.PI;
+    if (e.opacity !== undefined && e.opacity < 100) shape.opacity = e.opacity / 100;
+    board.appendChild(shape);
+    if (++count % 25 === 0) await sleep(0);
+  }
+  return count;
+}
+
+// A library: one component per item.
+const items = data.libraryItems?.map(item => ({ name: item.name, elements: live(item.elements) }))
+  ?? data.library?.map(elements => ({ name: null, elements: live(elements) }));
+if (data.type === "excalidrawlib" || items) {
+  const list = (items ?? []).filter(item => item.elements.length > 0);
+  if (list.length === 0) return "The library is empty.";
+  const spot = freeSpot();
+  const sheet = Board({ name: \`Excalidraw / \${picked.name}\`, x: spot.x, y: spot.y, width: 100, height: 100, fills: [fill("#ffffff")] });
+  let x = 24, y = 24, rowHeight = 0, widest = 0;
+  const names = [];
+  for (const [i, item] of list.entries()) {
+    const box = boxOf(item.elements, 8);
+    if (x > 24 && x + box.width > 1200) { x = 24; y += rowHeight + 32; rowHeight = 0; }
+    // A name from the library, else its biggest text ("Login"), else a number.
+    const title = item.elements
+      .filter(e => e.type === "text" && e.text?.trim())
+      .sort((a, b) => (b.fontSize ?? 0) - (a.fontSize ?? 0))[0]?.text.split("\\n")[0].trim().slice(0, 40);
+    const name = item.name?.trim() || title || \`Item \${i + 1}\`;
+    const board = Board({ name, x: sheet.x + x, y: sheet.y + y, width: box.width, height: box.height, fills: [] });
+    await draw(item.elements, board, box.left, box.top);
+    sheet.appendChild(board);
+    const component = penpot.library.local.createComponent([board]);
+    component.name = name;
+    component.path = \`Excalidraw / \${picked.name}\`;
+    names.push(name);
+    x += box.width + 32;
+    rowHeight = Math.max(rowHeight, box.height);
+    widest = Math.max(widest, x);
+  }
+  sheet.resize(widest, y + rowHeight + 24);
+  penpot.selection = [sheet];
+  viewport.focus(sheet);
+  return { components: names.length, names };
+}
+
+// A drawing: one wireframe board.
+const elements = live(data.elements);
+if (elements.length === 0) return "The drawing is empty.";
+const box = boxOf(elements, 40);
+const spot = freeSpot();
+const board = Board({ name: picked.name, x: spot.x, y: spot.y, width: box.width, height: box.height, fills: [fill("#ffffff")] });
+const count = await draw(elements, board, box.left, box.top);
+penpot.selection = [board];
+viewport.focus(board);
+return \`\${count} of \${elements.length} elements\`;
+`;
+
 // --- batch 3: basics ---------------------------------------------------------------
 
 const promiseAll = `// Doing things at the same time: Promise.all waits for tasks that run side
@@ -1764,7 +2081,7 @@ if (!name) return "Cancelled.";
 const [set, icon] = name.split(":");
 if (!icon) return \`"\${name}" is not "set:name".\`;
 const svg = await fetchText(\`https://api.iconify.design/\${set}/\${icon}.svg?height=96&color=%23333333\`);
-const shape = penpot.createShapeFromSvg(svg);
+const shape = fromSvg(svg);
 if (!shape) throw new Error("Penpot could not read the SVG.");
 shape.name = name;
 const c = viewport.center;
@@ -2325,7 +2642,7 @@ for (let y = 0; y < N; y++) {
 const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${N * S}" height="\${N * S}">
   <rect width="\${N * S}" height="\${N * S}" fill="#18181a"/>
   <g fill="none" stroke="#7efff5" stroke-width="4" stroke-linecap="round">\${paths}</g></svg>\`;
-const pattern = penpot.createShapeFromSvg(svg);
+const pattern = fromSvg(svg);
 pattern.name = "Truchet";
 const c = viewport.center;
 pattern.x = Math.round(c.x - (N * S) / 2);
@@ -2370,7 +2687,7 @@ for (let i = 0; i < W * H; i++) {
 }
 const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${W * S}" height="\${H * S}">
   <path d="\${d}" fill="none" stroke="#333333" stroke-width="3" stroke-linecap="square"/></svg>\`;
-const shape = penpot.createShapeFromSvg(svg);
+const shape = fromSvg(svg);
 shape.name = "Maze";
 const c = viewport.center;
 shape.x = Math.round(c.x - (W * S) / 2);
@@ -2404,7 +2721,7 @@ const dots = range(COLS * ROWS)
   .join("");
 const svg = \`<svg xmlns="http://www.w3.org/2000/svg" width="\${COLS * GAP}" height="\${ROWS * GAP}">
   <g fill="#b1b2b5">\${dots}</g></svg>\`;
-const grid = penpot.createShapeFromSvg(svg);
+const grid = fromSvg(svg);
 grid.name = "Dot grid";
 const c = viewport.center;
 grid.x = Math.round(c.x - (COLS * GAP) / 2);
@@ -2441,6 +2758,8 @@ export const EXAMPLES: Example[] = [
   { id: "example:save-colours", name: "Save the page's colours to the library", group: "Penpot", lang: "js", code: saveColours },
   { id: "example:duplicate-grid", name: "Repeat a layer in a grid", group: "Penpot", lang: "js", code: duplicateGrid },
   { id: "example:watch-selection", name: "Watch the selection (live)", group: "Penpot", lang: "js", code: watchSelection },
+  { id: "example:sync-icons", name: "Sync icon components with SVG files", group: "Penpot", lang: "js", code: syncIcons },
+  { id: "example:excalidraw", name: "Excalidraw drawing or library into Penpot", group: "Penpot", lang: "js", code: excalidraw },
   { id: "example:file-overview", name: "File overview: versions, libraries, people", group: "Penpot", lang: "js", code: fileOverview },
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },

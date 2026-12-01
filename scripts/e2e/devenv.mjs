@@ -89,7 +89,7 @@ mk("Icon / heart", 400, true);
 mk("Draft", 600, false);
 // The linked library's components may arrive a moment after the file opens.
 let lib;
-for (let i = 0; i < 50 && !(lib?.components.length > 0); i++) {
+for (let i = 0; i < 150 && !(lib?.components.length > 0); i++) {
   lib = penpot.library.connected.find(l => l.name === "sc-e2e library ${stamp}");
   if (!(lib?.components.length > 0)) await new Promise(r => setTimeout(r, 200));
 }
@@ -599,6 +599,98 @@ return JSON.stringify({
   report(new Set(state.xs).size <= 3, "example 'Arrange in a grid' lines the layers up in columns", state.xs);
   report(state.colors.every((c) => /^#[0-9a-f]{6}$/i.test(c)) && new Set(state.colors).size > 1, "example 'Random colours' coloured them", state.colors);
   report(/\.$/.test(state.text ?? "") && !/Hello/.test(state.text ?? ""), "examples 'Find and replace' and 'Placeholder text' changed the text", state.text);
+
+  // --- files from disk: icons from SVG files, an Excalidraw drawing ---------------------
+  {
+    const svg = (name, body) => ({
+      name,
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">${body}</svg>`),
+    });
+    // Runs an example whose window asks for files; answers its question with Yes.
+    const withFiles = async (id, files) => {
+      await u.pick(id);
+      const started = await u.start();
+      await frame.locator(".sc-window").waitFor({ timeout: 15_000 });
+      const inner = frame.frameLocator(".sc-window-frame");
+      await inner.locator("button").first().waitFor();
+      await inner.locator("input[type=file]").last().setInputFiles(files);
+      const ask = frame.locator(".ask-block");
+      await ask.waitFor({ timeout: 10_000 }).catch(() => {});
+      if (await ask.count()) await u.reply("Yes");
+      return u.done(started, 60_000);
+    };
+    const arrow = svg("e2e-arrow.svg", '<path d="M4 12h16" stroke="#000" stroke-width="2"/>');
+    const star = svg("e2e-star.svg", '<path d="M12 2l3 7h7l-6 4 2 7-6-4-6 4 2-7-6-4h7z"/>');
+    r = await withFiles("example:sync-icons", [arrow, star]);
+    const first = await u.json(`const cs = penpot.library.local.components.filter(c => c.name.startsWith("e2e-"));
+const copy = cs.find(c => c.name === "e2e-star").instance(); copy.name = "e2e star copy"; storage.e2eStarCopy = copy.id;
+return JSON.stringify(cs.map(c => c.path + "/" + c.name + ":" + (c.getSharedPluginData("script-console", "svg-print") ? "print" : "none")));`);
+    report(
+      r.ok && JSON.stringify(first) === JSON.stringify(["Icons/e2e-arrow:print", "Icons/e2e-star:print"]),
+      "icons from SVG files become components with a fingerprint",
+      first,
+    );
+    r = await withFiles("example:sync-icons", [arrow, svg("e2e-star.svg", '<circle cx="12" cy="12" r="9" fill="#e5322d"/>'), svg("e2e-bell.svg", '<path d="M6 16V10a6 6 0 0112 0v6l2 2H4z"/>')]);
+    const second = await u.json(`const has = (s, type) => !!penpotUtils.findShape(x => x.type === type, s);
+const star = penpot.library.local.components.find(c => c.name === "e2e-star");
+const copy = penpot.currentPage.getShapeById(storage.e2eStarCopy);
+return JSON.stringify({ bell: penpot.library.local.components.some(c => c.name === "e2e-bell"), main: has(star.mainInstance(), "ellipse"), copy: !!copy && has(copy, "ellipse") });`);
+    report(
+      r.ok && /1 new, 1 changed, 1 the same/.test(r.output) && second.bell && second.main && second.copy,
+      "the next run finds the new and the changed icon, updates it, and its copy follows",
+      { second, out: r.output.replace(/\n/g, " ").slice(0, 100) },
+    );
+    const drawing = {
+      type: "excalidraw",
+      elements: [
+        { type: "rectangle", x: 0, y: 0, width: 200, height: 120, strokeColor: "#1e1e1e", backgroundColor: "#a5d8ff", strokeWidth: 2, roundness: { type: 3 } },
+        { type: "ellipse", x: 240, y: 10, width: 100, height: 100, strokeColor: "#e03131", backgroundColor: "transparent", strokeWidth: 2 },
+        { type: "diamond", x: 380, y: 0, width: 120, height: 120, strokeColor: "black", backgroundColor: "#fe9", strokeWidth: 2 },
+        { type: "text", x: 20, y: 150, width: 160, height: 25, text: "Login screen", fontSize: 20, strokeColor: "rgb(30, 30, 30)" },
+        { type: "arrow", x: 200, y: 60, width: 40, height: 0, points: [[0, 0], [40, 0]], strokeColor: "#1e1e1e", strokeWidth: 2, endArrowhead: "arrow" },
+        { type: "rectangle", x: 0, y: 0, width: 10, height: 10, isDeleted: true },
+      ],
+    };
+    r = await withFiles("example:excalidraw", [{ name: "e2e-login.excalidraw", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(drawing)) }]);
+    const wire = await u.json(`const b = penpotUtils.findShape(s => s.type === "board" && s.name === "e2e-login", penpot.currentPage.root);
+if (!b) return JSON.stringify(null);
+const rect = b.children.find(c => c.type === "rectangle");
+const text = b.children.find(c => c.type === "text");
+return JSON.stringify({ types: b.children.map(c => c.type).sort(), fill: rect?.fills[0]?.fillColor, font: text?.fontFamily });`);
+    report(
+      r.ok && /5 of 5 elements/.test(r.output) && JSON.stringify(wire?.types) === JSON.stringify(["ellipse", "group", "group", "rectangle", "text"]),
+      "an Excalidraw drawing becomes a wireframe board (deleted elements left out)",
+      wire,
+    );
+    report(
+      wire?.fill?.toLowerCase() === "#a5d8ff" && wire?.font === "Architects Daughter",
+      "with its colours, and Excalidraw's handwriting as Architects Daughter",
+      wire,
+    );
+    const library = {
+      type: "excalidrawlib",
+      version: 2,
+      libraryItems: [
+        { status: "published", name: "e2e button", elements: [
+          { type: "rectangle", x: 100, y: 100, width: 120, height: 40, strokeColor: "#1e1e1e", backgroundColor: "#a5d8ff", strokeWidth: 2, roundness: { type: 3 } },
+          { type: "text", x: 130, y: 110, width: 60, height: 20, text: "Button", fontSize: 16, strokeColor: "#1e1e1e" },
+        ] },
+        { status: "published", elements: [
+          { type: "diamond", x: 0, y: 0, width: 60, height: 60, strokeColor: "#1e1e1e", backgroundColor: "transparent", strokeWidth: 2 },
+        ] },
+      ],
+    };
+    r = await withFiles("example:excalidraw", [{ name: "e2e-kit.excalidrawlib", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(library)) }]);
+    const kit = await u.json(`return JSON.stringify(penpot.library.local.components
+  .filter(c => c.path === "Excalidraw / e2e-kit")
+  .map(c => c.name + ":" + penpotUtils.findShapes(() => true, c.mainInstance()).map(s => s.type).sort().join("+")));`);
+    report(
+      r.ok && JSON.stringify(kit) === JSON.stringify(["e2e button:rectangle+text", "Item 2:group+path+rectangle"]),
+      "an Excalidraw library becomes one component per item",
+      { kit, out: r.output.replace(/\n/g, " ").slice(0, 160) },
+    );
+  }
 
   // --- workers: what the examples made, logs, errors, Stop, fetch errors -------------------
   const workerMade = await u.json(`const all = penpotUtils.findShapes(() => true, penpot.currentPage.root);

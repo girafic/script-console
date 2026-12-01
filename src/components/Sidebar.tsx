@@ -23,6 +23,11 @@ interface Props {
   onPick: (id: string) => void;
   /** ▶ on an entry: open it and run it at once. */
   onRun: (id: string) => void;
+  /** Kept open on the left next to the editor (a setting), not over it. */
+  docked: boolean;
+  /** The menu's width in px, and a new one while its edge is dragged. */
+  width: number;
+  onResize: (width: number) => void;
   onNew: () => void;
   onReference: (uri: string) => void;
   onImport: () => void;
@@ -38,10 +43,13 @@ export function Sidebar(p: Props) {
   const saved = byFolder(p.scripts);
   const inFile = byFolder(p.fileScripts);
 
-  // Focus the current entry (or the first) when the menu opens.
+  // Focus the current entry (or the first) when the menu opens over the
+  // editor; a docked menu leaves the focus where it is.
   useEffect(() => {
+    if (p.docked) return;
     const root = panel.current;
     (root?.querySelector<HTMLElement>("[aria-current=true]") ?? root?.querySelector<HTMLElement>("button"))?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const item = (id: string, label: string, extra?: string, description?: string) => (
@@ -74,13 +82,13 @@ export function Sidebar(p: Props) {
 
   return (
     <>
-      <div className="side-backdrop" onClick={p.onClose} aria-hidden="true" />
+      {!p.docked && <div className="side-backdrop" onClick={p.onClose} aria-hidden="true" />}
       <aside
-        className="sidebar"
+        className={p.docked ? "sidebar docked" : "sidebar"}
         ref={panel}
         aria-label="Menu"
         onKeyDown={(e) => {
-          if (e.key === "Escape") {
+          if (e.key === "Escape" && !p.docked) {
             e.preventDefault();
             p.onClose();
           }
@@ -173,6 +181,30 @@ export function Sidebar(p: Props) {
           </button>
         </section>
       </aside>
+      <div
+        className={p.docked ? "side-resize docked" : "side-resize"}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize the menu"
+        aria-valuenow={Math.round(p.width)}
+        tabIndex={0}
+        onPointerDown={(e) => {
+          const handle = e.currentTarget;
+          handle.setPointerCapture(e.pointerId);
+          const left = handle.parentElement?.getBoundingClientRect().left ?? 0;
+          const move = (ev: PointerEvent) => p.onResize(ev.clientX - left);
+          const up = () => {
+            handle.removeEventListener("pointermove", move);
+            handle.removeEventListener("pointerup", up);
+          };
+          handle.addEventListener("pointermove", move);
+          handle.addEventListener("pointerup", up);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") p.onResize(p.width - 16);
+          if (e.key === "ArrowRight") p.onResize(p.width + 16);
+        }}
+      />
     </>
   );
 }

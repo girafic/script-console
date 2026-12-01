@@ -85,10 +85,13 @@ change that once took an AI session is a script you can keep, rerun and share.
   or such a zip. Imports never overwrite: a name that is taken gets
   "(imported)", and files that are already there are skipped.
 - **Menu (☰, ⌃M)**: your scripts, the examples and the API reference.
-  Hover an entry for ▶ to run it at once.
-- **Examples**, 96 in eight groups:
+  Hover an entry for ▶ to run it at once. With *Keep the menu open next to
+  the editor* in the settings it stays as a column on the left, also after
+  you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
+  it) to make it wider or narrower; the width is kept.
+- **Examples**, 98 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (28): create shapes; rename the selection; list or hide boards
+  - *Penpot* (30): create shapes; rename the selection; list or hide boards
     from view mode on every page; find component copies whose main is
     missing (e.g. after a library was unlinked); select images; zoom; tidy
     text layers; show how layers are built; list design tokens; count layers
@@ -98,7 +101,14 @@ change that once took an AI session is a script you can keep, rerun and share.
     whole pixels; save the page's colours to the library; repeat a layer in
     a grid; a file overview (versions, libraries, who is here); save a
     version; list the comments on a page; comment on the selected layers;
-    watch the selection live.
+    watch the selection live; keep icon components in step with a folder
+    of SVG files (new ones become components, changed ones get the new
+    artwork and their copies follow; a fingerprint per icon tells what
+    changed); bring Excalidraw into Penpot: a drawing as a board, a library
+    (.excalidrawlib, e.g. the wireframing kits on libraries.excalidraw.com)
+    as one component per item, with colours, dashed lines, opacity and
+    fonts (Excalidraw's handwriting becomes Architects Daughter), or in
+    greys as a plain wireframe.
   - *Basics* (15): timers and Stop, `storage`, the console, a loop that
     never ends, shapes in one call, `find`/`visit`, animation with easing,
     the data helpers, timeouts and cancelling, errors and `assert`,
@@ -168,8 +178,9 @@ reference.
 | `sleep(ms)`, `timer(ms)`, `withTimeout(promise, ms)` | Waiting, a timer you can `cancel()`, a time limit for a promise (`"TIMEOUT"`). |
 | `animate(t => …)`, `animate.transition(s, easing, p => …)` | About 60 calls a second until `"STOP"`; easings such as `animate.easeInOut`. |
 | `viewport`                   | `save()`/`restore()` (restored when the run ends), `set`, `focus`, `setAnimated`, `focusAnimated`. |
+| `fromSvg(svg)`               | An SVG as layers on the open page. Use it instead of `penpot.createShapeFromSvg`, which puts the new layer at the page's 0,0 inside whatever board is there, even a component copy it could not leave again. |
 | `Rectangle`, `Ellipse`, `Text`, `Board`, `Group` | Make a shape with its properties in one call: `Rectangle({ x: 0, width: 100, fills: [fill(RED)] })`. |
-| `rgb`, `hsl`, `fill`, `stroke`, `RED`, `BLUE`, … | Colours, fills and strokes.                               |
+| `rgb`, `hsl`, `hex`, `fill`, `stroke`, `RED`, `BLUE`, … | Colours, fills and strokes. Penpot takes only `#rrggbb` (it reads `#eee` as `#000eee` and refuses `white`): `hex()`, `fill()` and `stroke()` turn short hex, CSS names, `rgb()` and `hsl()` into it. |
 | `isBoard`, `isText`, `isImage`, `isComponentCopy`, … | Type checks for layers.                               |
 | `find(pred, scope?)`, `findOne`, `visit(scope, f)` | Search the page (or a layer) through all levels.          |
 | `range(start, end, step)`    | Numbers up to `end` (not included), with `map`, `array()`, `join`.   |
