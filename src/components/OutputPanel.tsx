@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import type { Ask, LogEntry, SNode } from "../protocol";
+import type { Ask, ChangeReport, LogEntry, SNode } from "../protocol";
 
 /** A slider a running script reads (slider()). */
 export interface SliderInput {
@@ -34,6 +34,15 @@ export interface RunView {
   error?: { name: string; problems: Problem[]; stack?: string };
   ms: number;
   warnings: string[];
+  /** What the run changed; null: too big to compare; absent: not asked. */
+  changes?: ChangeReport | null;
+}
+
+/** An earlier run shown in the panel (from the history). */
+export interface PastRun {
+  label: string;
+  onOpenCode: () => void;
+  onLatest: () => void;
 }
 
 interface Props {
@@ -57,6 +66,13 @@ interface Props {
   onJump: (line: number, column?: number) => void;
   onClear: () => void;
   onCopy: () => void;
+  /** Selects layers of a change report in Penpot. */
+  onSelect: (ids: string[], pageId?: string) => void;
+  /** Runs to look back at: opens the history list. */
+  historyCount: number;
+  onHistory: () => void;
+  /** Set when the panel shows an earlier run. */
+  past: PastRun | null;
 }
 
 export function OutputPanel({
@@ -75,6 +91,10 @@ export function OutputPanel({
   onJump,
   onClear,
   onCopy,
+  onSelect,
+  historyCount,
+  onHistory,
+  past,
 }: Props) {
   const body = useRef<HTMLDivElement>(null);
   // Keep the newest live line and a question in view.
@@ -89,6 +109,15 @@ export function OutputPanel({
           <button
             type="button"
             className="icon-button"
+            onClick={onHistory}
+            disabled={historyCount === 0}
+            title="Earlier runs, with their output"
+          >
+            History
+          </button>
+          <button
+            type="button"
+            className="icon-button"
             onClick={onCopy}
             disabled={!run?.ok || run.result === undefined}
             title="Copy the result as JSON"
@@ -100,6 +129,17 @@ export function OutputPanel({
           </button>
         </div>
       </header>
+      {past && !running && (
+        <div className="past-run" role="status">
+          <span>{past.label}</span>
+          <button type="button" className="link-button" onClick={past.onOpenCode}>
+            Open its code
+          </button>
+          <button type="button" className="link-button" onClick={past.onLatest}>
+            Latest
+          </button>
+        </div>
+      )}
       <div className="output-body" role="log" aria-live="polite" ref={body}>
         {running && (
           <>
@@ -136,6 +176,7 @@ export function OutputPanel({
                 </div>
               </div>
             )}
+            {run.changes !== undefined && <Changes report={run.changes} onSelect={onSelect} />}
           </>
         )}
       </div>
@@ -341,5 +382,90 @@ function ErrorBlock({ error, onJump }: { error: NonNullable<RunView["error"]>; o
         </details>
       )}
     </div>
+  );
+}
+
+const KIND_MARK = { changed: "~", created: "+", deleted: "−" } as const;
+
+/** The layers a run changed: click one to select it in Penpot. */
+function Changes({ report, onSelect }: { report: ChangeReport | null; onSelect: Props["onSelect"] }) {
+  if (report === null) {
+    return (
+      <div className="changes">
+        <div className="result-label">Changes</div>
+        <p className="changes-note">This file has too many layers to compare; no list of changes.</p>
+      </div>
+    );
+  }
+  const total = report.changed + report.created + report.deleted;
+  if (total === 0) {
+    return (
+      <div className="changes">
+        <div className="result-label">Changes</div>
+        <p className="changes-note">No layer changed{report.scope === "page" ? " on this page" : ""}.</p>
+      </div>
+    );
+  }
+  const counts = [
+    report.changed && `${report.changed} changed`,
+    report.created && `${report.created} created`,
+    report.deleted && `${report.deleted} deleted`,
+  ].filter(Boolean);
+  const pages = new Set(report.items.map((i) => i.page));
+  const selectable = report.items.filter((i) => i.kind !== "deleted");
+  const firstPage = selectable[0]?.page;
+  return (
+    <details className="changes" open={report.items.length <= 12}>
+      <summary>
+        <span className="result-label">Changes</span> <span className="changes-count">{counts.join(" · ")}</span>
+        {report.scope === "page" && <span className="changes-count"> (this page)</span>}
+        {selectable.length > 0 && (
+          <button
+            type="button"
+            className="link-button changes-select"
+            onClick={(e) => {
+              e.preventDefault();
+              onSelect(selectable.filter((i) => i.page === firstPage).map((i) => i.id), firstPage);
+            }}
+            title={pages.size > 1 ? "Selects those on the first page listed" : "Selects them in Penpot"}
+          >
+            Select
+          </button>
+        )}
+      </summary>
+      <ul className="changes-list">
+        {report.items.map((item) => (
+          <li key={`${item.kind}:${item.id}`} className={`change change-${item.kind}`}>
+            <button
+              type="button"
+              className="change-item"
+              disabled={item.kind === "deleted"}
+              onClick={() => onSelect([item.id], item.page)}
+              title={item.kind === "deleted" ? "Deleted" : "Select it in Penpot"}
+            >
+              <span className="change-mark" aria-label={item.kind}>
+                {KIND_MARK[item.kind]}
+              </span>
+              <span className="change-name">{item.name}</span>
+              <span className="change-type">
+                {item.type}
+                {pages.size > 1 ? ` · ${item.pageName}` : ""}
+                {item.inside ? ` · ${item.inside} inside` : ""}
+              </span>
+            </button>
+            {item.props && (
+              <div className="change-props">
+                {item.props.map((p) => (
+                  <span key={p.key} className="change-prop">
+                    {p.key} <span className="change-from">{p.from}</span> → {p.to}
+                  </span>
+                ))}
+              </div>
+            )}
+          </li>
+        ))}
+        {report.truncated > 0 && <li className="changes-note">… and {report.truncated} more</li>}
+      </ul>
+    </details>
   );
 }

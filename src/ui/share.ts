@@ -20,6 +20,9 @@ export interface SharedScript {
 
 const MAX_BYTES = 500_000;
 
+/** Longer links are cut off or not linked by many chats and forums. */
+export const LONG_LINK = 8000;
+
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -56,12 +59,16 @@ export function readShareLink(url: string): SharedScript | null {
   }
 }
 
-/** The script as Markdown, for a forum post or an issue. */
+/**
+ * The script as Markdown, for a forum post or an issue. A link too long to
+ * travel well is left out: the code block is enough to copy it.
+ */
 export function toMarkdown(script: SharedScript, link: string): string {
   let fence = "```";
   while (script.code.includes(fence)) fence += "`";
   const code = script.code.endsWith("\n") ? script.code : `${script.code}\n`;
-  return `**${script.name}** · [open in Script Console](${link})\n\n${fence}${script.lang}\n${code}${fence}\n`;
+  const title = link.length <= LONG_LINK ? `**${script.name}** · [open in Script Console](${link})` : `**${script.name}**`;
+  return `${title}\n\n${fence}${script.lang}\n${code}${fence}\n`;
 }
 
 function fromName(fileName: string, code: string): SharedScript {

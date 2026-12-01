@@ -106,6 +106,17 @@ return JSON.stringify({ libs: penpot.library.connected.length, copy: copy.name }
     "The forum script runs unchanged and returns { changed: 2, remaining: [Home] }",
     r.output.replace(/\n/g, " ").slice(0, 160),
   );
+  // What the run changed: the two boards, each with the property that changed.
+  const changeText = (await frame.locator(".changes").innerText().catch(() => "")).replace(/\n/g, " | ");
+  report(
+    /2 changed/.test(changeText) && /Icon \/ star/.test(changeText) && /showInViewMode\s*true\s*→\s*false/.test(changeText) && !/iPad Mini/.test(changeText),
+    "the output lists what the run changed: the two boards and showInViewMode",
+    changeText.slice(0, 200),
+  );
+  await frame.locator(".changes .change-item", { hasText: "Icon / star" }).click();
+  await page.waitForTimeout(500);
+  const picked = await u.json(`return JSON.stringify(penpot.selection.map(s => s.name));`);
+  report(JSON.stringify(picked) === '["Icon / star"]', "clicking a changed layer selects it in Penpot", picked);
 
   // A board inside a board on this page, and a second page; then go back,
   // so the example has to switch pages when it does all of them.

@@ -1141,12 +1141,10 @@ return layers.map(s => ({ name: s.name, x: Math.round(s.x), y: Math.round(s.y) }
 `;
 
 const swapColour = `// Replaces one fill colour with another on every layer of this page, for
-// example after a brand colour changed.
-const from = (await prompt("Replace this fill colour (#rrggbb)", "#ff0000"))?.trim().toLowerCase();
-if (!from) return "Cancelled.";
-const to = (await prompt(\`Replace \${from} with\`, "#00aa66"))?.trim().toLowerCase();
-if (!to) return "Cancelled.";
-if (!/^#[0-9a-f]{6}$/.test(from) || !/^#[0-9a-f]{6}$/.test(to)) throw new Error("Write the colours as #rrggbb.");
+// example after a brand colour changed. Pick both in the bar above.
+const from = param("Replace", "#ff0000").toLowerCase();
+const to = param("With", "#00aa66").toLowerCase();
+if (from === to) return "Pick two different colours.";
 
 const changed = [];
 for (const shape of find(s => Array.isArray(s.fills))) {
@@ -1419,7 +1417,9 @@ return names;
 
 const roundPixels = `// Rounds the position and size of the selected layers (or of all layers on
 // this page) to whole pixels, which keeps edges crisp.
-const layers = selection().length > 0 ? selection() : find(s => s.type !== "group");
+const onlySelection = param("Only the selection", true);
+const layers = onlySelection ? selection() : find(s => s.type !== "group");
+if (layers.length === 0) return "Select layers first, or switch off Only the selection.";
 let changed = 0;
 for (const s of layers) {
   const x = Math.round(s.x);
@@ -1455,13 +1455,13 @@ for (const hex of used) {
 return added.length > 0 ? added : "The library has all of them already.";
 `;
 
-const duplicateGrid = `// Repeats the selected layer in a grid. Asks for columns, rows and the gap.
+const duplicateGrid = `// Repeats the selected layer in a grid. Set columns, rows and the gap in
+// the bar above the editor.
+const cols = param("Columns", 4, { min: 1, max: 50 });
+const rows = param("Rows", 3, { min: 1, max: 50 });
+const gap = param("Gap", 16, { min: 0 });
 const shape = selection(0);
 if (!shape) return "Select a layer first.";
-const answer = await prompt("Columns, rows and gap", "4, 3, 16");
-if (answer === null) return "Cancelled.";
-const [cols, rows, gap] = answer.split(/[\\s,]+/).map(Number);
-if (!(cols >= 1 && rows >= 1 && gap >= 0)) throw new Error(\`"\${answer}" is not "columns, rows, gap".\`);
 
 const copies = [];
 for (let r = 0; r < rows; r++) {

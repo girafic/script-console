@@ -24,6 +24,8 @@ export interface Settings {
   zoom: number;
   /** Values of print/console next to the lines that wrote them. */
   inlineValues: boolean;
+  /** After a run, list the layers it changed. */
+  reportChanges: boolean;
 }
 
 /** Sizes to pick from; the window remembers any size, also one set by hand. */
@@ -49,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tabSize: 2,
   zoom: 100,
   inlineValues: true,
+  reportChanges: true,
 };
 
 const KEY = "script-console:settings";

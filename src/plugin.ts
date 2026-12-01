@@ -55,9 +55,9 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
       });
       break;
     case "run": {
-      const { runId, code, limitMs, params } = msg;
+      const { runId, code, limitMs, params, changes } = msg;
       queue = queue.then(async () => {
-        const outcome = await runner.run(code, runId, limitMs ?? null, params ?? {});
+        const outcome = await runner.run(code, runId, limitMs ?? null, params ?? {}, changes === true);
         try {
           send({ type: "run-result", runId, ...outcome });
         } catch (e) {
@@ -139,6 +139,9 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
     case "draft-save":
       saveDraft(msg.draft);
       break;
+    case "select":
+      void selectLayers(msg.ids, msg.pageId);
+      break;
   }
 });
 
@@ -153,4 +156,21 @@ function safeFileScripts() {
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** Selects layers from a change report: opens their page if needed, zooms to them. */
+async function selectLayers(ids: string[], pageId?: string) {
+  try {
+    if (pageId && penpot.currentPage?.id !== pageId) {
+      const page = penpot.currentFile?.pages.find((p) => p.id === pageId);
+      if (page) await penpot.openPage(page);
+    }
+    const page = penpot.currentPage;
+    const shapes = ids.map((id) => page?.getShapeById(id)).filter((s): s is NonNullable<typeof s> => !!s);
+    if (shapes.length === 0) return;
+    penpot.selection = shapes;
+    penpot.viewport.zoomIntoView(shapes);
+  } catch {
+    // The layers may be gone by now.
+  }
 }

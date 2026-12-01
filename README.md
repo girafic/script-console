@@ -31,6 +31,14 @@ change that once took an AI session is a script you can keep, rerun and share.
   changed, on every page it touched, also when the script failed or was
   stopped half-way. (Penpot closes such a step after 20 s, so a longer run
   ends up as several steps.)
+- **What a run changed**: after each run the output lists the layers it
+  changed (with each property: `x 0 → 40`, `fills #ff0000 → #00aa66`),
+  created and deleted; click one to select it in Penpot, or *Select* for
+  all. Files with more than 4,000 layers are compared on the open page
+  only, or not at all. Switch it off in the settings. (The plugin API
+  cannot undo, so there is no dry run; one ⌘Z in Penpot takes a run back.)
+- **History**: the last 20 runs of the session with their output; *Open its
+  code* puts the code that ran back in the editor.
 - **Output**: the captured `console.log`/`info`/`warn`/`error` lines (with
   `group`, `time`, `count`, `table`), shown while the script still runs, then
   the return value as a foldable tree. Each logged value also shows **next to
@@ -63,7 +71,8 @@ change that once took an AI session is a script you can keep, rerun and share.
   settings without touching its code; the panel keeps them per script.
 - **Share** (the ⋯ menu): *Copy share link* gives a link that carries the
   script itself (nothing is uploaded); *Copy as Markdown* adds the code for
-  a forum post. *Import from URL…* opens a share link, a gist, a GitHub file
+  a forum post. Links longer than 8,000 characters travel badly: the panel
+  says so and suggests a gist, and the Markdown then holds only the code. *Import from URL…* opens a share link, a gist, a GitHub file
   or any `.js`/`.ts` address in the editor, unsaved, so you read it first.
   A share link opened in a browser shows the script too.
 - **Import and export** (the ⋯ menu): export the open script as a `.js` or
@@ -71,6 +80,7 @@ change that once took an AI session is a script you can keep, rerun and share.
   or such a zip. Imports never overwrite: a name that is taken gets
   "(imported)", and files that are already there are skipped.
 - **Menu (☰, ⌃M)**: your scripts, the examples and the API reference.
+  Hover an entry for ▶ to run it at once.
 - **Examples**, 87 in seven groups:
   - *Introduction*: a tour of the console and its shortcuts.
   - *Penpot* (28): create shapes; rename the selection; list or hide boards

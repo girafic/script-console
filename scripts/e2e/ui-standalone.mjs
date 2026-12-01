@@ -408,6 +408,71 @@ return [keep, all, n, c, s];`);
   await page.keyboard.press("Escape");
   report((await quick.count()) === 0, "Esc closes it");
 
+  // --- ▶ in the menu: run an entry at once ---
+  await page.getByRole("button", { name: /^Menu/ }).click();
+  const entry = page.locator('.sidebar .side-entry:has([data-id="example:shapes"])');
+  await entry.hover();
+  const play = entry.getByRole("button", { name: "Run Shapes in one call" });
+  report(await play.isVisible(), "hovering an entry in the menu shows ▶");
+  let runsNow = await page.evaluate(() => window.__sent.filter((m) => m?.type === "run").length);
+  await play.click();
+  await page.locator(".confirm-dialog button[data-appearance=primary]").click({ timeout: 1_000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  report(
+    (await page.locator(".sidebar").count()) === 0 &&
+      (await page.locator("#script-name").inputValue()) === "Shapes in one call" &&
+      (await page.evaluate(() => window.__sent.filter((m) => m?.type === "run").length)) === runsNow + 1,
+    "▶ opens the script and runs it",
+  );
+  const shapesRun = await lastRun();
+  report(shapesRun?.changes === true, "a run asks for the list of changes (the setting is on)");
+
+  // --- what a run changed: a list; a click selects the layer in Penpot ---
+  await answer({
+    changes: {
+      scope: "file",
+      changed: 1,
+      created: 1,
+      deleted: 1,
+      truncated: 0,
+      items: [
+        { id: "a", page: "p1", pageName: "Page 1", name: "Card", type: "board", kind: "changed", props: [{ key: "x", from: "0", to: "40" }] },
+        { id: "b", page: "p1", pageName: "Page 1", name: "Badge", type: "rectangle", kind: "created", inside: 0 },
+        { id: "c", page: "p1", pageName: "Page 1", name: "Old", type: "text", kind: "deleted" },
+      ],
+    },
+  });
+  const changes = page.locator(".changes");
+  report(
+    /1 changed · 1 created · 1 deleted/.test(await changes.innerText()) && /x\s*0\s*→\s*40/.test(await changes.innerText()),
+    "the output lists what the run changed",
+    (await changes.innerText()).replace(/\n/g, " | ").slice(0, 120),
+  );
+  await changes.getByRole("button", { name: /Card/ }).click();
+  await page.waitForTimeout(200);
+  const selectMsg = await page.evaluate(() => window.__sent.filter((m) => m?.type === "select").at(-1) ?? null);
+  report(JSON.stringify(selectMsg?.ids) === '["a"]' && selectMsg?.pageId === "p1", "clicking a layer selects it in Penpot", selectMsg);
+  await changes.getByRole("button", { name: "Select" }).click();
+  await page.waitForTimeout(200);
+  const selectAll = await page.evaluate(() => window.__sent.filter((m) => m?.type === "select").at(-1) ?? null);
+  report(JSON.stringify(selectAll?.ids) === '["a","b"]', "Select picks all changed and new layers (not the deleted)", selectAll?.ids);
+
+  // --- history: earlier runs, their output, their code ---
+  await page.getByRole("button", { name: "History" }).click();
+  const hist = page.getByRole("dialog", { name: "Earlier runs" });
+  await hist.waitFor({ timeout: 3_000 });
+  const rows = await hist.locator(".quick-item .quick-name").allInnerTexts();
+  report(rows[0] === "Shapes in one call" && rows.length >= 3, "History lists the runs, newest first", rows.slice(0, 4));
+  await hist.locator(".quick-item").nth(1).click();
+  const pastBar = page.locator(".past-run");
+  await pastBar.waitFor({ timeout: 2_000 });
+  report(new RegExp(rows[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).test(await pastBar.innerText()), "picking one shows its output, with its time and name", await pastBar.innerText());
+  await pastBar.getByRole("button", { name: "Open its code" }).click();
+  await page.waitForTimeout(300);
+  report((await page.locator("#script-name").inputValue()) === rows[1], "Open its code puts that run's code in the editor", await page.locator("#script-name").inputValue());
+  await pastBar.getByRole("button", { name: "Latest" }).click();
+  report((await page.locator(".past-run").count()) === 0 && (await page.locator(".changes").count()) === 1, "Latest goes back to the newest run");
+
   // --- share link: copy it, open it, import it ---
   await setCode("// shared\nreturn 42;");
   await page.locator("#script-name").fill("Answer");

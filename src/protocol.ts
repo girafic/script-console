@@ -93,6 +93,32 @@ export interface FetchInit {
   body?: string | Uint8Array;
 }
 
+/** One layer a run changed, created or deleted (sandbox/changes.ts). */
+export interface ChangeItem {
+  id: string;
+  page: string;
+  pageName: string;
+  name: string;
+  type: string;
+  kind: "changed" | "created" | "deleted";
+  /** changed: each property, as people read it ("#ff0000", "12.5"). */
+  props?: { key: string; from: string; to: string }[];
+  /** created: how many layers it holds. */
+  inside?: number;
+}
+
+/** What a run changed in the file. */
+export interface ChangeReport {
+  /** "file": all pages were compared; "page": only the open one (a big file). */
+  scope: "file" | "page";
+  changed: number;
+  created: number;
+  deleted: number;
+  items: ChangeItem[];
+  /** Items left out of a long list. */
+  truncated: number;
+}
+
 export interface Script {
   id: string;
   name: string;
@@ -114,7 +140,15 @@ export type UiToPlugin =
   | { type: "ready" }
   /** `limitMs`: stop the script when it runs this long without a pause; null = never. */
   /** `params`: what the settings bar holds for the script's param() calls, by label. */
-  | { type: "run"; runId: number; code: string; limitMs: number | null; params?: Record<string, boolean | number | string> }
+  | {
+      type: "run";
+      runId: number;
+      code: string;
+      limitMs: number | null;
+      params?: Record<string, boolean | number | string>;
+      /** Compare the file before and after, and report what changed. */
+      changes?: boolean;
+    }
   | { type: "stop"; runId: number }
   /** The answer to an Ask: true/false for confirm, a string or null for prompt. */
   | { type: "answer"; runId: number; askId: number; value: boolean | string | null }
@@ -144,7 +178,9 @@ export type UiToPlugin =
   | { type: "file-scripts-load" }
   | { type: "file-scripts-save"; script: Script }
   | { type: "file-scripts-delete"; id: string }
-  | { type: "draft-save"; draft: Draft };
+  | { type: "draft-save"; draft: Draft }
+  /** Selects layers in Penpot (opening their page first) and zooms to them. */
+  | { type: "select"; ids: string[]; pageId?: string };
 
 export type PluginToUi =
   | {
@@ -198,4 +234,6 @@ export type PluginToUi =
       error?: RunError;
       ms: number;
       warnings: string[];
+      /** What the run changed; null when the file was too big to compare. */
+      changes?: ChangeReport | null;
     };

@@ -85,6 +85,7 @@ export function SettingsDialog({ settings, windowSize, onChange, onWindow, onClo
           {check("showWhitespace", "Show whitespace")}
           {check("indentationGuides", "Indentation guides")}
           {check("inlineValues", "Show output next to the code")}
+          {check("reportChanges", "List what a run changed")}
           {check("insertSpaces", "Tab inserts spaces")}
           <label className="side-field">
             Tab size

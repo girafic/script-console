@@ -20,6 +20,8 @@ interface Props {
   dirty: boolean;
   connected: boolean;
   onPick: (id: string) => void;
+  /** ▶ on an entry: open it and run it at once. */
+  onRun: (id: string) => void;
   onNew: () => void;
   onReference: (uri: string) => void;
   onImport: () => void;
@@ -41,7 +43,7 @@ export function Sidebar(p: Props) {
   }, []);
 
   const item = (id: string, label: string, extra?: string) => (
-    <li key={id}>
+    <li key={id} className="side-entry">
       <button
         type="button"
         className="side-item"
@@ -52,6 +54,17 @@ export function Sidebar(p: Props) {
         <span className="side-item-label">{label}</span>
         {p.currentId === id && p.dirty && <span className="dirty" aria-label="unsaved changes">●</span>}
         {extra && <span className="side-item-extra">{extra}</span>}
+      </button>
+      <button
+        type="button"
+        className="side-run"
+        aria-label={`Run ${label}`}
+        title="Run it now"
+        onClick={() => p.onRun(id)}
+      >
+        <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+          <path d="M4 2.5v11l9-5.5z" fill="currentColor" />
+        </svg>
       </button>
     </li>
   );

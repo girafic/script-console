@@ -1182,3 +1182,187 @@ button.danger[data-appearance="primary"]:hover:not(:disabled) {
   font-size: 11px;
   color: var(--foreground-secondary);
 }
+
+/* --- what a run changed ------------------------------------------------------- */
+
+.changes {
+  margin-top: 10px;
+}
+
+.changes > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.changes .result-label {
+  display: inline;
+}
+
+.changes-count,
+.changes-note {
+  color: var(--foreground-secondary);
+  font-size: 12px;
+}
+
+.changes-note {
+  margin: 4px 0 0;
+}
+
+.changes-select {
+  margin-inline-start: auto;
+  font-size: 12px;
+}
+
+.changes-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.change {
+  padding: 2px 0;
+}
+
+.change-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: var(--foreground-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.change-item:hover:not(:disabled) {
+  background: var(--background-tertiary);
+}
+
+.change-item:disabled {
+  cursor: default;
+  color: var(--foreground-secondary);
+  text-decoration: line-through;
+}
+
+.change-mark {
+  inline-size: 1ch;
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.change-created .change-mark {
+  color: var(--ok);
+}
+
+.change-deleted .change-mark {
+  color: var(--error);
+}
+
+.change-type {
+  color: var(--foreground-secondary);
+  font-size: 11px;
+}
+
+.change-props {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 0 4px 2px calc(1ch + 14px);
+  font-size: 12px;
+  color: var(--foreground-secondary);
+}
+
+.change-from {
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+
+/* --- earlier runs ---------------------------------------------------------------- */
+
+.past-run {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--background-tertiary);
+  font-size: 12px;
+  color: var(--foreground-secondary);
+}
+
+.past-run span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-mark {
+  inline-size: 1.2em;
+  text-align: center;
+}
+
+.history-done {
+  color: var(--ok);
+}
+
+.history-failed {
+  color: var(--error);
+}
+
+/* ▶ on a menu entry: a small icon on hover (and keyboard focus), runs it at once. */
+.side-entry {
+  position: relative;
+}
+
+.side-entry .side-item {
+  padding-inline-end: 28px;
+}
+
+.side-run {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  inline-size: 22px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent-primary);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.side-entry:hover .side-run,
+.side-entry:focus-within .side-run {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.side-run:hover,
+.side-run:focus-visible {
+  background: var(--background-quaternary);
+  outline: none;
+}
+
+/* The row stays marked while the pointer is on its ▶. */
+.side-entry:hover .side-item {
+  background: var(--background-tertiary);
+}
+
+@media (hover: none) {
+  .side-run {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

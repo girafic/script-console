@@ -16,6 +16,12 @@ describe("share links", () => {
     expect(readShareLink("https://example.org/#s=not-valid")).toBeNull();
   });
 
+  test("Markdown leaves out a link too long for a post", () => {
+    const md = toMarkdown(script, `https://example.org/#s=${"x".repeat(9000)}`);
+    expect(md.startsWith("**Hide icons**\n\n```ts\n")).toBe(true);
+    expect(md).not.toContain("open in Script Console");
+  });
+
   test("Markdown uses a fence longer than any in the code", () => {
     const md = toMarkdown({ ...script, code: "const s = `\n```\n`;" }, "https://example.org/#s=x");
     expect(md).toContain("````ts\n");

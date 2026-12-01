@@ -11,6 +11,7 @@ import { Splitter } from "./components/Splitter";
 import { ConfirmDialog, type ConfirmRequest } from "./components/ConfirmDialog";
 import { ParamsBar } from "./components/ParamsBar";
 import { QuickRun, type QuickItem } from "./components/QuickRun";
+import { HistoryDialog, timeOf, type HistoryEntry } from "./components/HistoryDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
@@ -30,7 +31,7 @@ import { EXAMPLES, NEW_SCRIPT } from "./examples";
 import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin } from "./protocol";
 import { copyText } from "./ui/clipboard";
 import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
-import { fetchScripts, readShareLink, shareLink, toMarkdown } from "./ui/share";
+import { fetchScripts, LONG_LINK, readShareLink, shareLink, toMarkdown } from "./ui/share";
 import { WorkerHost } from "./ui/worker-host";
 import { download, fileName, readFiles, zipScripts } from "./ui/files";
 import { clamp, editorOptions, loadSettings, modelOptions, saveSettings, WINDOW_SIZES, type Settings } from "./ui/settings";
@@ -164,7 +165,15 @@ export default function App() {
     compiled: Compiled;
     insertions: Insertion[];
     live: LogEntry[];
+    /** The script as it was when it ran, for the history. */
+    source: { name: string; sourceId: string | null; lang: Lang; code: string };
   } | null>(null);
+  /** The last runs, newest first; kept while the plugin is open. */
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  /** The earlier run the panel shows, if any. */
+  const [past, setPast] = useState<HistoryEntry | null>(null);
+  const historySeq = useRef(0);
   const importInput = useRef<HTMLInputElement>(null);
   const runSeq = useRef(0);
   const docRef = useRef(doc);
@@ -319,7 +328,14 @@ export default function App() {
           setSliders([]);
           setLive([]);
           showValues(inlineValues(msg.log, p.compiled));
-          let view: RunView = { ok: msg.ok, result: msg.result, log: msg.log, ms: msg.ms, warnings: msg.warnings };
+          let view: RunView = {
+            ok: msg.ok,
+            result: msg.result,
+            log: msg.log,
+            ms: msg.ms,
+            warnings: msg.warnings,
+            changes: msg.changes,
+          };
           if (msg.error) {
             // Runtime position → before the loop checks were added → the editor.
             const at =
@@ -344,6 +360,8 @@ export default function App() {
           }
           setRun(view);
           setRuns((n) => n + 1);
+          const entry: HistoryEntry = { id: ++historySeq.current, at: Date.now(), ...p.source, view };
+          setHistory((list) => [entry, ...list].slice(0, 20));
           break;
         }
       }
@@ -485,7 +503,20 @@ export default function App() {
     setParamSpecs(specs);
     const params = valuesForRun(specs, paramValuesRef.current[docRef.current.sourceId ?? ""] ?? {});
     const { code, insertions } = instrument(compiled.code);
-    pending.current = { runId, compiled, insertions, live: [] };
+    const d = docRef.current;
+    pending.current = {
+      runId,
+      compiled,
+      insertions,
+      live: [],
+      source: {
+        name: d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled",
+        sourceId: d.sourceId,
+        lang: d.lang,
+        code: model.getValue(),
+      },
+    };
+    setPast(null);
     setLive([]);
     setSliders([]);
     setPhase("script");
@@ -496,7 +527,7 @@ export default function App() {
     setStopping(false);
     setStartedAt(Date.now());
     setCopied(false);
-    send({ type: "run", runId, code, limitMs: timeLimitMs(model.getValue()), params });
+    send({ type: "run", runId, code, limitMs: timeLimitMs(model.getValue()), params, changes: settingsRef.current.reportChanges });
   }, []);
 
   const stopScript = useCallback(() => {
@@ -554,6 +585,8 @@ export default function App() {
   }, []);
   const flashRef = useRef(flash);
   flashRef.current = flash;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   /** Opens a script; false when the user kept the edits instead. */
   const pick = async (id: string): Promise<boolean> => {
@@ -665,15 +698,24 @@ export default function App() {
 
   const copyShareLink = async () => {
     const link = shareLink(shareBase, currentShared());
-    if (await copyText(link)) {
-      flash(`Copied a link with the script in it (${link.length.toLocaleString()} characters). Import it with ⋯ › Import from URL.`);
-    } else flash("Could not copy to the clipboard.");
+    if (!(await copyText(link))) return flash("Could not copy to the clipboard.");
+    const size = `${link.length.toLocaleString()} characters`;
+    flash(
+      link.length > LONG_LINK
+        ? `Copied, but the link is long (${size}): chats and forums may cut it. A gist works better; Import from URL takes its address.`
+        : `Copied a link with the script in it (${size}). Import it with ⋯ › Import from URL.`,
+    );
   };
 
   const copyMarkdown = async () => {
     const script = currentShared();
-    if (await copyText(toMarkdown(script, shareLink(shareBase, script)))) flash("Copied the script as Markdown, with its link.");
-    else flash("Could not copy to the clipboard.");
+    const link = shareLink(shareBase, script);
+    if (!(await copyText(toMarkdown(script, link)))) return flash("Could not copy to the clipboard.");
+    flash(
+      link.length > LONG_LINK
+        ? "Copied the script as Markdown; its link is too long for a post, so only the code is in it."
+        : "Copied the script as Markdown, with its link.",
+    );
   };
 
   /** Opens a script in the editor, unsaved, so it is read before it runs. */
@@ -711,6 +753,25 @@ export default function App() {
       return;
     }
     addScripts(found, `from ${from}`);
+  };
+
+  /** The code an earlier run ran, in the editor (unsaved if it differs from the saved script). */
+  const openPastCode = async (entry: HistoryEntry) => {
+    if (dirtyRef.current) {
+      const ok = await askConfirm({
+        title: "Open the code of that run",
+        message: "Open it? The changes in the editor are not saved.",
+        confirmLabel: "Discard changes",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    const saved =
+      scripts.find((s) => s.id === entry.sourceId) ??
+      fileScripts.find((s) => s.id === entry.sourceId) ??
+      EXAMPLES.find((e) => e.id === entry.sourceId);
+    const base = saved ? { sourceId: saved.id, name: saved.name, lang: saved.lang, code: saved.code } : EMPTY;
+    load({ sourceId: saved ? saved.id : null, name: entry.name, lang: entry.lang, code: entry.code }, base);
   };
 
   const copyAgentInstructions = async () => {
@@ -883,6 +944,17 @@ export default function App() {
         }}
         onNew={() => pick(NEW_ID)}
       />
+      {historyOpen && (
+        <HistoryDialog
+          entries={history}
+          onPick={(entry) => {
+            setHistoryOpen(false);
+            setPast(entry === history[0] ? null : entry);
+            setRun(entry.view);
+          }}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
       {quickOpen && (
         <QuickRun
           items={quickItems}
@@ -926,6 +998,7 @@ export default function App() {
           dirty={dirty}
           connected={connected}
           onPick={pick}
+          onRun={(id) => void quickPick(id, true)}
           onNew={() => pick(NEW_ID)}
           onReference={(uri) => {
             setMenuOpen(false);
@@ -1007,8 +1080,26 @@ export default function App() {
             runs={runs}
             copied={copied}
             onJump={(line, column) => editor.current?.jump(line, column)}
-            onClear={() => setRun(null)}
+            onClear={() => {
+              setRun(null);
+              setPast(null);
+            }}
             onCopy={() => void copyResult()}
+            onSelect={(ids, pageId) => send({ type: "select", ids, pageId })}
+            historyCount={history.length}
+            onHistory={() => setHistoryOpen(true)}
+            past={
+              past
+                ? {
+                    label: `${timeOf(past.at)} · ${past.name}`,
+                    onOpenCode: () => void openPastCode(past),
+                    onLatest: () => {
+                      setPast(null);
+                      setRun(history[0]?.view ?? null);
+                    },
+                  }
+                : null
+            }
           />
         }
       />

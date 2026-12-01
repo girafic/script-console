@@ -14,7 +14,8 @@
  * swallow the closing brace), and runtime errors carry the script's line.
  */
 
-import type { Ask, LogEntry, PluginToUi, RunError, SNode } from "../protocol";
+import type { Ask, ChangeReport, LogEntry, PluginToUi, RunError, SNode } from "../protocol";
+import { compare, takeSnapshot, type Snapshot } from "./changes";
 import { ConsoleCapture } from "./console-capture";
 import { serialize } from "./serialize";
 import { PenpotUtils } from "./vendor/PenpotUtils";
@@ -54,6 +55,8 @@ export interface RunOutcome {
   error?: RunError;
   ms: number;
   warnings: string[];
+  /** What the run changed (when asked); null: the file was too big to compare. */
+  changes?: ChangeReport | null;
 }
 
 /**
@@ -394,6 +397,7 @@ export class ScriptRunner {
     runId = 0,
     limitMs: number | null = null,
     params: Record<string, unknown> = {},
+    reportChanges = false,
   ): Promise<RunOutcome> {
     const warnings: string[] = [];
     const console = this.context.console;
@@ -457,6 +461,7 @@ export class ScriptRunner {
 
     const started = Date.now();
     let undoBlock: Symbol | null = null;
+    let changesOf: () => ChangeReport | null | undefined = () => undefined;
     // Stop works from here on, also while waiting for Penpot below.
     const stopped = new Promise<never>((_, reject) => {
       state.onStop = () => reject(stopError(state.stopReason ?? "Stopped."));
@@ -499,6 +504,15 @@ export class ScriptRunner {
         // `new Function`; the editor marks it before the run.
         return { ok: false, error: this.describeError(e, null), log: console.getEntries(), ms: 0, warnings };
       }
+      // The file as it was, to tell afterwards what the run changed.
+      let before: Snapshot | null | undefined;
+      if (reportChanges) before = safely(takeSnapshot);
+      changesOf = () => {
+        if (before === undefined) return undefined;
+        if (before === null) return null;
+        const after = safely(takeSnapshot);
+        return after && after.scope === before.scope ? compare(before, after) : null;
+      };
       // One run, one undo step: ⌘Z takes back everything the script changed,
       // also when it failed or was stopped half-way. Penpot nests these
       // blocks, drops an empty one, and closes one after 20 s by itself.
@@ -515,10 +529,10 @@ export class ScriptRunner {
         await Promise.race([new Promise<void>((resolve) => (state.onIdle = resolve)), stopped]);
       }
       const ms = Date.now() - started;
-      return { ok: true, result: serialize(value), log: console.getEntries(), ms, warnings };
+      return { ok: true, result: serialize(value), log: console.getEntries(), ms, warnings, changes: changesOf() };
     } catch (e) {
       const ms = Date.now() - started;
-      return { ok: false, error: this.describeError(e, code), log: console.getEntries(), ms, warnings };
+      return { ok: false, error: this.describeError(e, code), log: console.getEntries(), ms, warnings, changes: changesOf() };
     } finally {
       if (undoBlock) endUndo(undoBlock);
       if (flushTimer !== null) clearTimeout(flushTimer);
@@ -698,5 +712,14 @@ function describeThrown(value: unknown): string {
     return JSON.stringify(value) ?? String(value);
   } catch {
     return String(value);
+  }
+}
+
+/** A snapshot, or null when reading the file failed. */
+function safely(take: () => Snapshot | null): Snapshot | null {
+  try {
+    return take();
+  } catch {
+    return null;
   }
 }
