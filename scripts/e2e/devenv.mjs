@@ -443,6 +443,15 @@ return JSON.stringify(penpot.selection.length);`;
     "example:avatars": select("loopFace"),
     "example:photos": select("loopB"),
     "example:grayscale": select("loopA"),
+    "example:remove-plain-background": select("loopA"),
+    "example:adjust-image": select("loopFace"),
+    "example:image-filters": select("loopFace"),
+    "example:blur-sharpen": select("loopFace"),
+    "example:trim-image": select("loopFace"),
+    "example:compress-image": select("loopFace"),
+    "example:image-palette": select("loopFace"),
+    "example:sticker-outline": select("loopFace"),
+    "example:remove-background": select("loopFace"),
     "example:voronoi": select(),
     "example:gradients": select("loopA", "loopC"),
     "example:shuffle": select("loopA", "loopB", "loopC"),
@@ -471,7 +480,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|worker-library|d3-chart|qr-code|voronoi|fuzzy-find)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -532,7 +541,8 @@ return JSON.stringify(1);`,
       watched = await frame.locator(".output").innerText();
       await frame.getByRole("button", { name: /^Stop/ }).click();
     }
-    const deadline = Date.now() + 45_000;
+    // The AI example downloads its model (about 45 MB) on the first run.
+    const deadline = Date.now() + (id === "example:remove-background" ? 180_000 : 45_000);
     while (Date.now() < deadline) {
       const done = await frame.evaluate((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before);
       if (done) break;

@@ -13,6 +13,8 @@ export interface QuickItem {
   /** Where it comes from: "My scripts", "In this file", "Example · Penpot" … */
   group: string;
   lang: Lang;
+  /** What it does: the comment it starts with. */
+  description: string;
 }
 
 interface Props {
@@ -27,13 +29,14 @@ interface Props {
 function rank(item: QuickItem, words: string[]): number | null {
   if (words.length === 0) return 0;
   const name = item.name.toLowerCase();
-  const all = `${name} ${item.group.toLowerCase()}`;
+  const all = `${name} ${item.group.toLowerCase()} ${item.description.toLowerCase()}`;
   if (!words.every((w) => all.includes(w))) return null;
   const query = words.join(" ");
   if (name.startsWith(query)) return 0;
   if (name.split(/[\s/()·-]+/).some((part) => part.startsWith(words[0]))) return 1;
   if (name.includes(query)) return 2;
-  return 3;
+  // Found through its group or description only.
+  return words.every((w) => `${name} ${item.group.toLowerCase()}`.includes(w)) ? 3 : 4;
 }
 
 /** ⌘K: find a script by name; ↩ runs it, ⇧↩ only opens it. */
@@ -109,7 +112,10 @@ export function QuickRun({ items, running, onPick, onClose }: Props) {
               onMouseMove={() => setActive(i)}
               onClick={(e) => choose(i, !e.shiftKey)}
             >
-              <span className="quick-name">{item.name}</span>
+              <span className="quick-text">
+                <span className="quick-name">{item.name}</span>
+                {item.description && <span className="quick-desc">{item.description}</span>}
+              </span>
               {item.lang === "ts" && <span className="side-item-extra">TS</span>}
               <span className="quick-group">{item.group}</span>
             </li>

@@ -42,6 +42,7 @@ import {
 } from "./helpers";
 import { LiveHelpers } from "./live";
 import { paramValue } from "./params";
+import { editImage, type EditSettings } from "./images";
 
 declare const penpotMgmt: unknown;
 
@@ -219,6 +220,14 @@ export class ScriptRunner {
       fetchText: (url: unknown, init?: unknown) => this.broker().fetch(url, init, "text"),
       fetchJson: (url: unknown, init?: unknown) => this.broker().fetch(url, init, "json"),
       fetchData: (url: unknown, init?: unknown) => this.broker().fetch(url, init, "bytes"),
+      editImage: (layer: unknown, edit: unknown, settings?: EditSettings) =>
+        editImage(
+          (source) => this.broker().createWorker(this.workerRun(state), source as never) as never,
+          (bytes) => this.context.console.write("log", "print", [bytes]),
+          layer,
+          edit,
+          settings,
+        ),
       // The small standard library (sandbox/helpers.ts) and what lives with
       // the run: timers, animate, viewport, slider, notify (sandbox/live.ts).
       assert,

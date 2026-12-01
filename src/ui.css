@@ -1366,3 +1366,32 @@ button.danger[data-appearance="primary"]:hover:not(:disabled) {
     pointer-events: auto;
   }
 }
+
+/* Folders in My scripts and In this file ("Brand / Swap colours"). */
+.side-folder > summary {
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  color: var(--foreground-secondary);
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.side-folder > ul {
+  padding-inline-start: 10px;
+}
+
+/* ⌘K: the description under the name. */
+.quick-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.quick-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--foreground-secondary);
+}

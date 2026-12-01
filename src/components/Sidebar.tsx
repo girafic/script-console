@@ -8,6 +8,7 @@ import { useEffect, useRef } from "react";
 import { REFERENCE_DOCS } from "../editor/monaco";
 import { EXAMPLE_GROUPS, type Example } from "../examples";
 import type { Script } from "../protocol";
+import { byFolder, describeScript, splitName } from "../ui/describe";
 
 interface Props {
   scripts: Script[];
@@ -34,7 +35,8 @@ const ONLINE_DOCS = "https://help.penpot.app/plugins/api/";
 /** The ☰ menu: scripts, examples and the API reference. */
 export function Sidebar(p: Props) {
   const panel = useRef<HTMLElement>(null);
-  const saved = [...p.scripts].sort((a, b) => a.name.localeCompare(b.name));
+  const saved = byFolder(p.scripts);
+  const inFile = byFolder(p.fileScripts);
 
   // Focus the current entry (or the first) when the menu opens.
   useEffect(() => {
@@ -42,13 +44,14 @@ export function Sidebar(p: Props) {
     (root?.querySelector<HTMLElement>("[aria-current=true]") ?? root?.querySelector<HTMLElement>("button"))?.focus();
   }, []);
 
-  const item = (id: string, label: string, extra?: string) => (
+  const item = (id: string, label: string, extra?: string, description?: string) => (
     <li key={id} className="side-entry">
       <button
         type="button"
         className="side-item"
         data-id={id}
         aria-current={p.currentId === id}
+        title={description || undefined}
         onClick={() => p.onPick(id)}
       >
         <span className="side-item-label">{label}</span>
@@ -90,12 +93,12 @@ export function Sidebar(p: Props) {
               + New
             </button>
           </div>
-          {saved.length === 0 ? (
+          {p.scripts.length === 0 ? (
             <p className="side-empty">
               {p.connected ? "Nothing saved yet. Save the script in the editor with ⌘S." : "Open this from Penpot to save scripts."}
             </p>
           ) : (
-            <ul>{saved.map((s) => item(s.id, s.name || "Untitled", s.lang === "ts" ? "TS" : undefined))}</ul>
+            <ScriptList groups={saved} item={item} />
           )}
         </section>
 
@@ -118,7 +121,7 @@ export function Sidebar(p: Props) {
               file. An agent using the Penpot MCP can add scripts here too.
             </p>
           ) : (
-            <ul>{p.fileScripts.map((s) => item(s.id, s.name || "Untitled", s.lang === "ts" ? "TS" : undefined))}</ul>
+            <ScriptList groups={inFile} item={item} />
           )}
         </section>
 
@@ -130,7 +133,7 @@ export function Sidebar(p: Props) {
             return (
               <div key={group} className="side-group">
                 {list.length > 1 || list[0].name !== group ? <h3>{group}</h3> : null}
-                <ul>{list.map((e) => item(e.id, e.name, e.lang === "ts" ? "TS" : undefined))}</ul>
+                <ul>{list.map((e) => item(e.id, e.name, e.lang === "ts" ? "TS" : undefined, describeScript(e.code)))}</ul>
               </div>
             );
           })}
@@ -170,6 +173,28 @@ export function Sidebar(p: Props) {
           </button>
         </section>
       </aside>
+    </>
+  );
+}
+
+type ItemFn = (id: string, label: string, extra?: string, description?: string) => React.ReactNode;
+
+/** Scripts without a folder, then one block per folder ("Brand / Swap" goes under Brand). */
+function ScriptList({ groups, item }: { groups: { folder: string; items: Script[] }[]; item: ItemFn }) {
+  const entry = (s: Script) =>
+    item(s.id, splitName(s.name).leaf || "Untitled", s.lang === "ts" ? "TS" : undefined, describeScript(s.code));
+  return (
+    <>
+      {groups.map((g) =>
+        g.folder === "" ? (
+          <ul key="">{g.items.map(entry)}</ul>
+        ) : (
+          <details key={g.folder} className="side-folder" open>
+            <summary>{g.folder}</summary>
+            <ul>{g.items.map(entry)}</ul>
+          </details>
+        ),
+      )}
     </>
   );
 }

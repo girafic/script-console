@@ -261,7 +261,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Workers|Misc" && exampleCount === 87,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 96,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
@@ -472,6 +472,52 @@ return [keep, all, n, c, s];`);
   report((await page.locator("#script-name").inputValue()) === rows[1], "Open its code puts that run's code in the editor", await page.locator("#script-name").inputValue());
   await pastBar.getByRole("button", { name: "Latest" }).click();
   report((await page.locator(".past-run").count()) === 0 && (await page.locator(".changes").count()) === 1, "Latest goes back to the newest run");
+
+  // --- code templates: a name and ⇥ ---
+  await setCode("");
+  await page.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
+  await page.keyboard.type("forsel");
+  await page.waitForTimeout(400);
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(300);
+  const expanded = (await page.locator(".script-editor .view-lines").innerText()).replace(/\u00a0/g, " ");
+  report(/for \(const shape of selection\(\)\) \{/.test(expanded), "forsel then ⇥ puts in the loop over the selection", expanded.slice(0, 60));
+
+  // --- folders and descriptions: "Brand / Swap" files under Brand ---
+  await page.evaluate(() =>
+    window.postMessage(
+      {
+        type: "scripts",
+        scripts: [
+          { id: "s1", name: "Brand / Swap colours", lang: "js", code: "// Swaps the old brand colour for the new one.\nreturn 1;", updatedAt: 1 },
+          { id: "s2", name: "Brand / Check contrast", lang: "js", code: "return 2;", updatedAt: 1 },
+          { id: "s3", name: "Align all", lang: "js", code: "return 3;", updatedAt: 1 },
+        ],
+      },
+      "*",
+    ),
+  );
+  await page.getByRole("button", { name: /^Menu/ }).click();
+  const mine = page.locator(".sidebar section").first();
+  const mineText = (await mine.innerText()).replace(/\n+/g, "|");
+  const swapTitle = await mine.locator('[data-id="s1"]').getAttribute("title");
+  report(
+    /Align all\|Brand\|Check contrast\|Swap colours/.test(mineText) && swapTitle === "Swaps the old brand colour for the new one.",
+    "My scripts: no folder first, then the folder; the first comment is the tooltip",
+    { mineText, swapTitle },
+  );
+  await page.keyboard.press("Escape");
+  await page.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
+  await page.keyboard.press(`${mod}+KeyK`);
+  await page.getByRole("dialog", { name: "Run a script" }).waitFor({ timeout: 3_000 });
+  await page.keyboard.type("brand colour");
+  const quickTop = page.locator(".quick-item").first();
+  report(
+    (await quickTop.getAttribute("data-id")) === "s1" && /Swaps the old brand colour/.test(await quickTop.innerText()),
+    "⌘K finds a script by its description too, and shows it",
+    await quickTop.innerText(),
+  );
+  await page.keyboard.press("Escape");
 
   // --- share link: copy it, open it, import it ---
   await setCode("// shared\nreturn 42;");

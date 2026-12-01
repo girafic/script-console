@@ -83,6 +83,44 @@ declare function param(label: string, value: RegExp): RegExp;
 declare function param<C extends string>(label: string, value: C, options: { choices: readonly C[] }): C;
 declare function param(label: string, value: string): string;
 
+/** An image's pixels: RGBA, 4 numbers (0–255) per pixel, row by row. */
+interface Pixels {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+/**
+ * Edits a layer as an image: exports it, runs `edit` on its pixels in a
+ * worker, and puts the result into Penpot as a new layer next to it (or,
+ * with `replace: true`, into the layer's fill). `edit` changes
+ * `image.data` in place, or returns `{ data, width, height }` for another
+ * size. It runs in the worker, so it sees only its arguments: pass values
+ * as `options`. The result shows in the output unless `preview: false`.
+ *
+ * ```
+ * await editImage(selection(0), (image, { amount }) => {
+ *   const px = image.data;
+ *   for (let i = 0; i < px.length; i += 4) px[i] = Math.min(255, px[i] + amount);
+ * }, { options: { amount: 40 } });
+ * ```
+ */
+declare function editImage<O = any>(
+  layer: import("@penpot/plugin-types").Shape,
+  edit: (image: Pixels, options: O) => Pixels | void | Promise<Pixels | void>,
+  settings?: {
+    options?: O;
+    /** Pixels per layer unit to work at (default 2). */
+    scale?: number;
+    format?: "png" | "jpeg" | "webp";
+    /** 0–1, for jpeg and webp (default 0.9). */
+    quality?: number;
+    replace?: boolean;
+    name?: string;
+    preview?: boolean;
+  },
+): Promise<import("@penpot/plugin-types").Shape>;
+
 /** What on() returns: off() stops listening (the run ends when none is left). */
 interface ScriptListener {
   off(): void;

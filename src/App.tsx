@@ -32,6 +32,7 @@ import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin } from 
 import { copyText } from "./ui/clipboard";
 import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
 import { fetchScripts, LONG_LINK, readShareLink, shareLink, toMarkdown } from "./ui/share";
+import { describeScript } from "./ui/describe";
 import { WorkerHost } from "./ui/worker-host";
 import { download, fileName, readFiles, zipScripts } from "./ui/files";
 import { clamp, editorOptions, loadSettings, modelOptions, saveSettings, WINDOW_SIZES, type Settings } from "./ui/settings";
@@ -618,11 +619,23 @@ export default function App() {
   // --- ⌘K: run a script by name -----------------------------------------------
   const quickItems = useMemo<QuickItem[]>(
     () => [
-      ...fileScripts.map((s) => ({ id: s.id, name: s.name || "Untitled", group: "In this file", lang: s.lang })),
+      ...fileScripts.map((s) => ({
+        id: s.id,
+        name: s.name || "Untitled",
+        group: "In this file",
+        lang: s.lang,
+        description: describeScript(s.code),
+      })),
       ...[...scripts]
         .sort((a, b) => a.name.localeCompare(b.name))
-        .map((s) => ({ id: s.id, name: s.name || "Untitled", group: "My scripts", lang: s.lang })),
-      ...EXAMPLES.map((e) => ({ id: e.id, name: e.name, group: `Example · ${e.group}`, lang: e.lang })),
+        .map((s) => ({ id: s.id, name: s.name || "Untitled", group: "My scripts", lang: s.lang, description: describeScript(s.code) })),
+      ...EXAMPLES.map((e) => ({
+        id: e.id,
+        name: e.name,
+        group: `Example · ${e.group}`,
+        lang: e.lang,
+        description: describeScript(e.code),
+      })),
     ],
     [scripts, fileScripts],
   );

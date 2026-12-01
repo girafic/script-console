@@ -167,6 +167,8 @@ How it works
 • \`return\` a value to see it below as a tree.
 • \`await\` works at the top level. Ask with await confirm("…") or
   await prompt("…").
+• Code templates: type forsel, forpages, forfind, param, confirm, onsel,
+  worker … and press ⇥ for ready-made code.
 • storage keeps values between runs while the plugin is open.
 • A run is one undo step: ⌘Z in Penpot takes all of it back.
 • Penpot lets a script change only the open page; open another
@@ -1836,6 +1838,453 @@ try {
 }
 `;
 
+const removeBackgroundAi = `// Removes the background of the selected image (or any layer) with an AI
+// model that runs in this browser: nothing is uploaded anywhere. The model
+// is ormbg (Apache-2.0) through Transformers.js; the first run downloads it
+// (about 45 MB) and the browser keeps it, so later runs start at once.
+// The result is a new layer next to the original.
+const scale = param("Scale", 1, { min: 0.5, max: 3, step: 0.5 });
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+const png = await layer.export({ type: "png", scale });
+
+const worker = createWorker(async w => {
+  const { pipeline, RawImage } = await w.import("@huggingface/transformers@4.3.2");
+  let shown = 0;
+  const remove = await pipeline("background-removal", "onnx-community/ormbg-ONNX", {
+    dtype: "q8",
+    progress_callback: p => {
+      // Download progress, now and then.
+      if (p.status === "progress" && p.file.endsWith(".onnx") && p.progress - shown >= 20) {
+        shown = p.progress;
+        console.log(\`Loading the model… \${Math.round(p.progress)} %\`);
+      }
+    },
+  });
+  w.onrequest = async ({ data }) => {
+    const image = await RawImage.fromBlob(new Blob([data], { type: "image/png" }));
+    const out = await remove(image);
+    const cut = Array.isArray(out) ? out[0] : out;
+    const blob = await cut.toBlob("image/png");
+    return new Uint8Array(await blob.arrayBuffer());
+  };
+});
+print("Removing the background… (the first run loads the model)");
+// No time limit for the answer: the first download can take a while.
+const cut = await worker.request(png);
+worker.terminate();
+print(cut);   // a preview below
+
+const name = \`\${layer.name} (no background)\`;
+const image = await penpot.uploadMediaData(name, cut, "image/png");
+const copy = Rectangle({
+  name,
+  x: layer.x + layer.width + 24,
+  y: layer.y,
+  width: layer.width,
+  height: layer.height,
+  fills: [{ fillOpacity: 1, fillImage: image }],
+});
+penpot.selection = [copy];
+return copy;
+`;
+
+const removePlainBackground = `// Removes a plain background from the selected layer, with no download at
+// all: it clears the pixels that touch the edges and are close to the
+// edge colour (white, a flat colour). Good for logos, icons and product
+// shots on one colour; for photos use the AI example.
+const tolerance = param("Tolerance", 40, { min: 0, max: 160 });
+const softEdge = param("Soft edge", true);
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+const png = await layer.export({ type: "png", scale: 2 });
+
+const worker = createWorker(async w => {
+  w.onrequest = async ({ data: { png, tolerance, softEdge } }) => {
+    const bitmap = await createImageBitmap(new Blob([png], { type: "image/png" }));
+    const { width, height } = bitmap;
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    const image = ctx.getImageData(0, 0, width, height);
+    const px = image.data;
+
+    // The background colour: the most common colour on the edges.
+    const counts = new Map();
+    const edge = [];
+    for (let x = 0; x < width; x++) edge.push(x, (height - 1) * width + x);
+    for (let y = 1; y < height - 1; y++) edge.push(y * width, y * width + width - 1);
+    for (const i of edge) {
+      const key = ((px[i * 4] >> 3) << 10) | ((px[i * 4 + 1] >> 3) << 5) | (px[i * 4 + 2] >> 3);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const bg = [((top >> 10) & 31) * 8 + 4, ((top >> 5) & 31) * 8 + 4, (top & 31) * 8 + 4];
+    const distance = i => Math.hypot(px[i * 4] - bg[0], px[i * 4 + 1] - bg[1], px[i * 4 + 2] - bg[2]);
+
+    // Flood fill from the edges over pixels close to that colour.
+    const background = new Uint8Array(width * height);
+    const stack = edge.filter(i => distance(i) <= tolerance || px[i * 4 + 3] === 0);
+    for (const i of stack) background[i] = 1;
+    while (stack.length > 0) {
+      const i = stack.pop();
+      const x = i % width;
+      for (const n of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]) {
+        if (n < 0 || n >= background.length || background[n]) continue;
+        if (distance(n) <= tolerance || px[n * 4 + 3] === 0) {
+          background[n] = 1;
+          stack.push(n);
+        }
+      }
+    }
+    let cleared = 0;
+    for (let i = 0; i < background.length; i++) {
+      if (background[i]) {
+        px[i * 4 + 3] = 0;
+        cleared++;
+      } else if (softEdge) {
+        // Pixels next to the background fade by how close they are to it.
+        const x = i % width;
+        const near = (x > 0 && background[i - 1]) || (x < width - 1 && background[i + 1]) ||
+          background[i - width] || background[i + width];
+        if (near) px[i * 4 + 3] = Math.round(px[i * 4 + 3] * Math.min(1, distance(i) / (tolerance * 2 + 1)));
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    return { png: new Uint8Array(await blob.arrayBuffer()), cleared: cleared / background.length, bg };
+  };
+});
+const result = await worker.request({ png, tolerance, softEdge });
+worker.terminate();
+print(\`Background rgb(\${result.bg.join(", ")}): \${Math.round(result.cleared * 100)} % of the picture cleared\`);
+print(result.png);   // a preview below
+
+const name = \`\${layer.name} (no background)\`;
+const image = await penpot.uploadMediaData(name, result.png, "image/png");
+const copy = Rectangle({
+  name,
+  x: layer.x + layer.width + 24,
+  y: layer.y,
+  width: layer.width,
+  height: layer.height,
+  fills: [{ fillOpacity: 1, fillImage: image }],
+});
+penpot.selection = [copy];
+return copy;
+`;
+
+// --- images: editImage() and workers, all in the browser --------------------------
+
+const adjustImage = `// Adjusts brightness, contrast and saturation of the selected layer as a
+// picture. Set them in the bar above and run; the result lands next to it.
+// editImage() hands the pixels to a worker: the function sees only its
+// arguments, so the settings go in as options.
+const brightness = param("Brightness", 10, { min: -100, max: 100 });
+const contrast = param("Contrast", 15, { min: -100, max: 100 });
+const saturation = param("Saturation", 25, { min: -100, max: 100 });
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+
+return await editImage(layer, (image, { brightness, contrast, saturation }) => {
+  const px = image.data;
+  const b = brightness * 2.55;
+  const c = (100 + contrast) / 100;
+  const s = (100 + saturation) / 100;
+  for (let i = 0; i < px.length; i += 4) {
+    // Saturation: away from (or towards) the pixel's own grey.
+    const grey = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+    for (let k = 0; k < 3; k++) {
+      const v = grey + (px[i + k] - grey) * s;
+      // Contrast around the middle, then brightness. The array clamps to 0–255.
+      px[i + k] = (v - 128) * c + 128 + b;
+    }
+  }
+}, { options: { brightness, contrast, saturation }, name: \`\${layer.name} (adjusted)\` });
+`;
+
+const imageFilters = `// Filters for the selected layer as a picture: sepia, invert, duotone (its
+// greys turned into two colours) or posterize (few colour levels).
+const filter = param("Filter", "duotone", { choices: ["duotone", "sepia", "invert", "posterize"] });
+const dark = param("Dark", "#1d1b4b");
+const light = param("Light", "#ffd166");
+const levels = param("Levels", 4, { min: 2, max: 16 });
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+
+const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+return await editImage(layer, (image, { filter, dark, light, levels }) => {
+  const px = image.data;
+  const step = 255 / (levels - 1);
+  for (let i = 0; i < px.length; i += 4) {
+    const r = px[i], g = px[i + 1], b = px[i + 2];
+    if (filter === "sepia") {
+      px[i] = r * 0.393 + g * 0.769 + b * 0.189;
+      px[i + 1] = r * 0.349 + g * 0.686 + b * 0.168;
+      px[i + 2] = r * 0.272 + g * 0.534 + b * 0.131;
+    } else if (filter === "invert") {
+      px[i] = 255 - r;
+      px[i + 1] = 255 - g;
+      px[i + 2] = 255 - b;
+    } else if (filter === "duotone") {
+      const t = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      for (let k = 0; k < 3; k++) px[i + k] = dark[k] + (light[k] - dark[k]) * t;
+    } else {
+      for (let k = 0; k < 3; k++) px[i + k] = Math.round(px[i + k] / step) * step;
+    }
+  }
+}, { options: { filter, dark: rgbOf(dark), light: rgbOf(light), levels }, name: \`\${layer.name} (\${filter})\` });
+`;
+
+const blurSharpen = `// Blurs, sharpens or pixelates the selected layer as a picture. Amount is
+// the blur radius, or the size of the pixel blocks, in pixels.
+const effect = param("Effect", "blur", { choices: ["blur", "sharpen", "pixelate"] });
+const amount = param("Amount", 6, { min: 1, max: 40 });
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+
+return await editImage(layer, (image, { effect, amount }) => {
+  const { width, height, data } = image;
+  const source = new Uint8ClampedArray(data);
+  if (effect === "pixelate") {
+    // Each block takes the average of its pixels.
+    const size = Math.max(2, Math.round(amount * 2));
+    for (let y = 0; y < height; y += size) {
+      for (let x = 0; x < width; x += size) {
+        const sum = [0, 0, 0, 0];
+        let n = 0;
+        for (let yy = y; yy < Math.min(y + size, height); yy++) {
+          for (let xx = x; xx < Math.min(x + size, width); xx++) {
+            const i = (yy * width + xx) * 4;
+            for (let k = 0; k < 4; k++) sum[k] += source[i + k];
+            n++;
+          }
+        }
+        for (let yy = y; yy < Math.min(y + size, height); yy++) {
+          for (let xx = x; xx < Math.min(x + size, width); xx++) {
+            const i = (yy * width + xx) * 4;
+            for (let k = 0; k < 4; k++) data[i + k] = sum[k] / n;
+          }
+        }
+      }
+    }
+    return;
+  }
+  // A box blur, across and then down: each pixel the average of its neighbours.
+  const radius = Math.max(1, Math.round(amount));
+  const pass = (from, to, length, lines, step, lineStep) => {
+    for (let line = 0; line < lines; line++) {
+      for (let k = 0; k < 4; k++) {
+        let sum = 0;
+        const at = j => from[line * lineStep + Math.min(length - 1, Math.max(0, j)) * step + k];
+        for (let j = -radius; j <= radius; j++) sum += at(j);
+        for (let j = 0; j < length; j++) {
+          to[line * lineStep + j * step + k] = sum / (radius * 2 + 1);
+          sum += at(j + radius + 1) - at(j - radius);
+        }
+      }
+    }
+  };
+  const across = new Uint8ClampedArray(data.length);
+  const blurred = new Uint8ClampedArray(data.length);
+  pass(source, across, width, height, 4, width * 4);
+  pass(across, blurred, height, width, width * 4, 4);
+  if (effect === "blur") {
+    data.set(blurred);
+  } else {
+    // Sharpen (unsharp mask): push each pixel away from its blurred self.
+    for (let i = 0; i < data.length; i += 4) {
+      for (let k = 0; k < 3; k++) data[i + k] = source[i + k] + (source[i + k] - blurred[i + k]) * 1.5;
+    }
+  }
+}, { options: { effect, amount }, name: \`\${layer.name} (\${effect})\` });
+`;
+
+const trimImage = `// Cuts off the transparent edges around the selected layer's picture,
+// for example after removing its background. The result lands next to it.
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+
+return await editImage(layer, image => {
+  const { width, height, data } = image;
+  let top = height, left = width, right = -1, bottom = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] <= 8) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+  }
+  if (right < 0) return; // nothing visible: keep it as it is
+  const w = right - left + 1;
+  const h = bottom - top + 1;
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const from = ((y + top) * width + left) * 4;
+    out.set(data.subarray(from, from + w * 4), y * w * 4);
+  }
+  return { data: out, width: w, height: h };
+}, { name: \`\${layer.name} (trimmed)\` });
+`;
+
+const compressImage = `// Makes a picture smaller in bytes: the selected layer as WebP or JPEG at
+// the quality you set. The output shows both sizes. JPEG has no
+// transparency, so transparent parts become white. With "Replace", the
+// layer's fill takes the smaller picture.
+const format = param("Format", "webp", { choices: ["webp", "jpeg"] });
+const quality = param("Quality", 80, { min: 10, max: 100 });
+const scale = param("Scale", 1, { min: 0.5, max: 3, step: 0.5 });
+const replace = param("Replace", false);
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+
+const png = await layer.export({ type: "png", scale });
+print(\`As PNG: \${png.length.toLocaleString()} bytes\`);
+return await editImage(layer, (image, { flatten }) => {
+  if (!flatten) return;
+  const px = image.data;
+  for (let i = 0; i < px.length; i += 4) {
+    const a = px[i + 3] / 255;
+    for (let k = 0; k < 3; k++) px[i + k] = px[i + k] * a + 255 * (1 - a);
+    px[i + 3] = 255;
+  }
+}, { options: { flatten: format === "jpeg" }, format, quality: quality / 100, scale, replace, name: \`\${layer.name} (\${format})\` });
+`;
+
+const imagePalette = `// The main colours of the selected picture, found by k-means clustering of
+// its pixels, laid out as swatches next to it (the biggest share first).
+// "Add to the library" saves them as colours of this file.
+const count = param("Colours", 6, { min: 2, max: 12 });
+const toLibrary = param("Add to the library", false);
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+const png = await layer.export({ type: "png", scale: 1 });
+
+const worker = createWorker(async w => {
+  w.onrequest = async ({ data: { png, count } }) => {
+    const bitmap = await createImageBitmap(new Blob([png], { type: "image/png" }));
+    // A small copy is enough to find the colours.
+    const f = Math.min(1, 120 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * f));
+    const height = Math.max(1, Math.round(bitmap.height * f));
+    const ctx = new OffscreenCanvas(width, height).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const px = ctx.getImageData(0, 0, width, height).data;
+    const points = [];
+    for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128) points.push([px[i], px[i + 1], px[i + 2]]);
+    if (points.length === 0) return [];
+    const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+    // k-means++: start with colours far apart, then settle.
+    const centres = [points[Math.floor(points.length / 2)]];
+    while (centres.length < Math.min(count, points.length)) {
+      let far = points[0], best = -1;
+      for (const p of points) {
+        const d = Math.min(...centres.map(c => d2(p, c)));
+        if (d > best) { best = d; far = p; }
+      }
+      if (best === 0) break;
+      centres.push(far);
+    }
+    let sizes = [];
+    for (let round = 0; round < 12; round++) {
+      const sums = centres.map(() => [0, 0, 0, 0]);
+      for (const p of points) {
+        let k = 0;
+        for (let j = 1; j < centres.length; j++) if (d2(p, centres[j]) < d2(p, centres[k])) k = j;
+        sums[k][0] += p[0]; sums[k][1] += p[1]; sums[k][2] += p[2]; sums[k][3]++;
+      }
+      sums.forEach((s, k) => { if (s[3]) centres[k] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]; });
+      sizes = sums.map(s => s[3]);
+    }
+    const hex = c => "#" + c.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+    return centres
+      .map((c, k) => ({ colour: hex(c), share: sizes[k] / points.length }))
+      .filter(c => c.share > 0)
+      .sort((a, b) => b.share - a.share);
+  };
+});
+const colours = await worker.request({ png, count });
+worker.terminate();
+if (colours.length === 0) return "The picture has no visible pixels.";
+
+const swatches = colours.map((c, i) => Rectangle({
+  name: \`\${c.colour} · \${Math.round(c.share * 100)} %\`,
+  x: layer.x + layer.width + 24 + i * 56,
+  y: layer.y,
+  width: 48,
+  height: 48,
+  borderRadius: 8,
+  fills: [fill(c.colour)],
+}));
+const group = Group({ name: \`Colours of \${layer.name}\` }, ...swatches);
+if (toLibrary) {
+  for (const c of colours) {
+    const colour = penpot.library.local.createColor();
+    colour.name = c.colour;
+    colour.path = \`Colours of \${layer.name}\`;
+    colour.color = c.colour;
+  }
+}
+penpot.selection = [group];
+return colours.map(c => \`\${c.colour} \${Math.round(c.share * 100)} %\`);
+`;
+
+const stickerOutline = `// A sticker look: a solid outline around the visible part of the selected
+// layer's picture. Best after removing its background.
+const width = param("Outline", 8, { min: 1, max: 40 });
+const colour = param("Colour", "#ffffff");
+const layer = selection(0);
+if (!layer) return "Select an image first.";
+
+const scale = 2;
+const rgb = [1, 3, 5].map(i => parseInt(colour.slice(i, i + 2), 16));
+return await editImage(layer, (image, { radius, rgb }) => {
+  const { width, height, data } = image;
+  // A bigger picture, so the outline fits around it.
+  const W = width + radius * 2;
+  const H = height + radius * 2;
+  const solid = i => data[i * 4 + 3] > 32;
+  const disc = [];
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) if (dx * dx + dy * dy <= radius * radius) disc.push(dy * W + dx);
+  }
+  // The outline: every visible pixel on an edge, grown by the radius.
+  const mask = new Uint8Array(W * H);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!solid(i)) continue;
+      const at = (y + radius) * W + x + radius;
+      const edge = x === 0 || y === 0 || x === width - 1 || y === height - 1 ||
+        !solid(i - 1) || !solid(i + 1) || !solid(i - width) || !solid(i + width);
+      if (edge) for (const d of disc) mask[at + d] = 1;
+      else mask[at] = 1;
+    }
+  }
+  const out = new Uint8ClampedArray(W * H * 4);
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i]) continue;
+    out[i * 4] = rgb[0];
+    out[i * 4 + 1] = rgb[1];
+    out[i * 4 + 2] = rgb[2];
+    out[i * 4 + 3] = 255;
+  }
+  // The picture on top of it.
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const s = (y * width + x) * 4;
+      const d = ((y + radius) * W + x + radius) * 4;
+      const a = data[s + 3] / 255;
+      for (let k = 0; k < 3; k++) out[d + k] = data[s + k] * a + out[d + k] * (1 - a);
+      out[d + 3] = Math.max(out[d + 3], data[s + 3]);
+    }
+  }
+  return { data: out, width: W, height: H };
+}, { options: { radius: Math.round(width * scale), rgb }, scale, name: \`\${layer.name} (sticker)\` });
+`;
+
 // --- batch 3: misc -----------------------------------------------------------------
 
 const gradients = `// Gives the selected layers random two-colour linear gradients, from the
@@ -1964,7 +2413,7 @@ penpot.selection = [grid];
 return \`\${COLS * ROWS} dots\`;
 `;
 
-export const EXAMPLE_GROUPS = ["Introduction", "Penpot", "Basics", "Input", "HTTP", "Workers", "Misc"] as const;
+export const EXAMPLE_GROUPS = ["Introduction", "Penpot", "Basics", "Input", "HTTP", "Images", "Workers", "Misc"] as const;
 
 export const EXAMPLES: Example[] = [
   { id: "example:introduction", name: "Introduction", group: "Introduction", lang: "js", code: introduction },
@@ -2032,6 +2481,15 @@ export const EXAMPLES: Example[] = [
   { id: "example:wikipedia", name: "A Wikipedia summary as text", group: "HTTP", lang: "js", code: wikipedia },
   { id: "example:photos", name: "Photos into the selection", group: "HTTP", lang: "js", code: photosIntoSelection },
   { id: "example:token-api", name: "An API with your own token (GitHub)", group: "HTTP", lang: "js", code: tokenApi },
+  { id: "example:remove-background", name: "Remove the background with AI (in the browser)", group: "Images", lang: "js", code: removeBackgroundAi },
+  { id: "example:remove-plain-background", name: "Remove a plain background (no download)", group: "Images", lang: "js", code: removePlainBackground },
+  { id: "example:adjust-image", name: "Brightness, contrast, saturation", group: "Images", lang: "js", code: adjustImage },
+  { id: "example:image-filters", name: "Filters: duotone, sepia, invert, posterize", group: "Images", lang: "js", code: imageFilters },
+  { id: "example:blur-sharpen", name: "Blur, sharpen or pixelate", group: "Images", lang: "js", code: blurSharpen },
+  { id: "example:trim-image", name: "Trim transparent edges", group: "Images", lang: "js", code: trimImage },
+  { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },
+  { id: "example:image-palette", name: "Colour palette from a picture", group: "Images", lang: "js", code: imagePalette },
+  { id: "example:sticker-outline", name: "Sticker outline", group: "Images", lang: "js", code: stickerOutline },
   { id: "example:worker-basics", name: "Worker basics", group: "Workers", lang: "js", code: workerBasics },
   { id: "example:worker-library", name: "npm libraries in a worker", group: "Workers", lang: "js", code: workerLibrary },
   { id: "example:d3-chart", name: "Colour chart with D3 (SVG)", group: "Workers", lang: "js", code: d3Chart },
@@ -2041,6 +2499,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:mandelbrot", name: "Mandelbrot picture", group: "Workers", lang: "js", code: mandelbrot },
   { id: "example:voronoi", name: "Voronoi cells (d3-delaunay)", group: "Workers", lang: "js", code: voronoi },
   { id: "example:fuzzy-find", name: "Fuzzy find layers (Fuse.js)", group: "Workers", lang: "js", code: fuzzyFind },
+
   { id: "example:scatter", name: "Poisson-disc scatter", group: "Misc", lang: "js", code: scatter },
   { id: "example:sunflower", name: "Sunflower spiral", group: "Misc", lang: "js", code: sunflower },
   { id: "example:arrange-grid", name: "Arrange the selection in a grid", group: "Misc", lang: "js", code: arrangeGrid },

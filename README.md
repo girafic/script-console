@@ -17,6 +17,8 @@ change that once took an AI session is a script you can keep, rerun and share.
   <img src="docs/script-console-dark.png" width="32%" alt="The same in Penpot's dark theme">
 </p>
 
+- **Code templates**: type `forsel`, `forpages`, `forfind`, `param`,
+  `confirm`, `onsel`, `worker`, `window` … and press ⇥ for ready-made code.
 - **Editor**: Monaco, with autocompletion and hover docs for the whole
   plugin API (`@penpot/plugin-types`) and for `penpotUtils`. JavaScript or
   TypeScript; TypeScript is checked in the editor and runs as JavaScript.
@@ -48,7 +50,10 @@ change that once took an AI session is a script you can keep, rerun and share.
   show their message and the line in your script; click it to jump there.
   Syntax errors are marked before anything runs. *Copy result* copies the
   value as JSON.
-- **My scripts**: save scripts by name (⌘S), start a new one with **+**. They
+- **My scripts**: save scripts by name (⌘S), start a new one with **+**.
+  A name like `Brand / Swap colours` files the script in a folder *Brand*;
+  the comment a script starts with is its description (a tooltip in the
+  menu, and ⌘K searches it). They
   live in the plugin's `penpot.localStorage`, per user, across files. The
   editor also keeps your last draft when you close the plugin. Before
   unsaved changes are thrown away, the panel asks first.
@@ -81,7 +86,7 @@ change that once took an AI session is a script you can keep, rerun and share.
   "(imported)", and files that are already there are skipped.
 - **Menu (☰, ⌃M)**: your scripts, the examples and the API reference.
   Hover an entry for ▶ to run it at once.
-- **Examples**, 87 in seven groups:
+- **Examples**, 96 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
   - *Penpot* (28): create shapes; rename the selection; list or hide boards
     from view mode on every page; find component copies whose main is
@@ -107,6 +112,12 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
+  - *Images* (9), all in the browser: remove the background with an AI
+    model (ormbg, Apache-2.0; it downloads about 45 MB once and uploads
+    nothing) or, for a plain background, with no download at all;
+    brightness, contrast and saturation; duotone, sepia, invert and
+    posterize; blur, sharpen and pixelate; trim transparent edges; compress
+    to WebP or JPEG; a colour palette from a picture; a sticker outline.
   - *Workers* (9): worker basics, npm libraries in a worker, a colour chart
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
@@ -149,6 +160,7 @@ reference.
 | `setSelection(shapes)`       | Selects these layers.                                                |
 | `await confirm(question)`    | Asks yes/no in the panel; `true` or `false`.                         |
 | `await prompt(question, initial?, { secret? })` | Asks for a line of text in the panel; the text, or `null` when cancelled. `secret: true` hides what is typed. |
+| `editImage(layer, edit, settings?)` | The layer as pixels: `edit(image, options)` changes `image.data` (RGBA) in a worker, or returns `{ data, width, height }`; the result comes back as a new layer next to it (or into its fill with `replace: true`). Settings: `options`, `scale`, `format` (png, jpeg, webp), `quality`. |
 | `on(event, handler)`         | Calls `handler` on Penpot events while the run lasts: `"selection"` (the layers), `"page"`, `"shape"` (with the layer as third argument), `"save"`, `"file"`, `"theme"`. Returns `{ off() }`; the run ends with Stop or when none is left. |
 | `param(label, value, options?)` | A field above the editor for this setting; returns what it holds (as the type of `value`). Options: `min`, `max`, `step`, `choices`. Label and value must be written out in the code. |
 | `slider({ min, max, value, label })` | A slider in the panel: `for await (const v of slider(…)) { … }`. The loop gets the newest value and ends when you click *Done*. |

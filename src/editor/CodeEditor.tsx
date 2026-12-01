@@ -7,6 +7,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import type { Lang, LogLevel } from "../protocol";
 import { monaco, replaceModel, setTheme } from "./monaco";
+import { registerSnippets } from "./snippets";
 
 /** A value shown after the end of a line. */
 export interface InlineValue {
@@ -59,9 +60,12 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
   const values = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
 
   useEffect(() => {
+    registerSnippets();
     const ed = monaco.editor.create(host.current!, {
       model: model.current,
       automaticLayout: true,
+      // A snippet's name and ⇥ puts in its code (forsel, forpages, param …).
+      tabCompletion: "onlySnippets",
       minimap: { enabled: false },
       fontSize: 12,
       lineHeight: 18,
