@@ -40,6 +40,7 @@ import {
   visit,
 } from "./helpers";
 import { LiveHelpers } from "./live";
+import { paramValue } from "./params";
 
 declare const penpotMgmt: unknown;
 
@@ -79,6 +80,8 @@ interface RunState {
   lines: number;
   /** Timers, animations, sliders and the viewport of this run. */
   live?: LiveHelpers;
+  /** What the panel's settings bar holds, by param() label. */
+  params: Record<string, unknown>;
 }
 
 type Handler = (...args: unknown[]) => void;
@@ -185,6 +188,7 @@ export class ScriptRunner {
           initial: initial === undefined || initial === null ? undefined : String(initial),
           secret: Boolean(options?.secret),
         }).then((v) => (typeof v === "string" ? v : null)),
+      param: (label: unknown, value: unknown) => paramValue(state.params, label, value),
       // Workers, windows and fetch through the plugin window (sandbox/workers.ts).
       createWorker: (a: never, b?: never) => this.broker().createWorker(this.workerRun(state), a, b),
       createWindow: (a: never, b?: never) => this.broker().createWindow(this.workerRun(state), a, b),
@@ -305,7 +309,12 @@ export class ScriptRunner {
     state.onStop?.();
   }
 
-  async run(code: string, runId = 0, limitMs: number | null = null): Promise<RunOutcome> {
+  async run(
+    code: string,
+    runId = 0,
+    limitMs: number | null = null,
+    params: Record<string, unknown> = {},
+  ): Promise<RunOutcome> {
     const warnings: string[] = [];
     const console = this.context.console;
     console.resetLog();
@@ -337,6 +346,7 @@ export class ScriptRunner {
       onStop: null,
       asks: new Map(),
       lines: code.split("\n").length,
+      params,
     };
     this.current = state;
 
@@ -545,6 +555,7 @@ const PROBE_STATE: RunState = {
   onStop: null,
   asks: new Map(),
   lines: 0,
+  params: {},
 };
 
 // Typed loosely: older Penpot versions may lack `history`.

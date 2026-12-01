@@ -11,7 +11,10 @@ const report = (ok, what, got) => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}${got === undefined ? "" : `: ${JSON.stringify(got)}`}`);
 };
 const browser = await chromium.launch({ channel: "chrome", headless: !process.env.HEADED });
-const page = await browser.newPage({ viewport: { width: 640, height: 760 } });
+const context = await browser.newContext({ viewport: { width: 640, height: 760 } });
+// Copy share link and friends write to the clipboard; the test reads it back.
+await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: PLUGIN_URL });
+const page = await context.newPage();
 page.on("pageerror", (e) => console.log("  [page error]", e.message));
 let dialogs = 0;
 page.on("dialog", (d) => {
@@ -258,7 +261,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Workers|Misc" && exampleCount === 85,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Workers|Misc" && exampleCount === 86,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
@@ -304,7 +307,12 @@ try {
   await setCode("return 1;");
   await page.getByRole("button", { name: "Scripts menu" }).click();
   const items = await page.getByRole("menuitem").allInnerTexts();
-  report(items.join("|") === "Import scripts…|Export this script|Export all scripts (0)|Save a copy in this file|Delete this script", "the menu", items);
+  report(
+    items.join("|") ===
+      "Import scripts…|Import from URL…|Export this script|Export all scripts (0)|Copy share link|Copy as Markdown|Save a copy in this file|Delete this script",
+    "the menu",
+    items,
+  );
 
   const [file] = await Promise.all([
     page.waitForEvent("download"),
@@ -328,6 +336,78 @@ try {
     imp?.scripts.map((s) => s.name),
   );
   report(/Imported 2 scripts; skipped notes\.txt/.test(await page.locator(".notice").innerText()), "and says what it did");
+
+  // --- param(): fields above the editor, their values go with the run ---
+  await setCode(`const keep = param("Keep", /^v6/i);
+const all = param("All pages", false);
+const n = param("Columns", 5, { min: 1, max: 20 });
+const c = param("Colour", "#6911d4");
+const s = param("Shape", "square", { choices: ["square", "circle"] });
+return [keep, all, n, c, s];`);
+  const bar = page.getByRole("group", { name: "Script settings" });
+  await bar.waitFor({ timeout: 5_000 });
+  const labels = await bar.locator(".param").allInnerTexts();
+  report(labels.map((l) => l.split("\n")[0].trim()).join("|") === "Keep|All pages|Columns|Colour|Shape", "param() calls show as fields", labels);
+  await bar.getByRole("checkbox", { name: "All pages" }).check();
+  await bar.getByLabel("Columns").fill("8");
+  await bar.getByLabel("Keep").fill("^Icon");
+  await bar.getByLabel("Shape").selectOption("circle");
+  await page.keyboard.press(`${mod}+Enter`);
+  await page.waitForTimeout(400);
+  const ran = await lastRun();
+  report(
+    JSON.stringify(ran?.params) === JSON.stringify({ Keep: "^Icon", "All pages": true, Columns: 8, Shape: "circle" }),
+    "a run sends what the fields hold (only what was changed)",
+    ran?.params,
+  );
+  await answer({});
+  await bar.getByRole("button", { name: "Reset" }).click();
+  await page.waitForTimeout(200);
+  const afterReset = [await bar.getByRole("checkbox", { name: "All pages" }).isChecked(), await bar.getByLabel("Columns").inputValue(), await bar.getByLabel("Keep").inputValue()];
+  report(afterReset.join() === "false,5,^v6", "Reset puts the code's values back", afterReset);
+
+  // --- share link: copy it, open it, import it ---
+  await setCode("// shared\nreturn 42;");
+  await page.locator("#script-name").fill("Answer");
+  await page.getByRole("button", { name: "Scripts menu" }).click();
+  await page.getByRole("menuitem", { name: "Copy share link" }).click();
+  await page.waitForTimeout(300);
+  const link = await page.evaluate(() => navigator.clipboard.readText());
+  report(link.startsWith(`${PLUGIN_URL}/#s=`), "Copy share link puts a link with the script in it on the clipboard", link.slice(0, 60));
+  const viewer = await context.newPage();
+  await viewer.goto(link);
+  await viewer.locator(".monaco-editor").waitFor({ timeout: 20_000 });
+  await viewer.locator(".notice").waitFor({ timeout: 5_000 });
+  const opened = [
+    await viewer.locator("#script-name").inputValue(),
+    (await viewer.locator(".script-editor .view-lines").innerText()).replace(/\u00a0/g, " "),
+    await viewer.locator(".notice").innerText(),
+  ];
+  report(opened[0] === "Answer" && /return 42;/.test(opened[1]) && /A shared script/.test(opened[2]), "the link opened in a browser shows the script", opened);
+  await viewer.close();
+  await setCode("return 'something else';");
+  await page.getByRole("button", { name: "Scripts menu" }).click();
+  await page.getByRole("menuitem", { name: "Import from URL…" }).click();
+  await page.getByRole("textbox", { name: "Address" }).fill(link);
+  await page.locator(".confirm-dialog button[data-appearance=primary]").click();
+  // The editor had changes: it asks before it drops them.
+  await page.locator(".confirm-dialog button[data-appearance=primary]").click();
+  await page.waitForTimeout(500);
+  const imported = [
+    await page.locator("#script-name").inputValue(),
+    (await page.locator(".script-editor .view-lines").innerText()).replace(/\u00a0/g, " "),
+    await page.locator(".notice").innerText().catch(() => ""),
+  ];
+  report(
+    imported[0] === "Answer" && /return 42;/.test(imported[1]) && /Opened "Answer" from the link/.test(imported[2]),
+    "Import from URL with a share link opens the script, unsaved",
+    imported,
+  );
+  await page.getByRole("button", { name: "Scripts menu" }).click();
+  await page.getByRole("menuitem", { name: "Copy as Markdown" }).click();
+  await page.waitForTimeout(300);
+  const md = await page.evaluate(() => navigator.clipboard.readText());
+  report(/^\*\*Answer\*\* · \[open in Script Console\]\(http/.test(md) && md.includes("```js\n// shared\nreturn 42;\n```"), "Copy as Markdown", md.slice(0, 80));
 } catch (e) {
   report(false, "harness", e.message);
 } finally {

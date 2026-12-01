@@ -25,14 +25,15 @@ return penpot.selection.map(s => ({ id: s.id, name: s.name, type: s.type }));
 `;
 
 const hideBoards = `// Hides boards from view mode (the prototype) on the open page: every
-// board whose name matches HIDE and not KEEP, also boards inside other
-// boards. With ALL_PAGES = true it does this on every page: Penpot lets a
-// plugin change only the open page, so the script opens each page that
-// needs a change and comes back to where you were.
+// board whose name matches "Hide" and not "Keep", also boards inside other
+// boards. Set them in the bar above the editor (param() makes those fields).
+// "All pages" does it on every page: Penpot lets a plugin change only the
+// open page, so the script opens each page that needs a change and comes
+// back to where you were.
 // It asks before it changes anything; one ⌘Z in Penpot takes it all back.
-const HIDE = /.*/;                 // e.g. /^Icon \\//
-const KEEP = /^v6 \\/ iPad Mini/;   // these stay in view mode
-const ALL_PAGES = false;
+const HIDE = param("Hide boards named", /.*/);              // e.g. ^Icon \\/
+const KEEP = param("Keep", /^v6 \\/ iPad Mini/);
+const ALL_PAGES = param("All pages", false);
 
 // First find them all, then ask, then change.
 const pages = ALL_PAGES
@@ -1693,6 +1694,43 @@ await win;
 return "Window closed.";
 `;
 
+const paramSettings = `// Settings for a script: param() shows a field for each one above the
+// editor, and returns what it holds when the script runs. Change them
+// there and run again; Reset puts the values from the code back.
+// The kind of field follows the value: true/false, a number (with min,
+// max, step), "#rrggbb" for a colour, { choices } for a list, a pattern.
+const columns = param("Columns", 5, { min: 1, max: 20 });
+const rows = param("Rows", 3, { min: 1, max: 20 });
+const size = param("Size", 40, { min: 4, max: 400, step: 4 });
+const colour = param("Colour", "#6911d4");
+const shape = param("Shape", "square", { choices: ["square", "circle", "diamond"] });
+const label = param("Name", "Tile");
+const select = param("Select them", true);
+
+const gap = Math.round(size / 4);
+const c = viewport.center;
+const left = c.x - (columns * (size + gap)) / 2;
+const top = c.y - (rows * (size + gap)) / 2;
+const tiles = [];
+for (let r = 0; r < rows; r++) {
+  for (let col = 0; col < columns; col++) {
+    const props = {
+      name: \`\${label} \${r + 1}.\${col + 1}\`,
+      x: left + col * (size + gap),
+      y: top + r * (size + gap),
+      width: size,
+      height: size,
+      fills: [fill(colour)],
+    };
+    const tile = shape === "circle" ? Ellipse(props) : Rectangle({ ...props, borderRadius: Math.round(size / 8) });
+    if (shape === "diamond") tile.rotate(45);
+    tiles.push(tile);
+  }
+}
+if (select) penpot.selection = tiles;
+return \`\${tiles.length} \${shape}s\`;
+`;
+
 // --- batch 3: HTTP -----------------------------------------------------------------
 
 const iconify = `// Puts an icon from Iconify (over 200,000 open icons) into Penpot as vector
@@ -1958,6 +1996,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:ask-valid", name: "Ask until the answer fits", group: "Input", lang: "js", code: askUntilValid },
   { id: "example:slider-pattern", name: "A slider that rebuilds a pattern", group: "Input", lang: "js", code: sliderPattern },
   { id: "example:buttons-window", name: "Buttons in a window", group: "Input", lang: "js", code: buttonsWindow },
+  { id: "example:param-settings", name: "Settings with param()", group: "Input", lang: "js", code: paramSettings },
   { id: "example:fetch", name: "Fetch JSON", group: "HTTP", lang: "js", code: fetchExample },
   { id: "example:send-json", name: "Send JSON (POST)", group: "HTTP", lang: "js", code: sendJson },
   { id: "example:web-images", name: "Images from the web", group: "HTTP", lang: "js", code: webImages },

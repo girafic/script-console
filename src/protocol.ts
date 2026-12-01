@@ -113,7 +113,8 @@ export interface Draft {
 export type UiToPlugin =
   | { type: "ready" }
   /** `limitMs`: stop the script when it runs this long without a pause; null = never. */
-  | { type: "run"; runId: number; code: string; limitMs: number | null }
+  /** `params`: what the settings bar holds for the script's param() calls, by label. */
+  | { type: "run"; runId: number; code: string; limitMs: number | null; params?: Record<string, boolean | number | string> }
   | { type: "stop"; runId: number }
   /** The answer to an Ask: true/false for confirm, a string or null for prompt. */
   | { type: "answer"; runId: number; askId: number; value: boolean | string | null }

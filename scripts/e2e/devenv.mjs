@@ -20,14 +20,6 @@ import { unzipSync } from "fflate";
 
 const NEW = "__new";
 
-/** An example's code as the plugin has it, read from src/examples/index.ts. */
-function exampleCode(name) {
-  const source = readFileSync(new URL("../../src/examples/index.ts", import.meta.url), "utf8");
-  const body = source.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\n\`;`))?.[1];
-  if (body === undefined) throw new Error(`No example ${name} in src/examples/index.ts`);
-  return new Function(`return \`${body}\n\`;`)();
-}
-
 // The script from the forum post, verbatim.
 const FORUM_SCRIPT = `let n = 0;
 for (const p of penpotUtils.getPages()) {
@@ -146,17 +138,19 @@ return JSON.stringify({ current: penpot.currentPage.name, pages: penpotUtils.get
     "… Yes hides the board inside a board, on the open page only",
     r.output.replace(/\n/g, " ").slice(0, 200),
   );
-  // With ALL_PAGES = true: the example as it is in the source, with that one change.
-  await u.setCode(exampleCode("hideBoards").replace("const ALL_PAGES = false;", "const ALL_PAGES = true;"));
+  // "All pages" in the settings bar above the editor (the example's param()).
+  const allPages = frame.getByRole("group", { name: "Script settings" }).getByRole("checkbox", { name: "All pages" });
+  await allPages.check();
   before = await u.start();
   await u.question();
   await u.reply("Yes");
   r = await u.done(before);
   report(
     r.ok && /Icons/.test(r.output) && /"Icon \/ home"/.test(r.output) && !/iPad Mini \/ Icons/.test(r.output),
-    "… with ALL_PAGES it switches to page 2 and hides only 'Icon / home'",
+    "… with All pages checked it switches to page 2 and hides only 'Icon / home'",
     r.output.replace(/\n/g, " ").slice(0, 200),
   );
+  await allPages.uncheck();
   const after = await u.json(`return JSON.stringify({ current: penpot.currentPage.name });`);
   report(after.current === "Screens", "… and returns to the page you were on", after);
 

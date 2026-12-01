@@ -69,6 +69,20 @@ declare function confirm(question: string): Promise<boolean>;
  */
 declare function prompt(question: string, initial?: string | null, options?: { secret?: boolean }): Promise<string | null>;
 
+/**
+ * A setting of the script, shown as a field above the editor:
+ * `const keep = param("Keep boards named", /^v6/)`. Returns what the field
+ * holds, as the type of `value`: a checkbox for true/false, a number field,
+ * a colour for "#rrggbb", a list with `{ choices }`, a pattern for a RegExp,
+ * else a text field. The label and the value must be written out in the
+ * code (literals), so the panel can find them before the script runs.
+ */
+declare function param(label: string, value: boolean): boolean;
+declare function param(label: string, value: number, options?: { min?: number; max?: number; step?: number }): number;
+declare function param(label: string, value: RegExp): RegExp;
+declare function param<C extends string>(label: string, value: C, options: { choices: readonly C[] }): C;
+declare function param(label: string, value: string): string;
+
 /** Sets the selection: one layer or a list. Returns what it got. */
 declare function setSelection<T>(shapes: T): T;
 

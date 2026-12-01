@@ -55,9 +55,9 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
       });
       break;
     case "run": {
-      const { runId, code, limitMs } = msg;
+      const { runId, code, limitMs, params } = msg;
       queue = queue.then(async () => {
-        const outcome = await runner.run(code, runId, limitMs ?? null);
+        const outcome = await runner.run(code, runId, limitMs ?? null, params ?? {});
         try {
           send({ type: "run-result", runId, ...outcome });
         } catch (e) {

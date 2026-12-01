@@ -50,12 +50,21 @@ change that once took an AI session is a script you can keep, rerun and share.
   MCP can leave scripts there for you (see below).
 - **TypeScript on its own**: a script in JavaScript mode that only parses as
   TypeScript (type annotations, interfaces) switches to TS when you run it.
+- **Settings for a script**: `param("Keep boards named", /^v6/)` shows a
+  field above the editor (a checkbox, number, colour, list, pattern or
+  text) and returns what it holds when the script runs. Change a script's
+  settings without touching its code; the panel keeps them per script.
+- **Share** (the ⋯ menu): *Copy share link* gives a link that carries the
+  script itself (nothing is uploaded); *Copy as Markdown* adds the code for
+  a forum post. *Import from URL…* opens a share link, a gist, a GitHub file
+  or any `.js`/`.ts` address in the editor, unsaved, so you read it first.
+  A share link opened in a browser shows the script too.
 - **Import and export** (the ⋯ menu): export the open script as a `.js` or
   `.ts` file, or all scripts as a zip of such files; import `.js`/`.ts` files
   or such a zip. Imports never overwrite: a name that is taken gets
   "(imported)", and files that are already there are skipped.
 - **Menu (☰, ⌃M)**: your scripts, the examples and the API reference.
-- **Examples**, 85 in seven groups:
+- **Examples**, 86 in seven groups:
   - *Introduction*: a tour of the console and its shortcuts.
   - *Penpot* (27): create shapes; rename the selection; list or hide boards
     from view mode on every page; find component copies whose main is
@@ -72,9 +81,9 @@ change that once took an AI session is a script you can keep, rerun and share.
     the data helpers, timeouts and cancelling, errors and `assert`,
     `Promise.all`, `Intl`, regular expressions, TypeScript types,
     generators.
-  - *Input* (8): `confirm` and `prompt`, asking until the answer fits,
+  - *Input* (9): `confirm` and `prompt`, asking until the answer fits,
     sliders (one, two, one that rebuilds a pattern), picking from a list, a
-    form and buttons in a window.
+    form and buttons in a window, settings with `param()`.
   - *HTTP* (12): fetch and send JSON, images from the web
     (`penpot.uploadMediaUrl`), cards from JSON data, live weather into a text
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
@@ -122,6 +131,7 @@ reference.
 | `setSelection(shapes)`       | Selects these layers.                                                |
 | `await confirm(question)`    | Asks yes/no in the panel; `true` or `false`.                         |
 | `await prompt(question, initial?, { secret? })` | Asks for a line of text in the panel; the text, or `null` when cancelled. `secret: true` hides what is typed. |
+| `param(label, value, options?)` | A field above the editor for this setting; returns what it holds (as the type of `value`). Options: `min`, `max`, `step`, `choices`. Label and value must be written out in the code. |
 | `slider({ min, max, value, label })` | A slider in the panel: `for await (const v of slider(…)) { … }`. The loop gets the newest value and ends when you click *Done*. |
 | `notify(message)`, `alert(message)` | A notice in the panel.                                          |
 | `sleep(ms)`, `timer(ms)`, `withTimeout(promise, ms)` | Waiting, a timer you can `cancel()`, a time limit for a promise (`"TIMEOUT"`). |

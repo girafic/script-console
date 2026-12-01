@@ -9,11 +9,13 @@ import { OutputPanel, type RunView, type SliderInput } from "./components/Output
 import { ReferenceView, type ReferenceTarget } from "./components/ReferenceView";
 import { Splitter } from "./components/Splitter";
 import { ConfirmDialog, type ConfirmRequest } from "./components/ConfirmDialog";
+import { ParamsBar } from "./components/ParamsBar";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { CodeEditor, type CodeEditorHandle, type InlineValue } from "./editor/CodeEditor";
 import { instrument, originalColumn, timeLimitMs, type Insertion } from "./editor/instrument";
+import { findParams, valuesForRun, type ParamSpec, type ParamValue } from "./editor/params";
 import {
   compile,
   editorLine,
@@ -27,6 +29,7 @@ import { EXAMPLES, NEW_SCRIPT } from "./examples";
 import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin } from "./protocol";
 import { copyText } from "./ui/clipboard";
 import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
+import { fetchScripts, readShareLink, shareLink, toMarkdown } from "./ui/share";
 import { WorkerHost } from "./ui/worker-host";
 import { download, fileName, readFiles, zipScripts } from "./ui/files";
 import { clamp, editorOptions, loadSettings, modelOptions, saveSettings, WINDOW_SIZES, type Settings } from "./ui/settings";
@@ -110,12 +113,29 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [confirmState, setConfirmState] = useState<(ConfirmRequest & { resolve: (ok: boolean) => void }) | null>(null);
+  const [confirmState, setConfirmState] = useState<
+    (ConfirmRequest & { resolve: (ok: boolean, text?: string) => void }) | null
+  >(null);
   /** Asks in the plugin window and resolves with the answer. */
   const askConfirm = useCallback(
     (request: ConfirmRequest) => new Promise<boolean>((resolve) => setConfirmState({ ...request, resolve })),
     [],
   );
+  /** The dialog with a text field: the text, or null when cancelled. */
+  const askText = useCallback(
+    (request: ConfirmRequest) =>
+      new Promise<string | null>((resolve) =>
+        setConfirmState({ ...request, resolve: (ok, text) => resolve(ok ? (text ?? "") : null) }),
+      ),
+    [],
+  );
+
+  // --- param(): the script's settings, found in its code --------------------
+  const [paramSpecs, setParamSpecs] = useState<ParamSpec[]>([]);
+  /** What the user set, per script (its id, or "" for an unsaved one). */
+  const [paramValues, setParamValues] = useState<Record<string, Record<string, ParamValue>>>(loadParamValues);
+  const paramValuesRef = useRef(paramValues);
+  paramValuesRef.current = paramValues;
   const [windowSize, setWindowSize] = useState<{ width: number; height: number } | null>(null);
   const inlineOn = settings.inlineValues;
   /** The API reference in place of the editor; null shows the script. */
@@ -226,6 +246,7 @@ export default function App() {
           if (msg.error) flashRef.current(`Not saved in this file: ${msg.error}`);
           const saved = msg.saved;
           if (saved) {
+            carryParamsRef.current(docRef.current.sourceId, saved.id);
             // The sandbox picks the id; what was typed since stays.
             setBaseline({ sourceId: saved.id, name: saved.name, lang: saved.lang, code: saved.code });
             setDoc((d) => ({ ...d, sourceId: saved.id }));
@@ -328,7 +349,14 @@ export default function App() {
     // Opened outside Penpot (e.g. `vite preview` in a browser): no sandbox answers.
     const fallback = setTimeout(() => {
       setReady((was) => {
-        if (!was) load(EMPTY);
+        if (!was) {
+          // A share link opened in the browser: show its script.
+          const shared = readShareLink(location.href);
+          if (shared) {
+            load({ sourceId: null, name: shared.name, lang: shared.lang, code: shared.code }, EMPTY);
+            flashRef.current("A shared script. To use it, open Script Console in Penpot: ⋯ › Import from URL, with this page's address.");
+          } else load(EMPTY);
+        }
         return true;
       });
     }, 1500);
@@ -350,11 +378,67 @@ export default function App() {
 
   const dirty =
     doc.code !== baseline.code || doc.name !== baseline.name || doc.lang !== baseline.lang;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const savedSource = useMemo(
     () => scripts.find((s) => s.id === doc.sourceId) ?? fileScripts.find((s) => s.id === doc.sourceId) ?? null,
     [scripts, fileScripts, doc.sourceId],
   );
   const inFile = !!savedSource && savedSource.id.startsWith(FILE_PREFIX);
+
+  // The script's param() calls, found again a moment after each change.
+  useEffect(() => {
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      let js = doc.code;
+      const model = editor.current?.model();
+      if (doc.lang === "ts" && model) {
+        try {
+          js = (await compile(model)).code;
+        } catch {
+          return;
+        }
+      }
+      if (!cancelled) setParamSpecs(findParams(js));
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [doc.code, doc.lang]);
+
+  const carryParamsRef = useRef<(from: string | null, to: string) => void>(() => {});
+  const paramKey = doc.sourceId ?? "";
+  const setParam = (label: string, value: ParamValue | undefined) => {
+    setParamValues((all) => {
+      const mine = { ...(all[paramKey] ?? {}) };
+      if (value === undefined) delete mine[label];
+      else mine[label] = value;
+      const next = { ...all, [paramKey]: mine };
+      saveParamValues(next);
+      return next;
+    });
+  };
+  const resetParams = () => {
+    setParamValues((all) => {
+      const next = { ...all };
+      delete next[paramKey];
+      saveParamValues(next);
+      return next;
+    });
+  };
+  /** A saved copy keeps the settings the unsaved script had. */
+  const carryParams = (from: string | null, to: string) => {
+    setParamValues((all) => {
+      const old = all[from ?? ""];
+      if (!old || all[to]) return all;
+      const next = { ...all, [to]: old };
+      saveParamValues(next);
+      return next;
+    });
+  };
+
+  carryParamsRef.current = carryParams;
 
   // The file's scripts can change while the plugin is open (an agent, a
   // teammate): read them again whenever the menu opens.
@@ -393,6 +477,9 @@ export default function App() {
       return;
     }
     const runId = ++runSeq.current;
+    const specs = findParams(compiled.code);
+    setParamSpecs(specs);
+    const params = valuesForRun(specs, paramValuesRef.current[docRef.current.sourceId ?? ""] ?? {});
     const { code, insertions } = instrument(compiled.code);
     pending.current = { runId, compiled, insertions, live: [] };
     setLive([]);
@@ -405,7 +492,7 @@ export default function App() {
     setStopping(false);
     setStartedAt(Date.now());
     setCopied(false);
-    send({ type: "run", runId, code, limitMs: timeLimitMs(model.getValue()) });
+    send({ type: "run", runId, code, limitMs: timeLimitMs(model.getValue()), params });
   }, []);
 
   const stopScript = useCallback(() => {
@@ -505,9 +592,11 @@ export default function App() {
       updatedAt: Date.now(),
     };
     send({ type: "scripts-save", script });
+    carryParams(current.sourceId, script.id);
     const next = { sourceId: script.id, name: script.name, lang: script.lang, code: script.code };
     setDoc(next);
     setBaseline(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scripts, fileScripts]);
 
   /** A copy of what is in the editor, kept in the open file. */
@@ -522,10 +611,69 @@ export default function App() {
     const d = docRef.current;
     const script: Script = { id: newId(), name: d.name.trim() || "Untitled", lang: d.lang, code: d.code, updatedAt: Date.now() };
     send({ type: "scripts-save", script });
+    carryParams(d.sourceId, script.id);
     const next = { sourceId: script.id, name: script.name, lang: script.lang, code: script.code };
     setDoc(next);
     setBaseline(next);
     flash(`Saved a copy of "${script.name}" in My scripts.`);
+  };
+
+  /** Where Script Console runs from: share links point there. */
+  const shareBase = `${location.origin}${location.pathname}`;
+  const currentShared = () => {
+    const d = docRef.current;
+    const name = d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled";
+    return { name, lang: d.lang, code: d.code };
+  };
+
+  const copyShareLink = async () => {
+    const link = shareLink(shareBase, currentShared());
+    if (await copyText(link)) {
+      flash(`Copied a link with the script in it (${link.length.toLocaleString()} characters). Import it with ⋯ › Import from URL.`);
+    } else flash("Could not copy to the clipboard.");
+  };
+
+  const copyMarkdown = async () => {
+    const script = currentShared();
+    if (await copyText(toMarkdown(script, shareLink(shareBase, script)))) flash("Copied the script as Markdown, with its link.");
+    else flash("Could not copy to the clipboard.");
+  };
+
+  /** Opens a script in the editor, unsaved, so it is read before it runs. */
+  const openUnsaved = (script: { name: string; lang: Lang; code: string }) =>
+    load({ sourceId: null, name: script.name, lang: script.lang, code: script.code }, EMPTY);
+
+  const importFromUrl = async () => {
+    const address = await askText({
+      title: "Import from URL",
+      message: "A share link, a gist, a GitHub file, or the address of a .js or .ts file.",
+      confirmLabel: "Import",
+      input: { label: "Address", placeholder: "https://…" },
+    });
+    if (!address) return;
+    let found;
+    try {
+      found = await fetchScripts(address);
+    } catch (e) {
+      flash(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const from = readShareLink(address) ? "the link" : new URL(address).hostname;
+    if (found.length === 1) {
+      if (dirtyRef.current) {
+        const ok = await askConfirm({
+          title: "Open the script",
+          message: "Open it? The changes in the editor are not saved.",
+          confirmLabel: "Discard changes",
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      openUnsaved(found[0]);
+      flash(`Opened "${found[0].name}" from ${from}. Read it before you run it; ⌘S saves it.`);
+      return;
+    }
+    addScripts(found, `from ${from}`);
   };
 
   const copyAgentInstructions = async () => {
@@ -544,9 +692,8 @@ export default function App() {
     download("script-console-scripts.zip", zipScripts(scripts), "application/zip");
   };
 
-  const importFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const { scripts: found, skipped } = await readFiles([...files]);
+  /** Adds scripts to My scripts; names that are taken get " (imported)". */
+  const addScripts = (found: { name: string; lang: Lang; code: string }[], what: string, skipped: string[] = []) => {
     const names = new Set(scripts.map((s) => s.name.toLowerCase()));
     const same = new Set(scripts.map((s) => `${s.name.toLowerCase()}\u0000${s.code}`));
     const added: Script[] = [];
@@ -565,10 +712,16 @@ export default function App() {
       added.push({ id: newId(), name, lang: f.lang, code: f.code, updatedAt: Date.now() });
     }
     if (added.length > 0) send({ type: "scripts-import", scripts: added });
-    const parts = [`Imported ${added.length} script${added.length === 1 ? "" : "s"}`];
+    const parts = [`Imported ${added.length} script${added.length === 1 ? "" : "s"}${what ? ` ${what}` : ""}`];
     if (unchanged) parts.push(`${unchanged} already there`);
     if (skipped.length) parts.push(`skipped ${skipped.join(", ")}`);
     flash(`${parts.join("; ")}.`);
+  };
+
+  const importFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const { scripts: found, skipped } = await readFiles([...files]);
+    addScripts(found, "", skipped);
   };
 
   const remove = async () => {
@@ -660,6 +813,7 @@ export default function App() {
         saveTo={inFile ? "file" : "mine"}
         menu={[
           { id: "import", label: "Import scripts…", disabled: !connected, onSelect: () => importInput.current?.click() },
+          { id: "import-url", label: "Import from URL…", onSelect: () => void importFromUrl() },
           { id: "export", label: "Export this script", onSelect: exportCurrent },
           {
             id: "export-all",
@@ -667,6 +821,8 @@ export default function App() {
             disabled: scripts.length === 0,
             onSelect: exportAll,
           },
+          { id: "share", label: "Copy share link", onSelect: () => void copyShareLink() },
+          { id: "markdown", label: "Copy as Markdown", onSelect: () => void copyMarkdown() },
           inFile
             ? { id: "save-mine", label: "Save a copy in My scripts", disabled: !connected, onSelect: saveToMine }
             : { id: "save-file", label: "Save a copy in this file", disabled: !connected, onSelect: saveToFile },
@@ -688,8 +844,8 @@ export default function App() {
       {confirmState && (
         <ConfirmDialog
           request={confirmState}
-          onResult={(ok) => {
-            confirmState.resolve(ok);
+          onResult={(ok, text) => {
+            confirmState.resolve(ok, text);
             setConfirmState(null);
             setTimeout(() => editor.current?.focus(), 0);
           }}
@@ -742,6 +898,9 @@ export default function App() {
           e.target.value = "";
         }}
       />
+      {paramSpecs.length > 0 && !reference && (
+        <ParamsBar specs={paramSpecs} values={paramValues[paramKey] ?? {}} onChange={setParam} onReset={resetParams} />
+      )}
       <Splitter
         top={
           <>
@@ -811,6 +970,26 @@ export default function App() {
       )}
     </div>
   );
+}
+
+const PARAMS_KEY = "script-console:params";
+
+/** The values set in the settings bar, per script; kept in this browser. */
+function loadParamValues(): Record<string, Record<string, ParamValue>> {
+  try {
+    const v = JSON.parse(localStorage.getItem(PARAMS_KEY) ?? "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveParamValues(values: Record<string, Record<string, ParamValue>>): void {
+  try {
+    localStorage.setItem(PARAMS_KEY, JSON.stringify(values));
+  } catch {
+    // Storage may be blocked; the values then last until the plugin closes.
+  }
 }
 
 function newId(): string {

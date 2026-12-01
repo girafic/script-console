@@ -1034,3 +1034,84 @@ button.danger[data-appearance="primary"]:hover:not(:disabled) {
   background-color: var(--error-700);
   border-color: var(--error-700);
 }
+
+/* --- param(): the script's settings, above the editor ------------------------- */
+
+.params {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--foreground-secondary);
+}
+
+.param {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.param-check input {
+  accent-color: var(--accent-primary);
+  margin: 0;
+}
+
+.param-check span {
+  color: var(--foreground-primary);
+}
+
+.param-input {
+  block-size: 26px;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 220px;
+  border: 1px solid var(--background-quaternary);
+  border-radius: 6px;
+  background: var(--background-tertiary);
+  color: var(--foreground-primary);
+  font: inherit;
+  padding-inline: 6px;
+}
+
+.param-number {
+  width: 72px;
+}
+
+.param-regex {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-family-mono, ui-monospace, monospace);
+  color: var(--foreground-secondary);
+}
+
+.param-regex .param-input {
+  font-family: inherit;
+  width: 160px;
+}
+
+.param-color {
+  inline-size: 34px;
+  block-size: 24px;
+  padding: 0;
+  border: 1px solid var(--background-quaternary);
+  border-radius: 6px;
+  background: none;
+}
+
+.param-reset {
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--foreground-secondary);
+}
+
+.confirm-input {
+  display: block;
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  margin: -6px 16px 16px;
+}
