@@ -16,8 +16,26 @@ beforeEach(() => {
     selection: [],
     history: { undoBlockBegin: () => Symbol("block"), undoBlockFinish: () => {} },
     waitForLayoutUpdate: () => (settles ? Promise.resolve() : new Promise(() => {})),
+    // Events, as Penpot's plugin API has them: on() gives an id, off() takes it.
+    on: (type: string, callback: (payload: unknown) => void) => {
+      const id = Symbol(type);
+      listeners.set(id, { type, callback });
+      return id;
+    },
+    off: (id: symbol) => listeners.delete(id),
   };
+  listeners.clear();
 });
+
+const listeners = new Map<symbol, { type: string; callback: (payload: unknown) => void }>();
+const fire = (type: string, payload: unknown) => {
+  for (const l of [...listeners.values()]) if (l.type === type) l.callback(payload);
+};
+const logText = () =>
+  sent
+    .filter((m) => m.type === "run-log")
+    .flatMap((m) => (m as { entries: { parts: { v?: unknown }[] }[] }).entries)
+    .map((e) => e.parts.map((p) => p.v).join(" "));
 
 afterEach(() => {
   delete (globalThis as Record<string, unknown>).penpot;
@@ -54,5 +72,53 @@ describe("ScriptRunner", () => {
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(out.ok).toBe(false);
     expect(out.error?.name).toBe("Stopped");
+  });
+
+  test("on(): the run listens after its code is done, until Stop; handlers get the selection", async () => {
+    const runner = new ScriptRunner((m) => sent.push(m));
+    const pending = runner.run(`on("selection", layers => print("picked", layers.length)); return "set";`, 4, null);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent.some((m) => m.type === "run-phase" && (m as { phase: string }).phase === "listening")).toBe(true);
+    expect(listeners.size).toBe(1);
+    (globalThis as { penpot: { selection: unknown[] } }).penpot.selection = [{ id: "a" }, { id: "b" }];
+    fire("selectionchange", ["a", "b"]);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(logText()).toContain("picked 2");
+    runner.stop(4);
+    const out = await pending;
+    expect(out.error?.name).toBe("Stopped");
+    expect(listeners.size).toBe(0);
+  });
+
+  test("on(): off() ends the run; a failing handler logs and keeps listening; console.clear() clears the panel", async () => {
+    const runner = new ScriptRunner((m) => sent.push(m));
+    const pending = runner.run(
+      `let n = 0;
+const l = on("page", () => {
+  n++;
+  if (n === 1) throw new Error("boom");
+  console.clear();
+  print("page", n);
+  if (n === 3) l.off();
+});
+return "done";`,
+      5,
+      null,
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; i < 3; i++) fire("pagechange", {});
+    const out = await pending;
+    expect(out.ok).toBe(true);
+    expect(out.result).toEqual({ t: "prim", v: "done" });
+    expect(listeners.size).toBe(0);
+    expect(out.log.map((e) => e.parts.map((p) => (p as { v?: unknown }).v).join(" "))).toEqual(["page 3"]);
+    expect(sent.some((m) => m.type === "run-log" && (m as { clear?: boolean }).clear)).toBe(true);
+  });
+
+  test("on(): an unknown event fails with the names it knows", async () => {
+    const runner = new ScriptRunner((m) => sent.push(m));
+    const out = await runner.run(`on("click", () => {});`, 6, null);
+    expect(out.ok).toBe(false);
+    expect(out.error?.message).toContain('use "selection", "page"');
   });
 });

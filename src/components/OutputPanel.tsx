@@ -39,7 +39,7 @@ export interface RunView {
 interface Props {
   running: boolean;
   /** "layout" while the sandbox waits for Penpot before the script starts. */
-  phase: "layout" | "script";
+  phase: "layout" | "script" | "listening";
   /** Console lines of the run in progress. */
   live: LogEntry[];
   /** A question the running script waits on. */
@@ -165,7 +165,11 @@ function Status({
     return (
       <span className="status status-running">
         <span className="spinner" aria-hidden="true" />{" "}
-        {phase === "layout" && s >= 1 ? `Waiting for Penpot… ${s} s` : `Running…${s >= 1 ? ` ${s} s` : ""}`}
+        {phase === "listening"
+          ? "Listening · Stop ends it"
+          : phase === "layout" && s >= 1
+            ? `Waiting for Penpot… ${s} s`
+            : `Running…${s >= 1 ? ` ${s} s` : ""}`}
       </span>
     );
   }
@@ -310,13 +314,18 @@ function AskBlock({ ask, onAnswer }: { ask: Ask; onAnswer: Props["onAnswer"] }) 
 }
 
 function ErrorBlock({ error, onJump }: { error: NonNullable<RunView["error"]>; onJump: Props["onJump"] }) {
+  // Stop is no failure (it is how a listening script ends): the status says
+  // it; only a reason worth reading (the time limit) shows, without a stack.
+  const stopped = error.name === "Stopped";
+  const problems = stopped
+    ? error.problems.filter((p) => p.message !== "Stopped." || p.line !== undefined)
+    : error.problems;
+  if (problems.length === 0) return null;
   return (
-    <div className="error-block" role="alert">
-      {error.problems.map((p, i) => (
+    <div className={stopped ? "error-block stopped" : "error-block"} role={stopped ? "status" : "alert"}>
+      {problems.map((p, i) => (
         <div key={i} className="error-line">
-          <span className="error-message">
-            {error.name}: {p.message}
-          </span>
+          <span className="error-message">{stopped ? p.message : `${error.name}: ${p.message}`}</span>
           {p.line !== undefined && (
             <button type="button" className="link-button" onClick={() => onJump(p.line!, p.column)}>
               line {p.line}
@@ -325,7 +334,7 @@ function ErrorBlock({ error, onJump }: { error: NonNullable<RunView["error"]>; o
           )}
         </div>
       ))}
-      {error.stack && (
+      {!stopped && error.stack && (
         <details className="error-stack">
           <summary>Stack</summary>
           <pre>{error.stack}</pre>

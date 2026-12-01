@@ -10,6 +10,7 @@ import { ReferenceView, type ReferenceTarget } from "./components/ReferenceView"
 import { Splitter } from "./components/Splitter";
 import { ConfirmDialog, type ConfirmRequest } from "./components/ConfirmDialog";
 import { ParamsBar } from "./components/ParamsBar";
+import { QuickRun, type QuickItem } from "./components/QuickRun";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
@@ -107,12 +108,14 @@ export default function App() {
   const [startedAt, setStartedAt] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [live, setLive] = useState<LogEntry[]>([]);
-  const [phase, setPhase] = useState<"layout" | "script">("script");
+  const [phase, setPhase] = useState<"layout" | "script" | "listening">("script");
   const [ask, setAsk] = useState<Ask | null>(null);
   const [sliders, setSliders] = useState<SliderInput[]>([]);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** ⌘K: Run a script. */
+  const [quickOpen, setQuickOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<
     (ConfirmRequest & { resolve: (ok: boolean, text?: string) => void }) | null
   >(null);
@@ -257,6 +260,7 @@ export default function App() {
         case "run-log": {
           const p = pending.current;
           if (!p || p.runId !== msg.runId) return;
+          if (msg.clear) p.live = [];
           p.live.push(...msg.entries);
           setLive([...p.live]);
           showValues(inlineValues(p.live, p.compiled));
@@ -551,11 +555,12 @@ export default function App() {
   const flashRef = useRef(flash);
   flashRef.current = flash;
 
-  const pick = async (id: string) => {
+  /** Opens a script; false when the user kept the edits instead. */
+  const pick = async (id: string): Promise<boolean> => {
     setMenuOpen(false);
     const current = doc.sourceId ?? NEW_ID;
     // Picking what is open reloads it; that only matters with edits.
-    if (id === current && !dirty) return;
+    if (id === current && !dirty) return true;
     if (dirty) {
       const title = id === NEW_ID ? "New script" : id === current ? "Reload" : "Open another script";
       const message =
@@ -564,12 +569,44 @@ export default function App() {
           : id === current
             ? "Load it again as it was? The changes in the editor are not saved."
             : "Open it? The changes in the editor are not saved.";
-      if (!(await askConfirm({ title, message, confirmLabel: "Discard changes", danger: true }))) return;
+      if (!(await askConfirm({ title, message, confirmLabel: "Discard changes", danger: true }))) return false;
     }
-    if (id === NEW_ID) return load(EMPTY);
+    if (id === NEW_ID) {
+      load(EMPTY);
+      return true;
+    }
     const source =
       scripts.find((s) => s.id === id) ?? fileScripts.find((s) => s.id === id) ?? EXAMPLES.find((e) => e.id === id);
-    if (source) load({ sourceId: source.id, name: source.name, lang: source.lang, code: source.code });
+    if (!source) return false;
+    load({ sourceId: source.id, name: source.name, lang: source.lang, code: source.code });
+    return true;
+  };
+
+  // --- ⌘K: run a script by name -----------------------------------------------
+  const quickItems = useMemo<QuickItem[]>(
+    () => [
+      ...fileScripts.map((s) => ({ id: s.id, name: s.name || "Untitled", group: "In this file", lang: s.lang })),
+      ...[...scripts]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((s) => ({ id: s.id, name: s.name || "Untitled", group: "My scripts", lang: s.lang })),
+      ...EXAMPLES.map((e) => ({ id: e.id, name: e.name, group: `Example · ${e.group}`, lang: e.lang })),
+    ],
+    [scripts, fileScripts],
+  );
+  const openQuickRun = useCallback(() => {
+    setMenuOpen(false);
+    setSettingsOpen(false);
+    setQuickOpen(true);
+    if (connected) send({ type: "file-scripts-load" });
+  }, [connected]);
+  const quickPick = async (id: string, run: boolean) => {
+    setQuickOpen(false);
+    // The script in the editor runs as it is, edits and all.
+    const isCurrent = id === docRef.current.sourceId;
+    if (!isCurrent && !(await pick(id))) return;
+    if (!run) return setTimeout(() => editor.current?.focus(), 0);
+    // Let the editor and the state take the new script first.
+    setTimeout(() => void runScript(), 50);
   };
 
   const save = useCallback(() => {
@@ -771,6 +808,11 @@ export default function App() {
         return;
       }
       if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key === "k" || e.key === "K" || e.key === "p" || e.key === "P") {
+        e.preventDefault();
+        openQuickRun();
+        return;
+      }
       if (e.key === ",") {
         e.preventDefault();
         setMenuOpen(false);
@@ -797,7 +839,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [runScript, stopScript, save]);
+  }, [runScript, stopScript, save, openQuickRun]);
 
   return (
     <div className="app">
@@ -841,6 +883,17 @@ export default function App() {
         }}
         onNew={() => pick(NEW_ID)}
       />
+      {quickOpen && (
+        <QuickRun
+          items={quickItems}
+          running={running}
+          onPick={(id, run) => void quickPick(id, run)}
+          onClose={() => {
+            setQuickOpen(false);
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+        />
+      )}
       {confirmState && (
         <ConfirmDialog
           request={confirmState}
@@ -927,6 +980,7 @@ export default function App() {
             onRun={() => void runScript()}
             onStop={stopScript}
             onSave={save}
+            onQuickRun={openQuickRun}
           />
             </div>
           </>

@@ -83,6 +83,37 @@ declare function param(label: string, value: RegExp): RegExp;
 declare function param<C extends string>(label: string, value: C, options: { choices: readonly C[] }): C;
 declare function param(label: string, value: string): string;
 
+/** What on() returns: off() stops listening (the run ends when none is left). */
+interface ScriptListener {
+  off(): void;
+}
+
+/**
+ * Calls `handler` on every such event in Penpot while the run lasts. A
+ * script that still listens when its code is done keeps running
+ * ("Listening") until you press Stop or call off(). `console.clear()` in a
+ * handler starts the output afresh.
+ *
+ * ```
+ * on("selection", layers => {
+ *   console.clear();
+ *   print(layers.map(s => s.name));
+ * });
+ * ```
+ */
+declare function on(event: "selection", handler: (layers: import("@penpot/plugin-types").Shape[]) => any): ScriptListener;
+declare function on(event: "page", handler: (page: import("@penpot/plugin-types").Page) => any): ScriptListener;
+/** A change to one layer (its id, or the layer). */
+declare function on(
+  event: "shape",
+  handler: (shape: import("@penpot/plugin-types").Shape) => any,
+  shape: import("@penpot/plugin-types").Shape | string,
+): ScriptListener;
+/** Penpot saved the file. */
+declare function on(event: "save", handler: () => any): ScriptListener;
+declare function on(event: "file", handler: (file: import("@penpot/plugin-types").File) => any): ScriptListener;
+declare function on(event: "theme", handler: (theme: import("@penpot/plugin-types").Theme) => any): ScriptListener;
+
 /** Sets the selection: one layer or a list. Returns what it got. */
 declare function setSelection<T>(shapes: T): T;
 

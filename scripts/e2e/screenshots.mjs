@@ -65,6 +65,9 @@ return JSON.stringify(1);`);
   await shot("script-console-dark");
   await theme("light");
 
+  const exampleCount = await (await u.openSidebar()).locator('[data-id^="example:"]').count();
+  await u.closeSidebar();
+
   // 2. The menu: scripts, examples, reference; a script an agent left in the file.
   await u.json(`penpot.currentFile.setSharedPluginData("script-console", "script:list-boards", JSON.stringify({
   name: "List the boards on this page",
@@ -114,6 +117,7 @@ return JSON.stringify(storage.art.length);`);
   const html = readFileSync(new URL("../cover.html", import.meta.url), "utf8")
     .replace("__PANEL__", `data:image/png;base64,${panel}`)
     .replace("__ART__", `data:image/png;base64,${art}`)
+    .replace("__EXAMPLES__", String(exampleCount))
     .replace("__ICON__", `data:image/svg+xml;base64,${readFileSync(new URL("../../public/assets/icon.svg", import.meta.url)).toString("base64")}`);
   await cover.setContent(html, { waitUntil: "networkidle" });
   await cover.evaluate(() => document.fonts.ready);

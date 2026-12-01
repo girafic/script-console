@@ -24,6 +24,8 @@ export class ConsoleCapture {
   locate: (() => number | undefined) | null = null;
   /** Called with each new line, for the live output; set by the runner. */
   onEntry: ((entry: LogEntry) => void) | null = null;
+  /** Called by clear(), so the panel can empty its live output too. */
+  onClear: (() => void) | null = null;
 
   private entries: LogEntry[] = [];
   private dropped = 0;
@@ -142,6 +144,7 @@ export class ConsoleCapture {
   clear(): void {
     this.entries = [];
     this.dropped = 0;
+    this.onClear?.();
   }
 
   count(label = "default"): void {

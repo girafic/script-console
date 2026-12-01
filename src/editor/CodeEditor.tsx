@@ -39,20 +39,22 @@ interface Props {
   onRun: () => void;
   onStop: () => void;
   onSave: () => void;
+  /** ⌘K / ⌘P: find and run a script by name. */
+  onQuickRun?: () => void;
 }
 
 const RUN_MARKERS = "script-console-run";
 
 export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEditor(
-  { theme, options, modelOptions, running, onChange, onRun, onStop, onSave },
+  { theme, options, modelOptions, running, onChange, onRun, onStop, onSave, onQuickRun },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const model = useRef<monaco.editor.ITextModel | null>(null);
   // Monaco keeps the callbacks it was given; read the latest through a ref.
-  const callbacks = useRef({ onChange, onRun, onStop, onSave });
-  callbacks.current = { onChange, onRun, onStop, onSave };
+  const callbacks = useRef({ onChange, onRun, onStop, onSave, onQuickRun });
+  callbacks.current = { onChange, onRun, onStop, onSave, onQuickRun };
   const runningKey = useRef<monaco.editor.IContextKey<boolean> | null>(null);
   const values = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
 
@@ -79,6 +81,9 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
     });
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => callbacks.current.onRun());
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => callbacks.current.onSave());
+    // ⌘K is Monaco's chord key (⌘K ⌘C …); here it opens Run a script, as ⌘P does.
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => callbacks.current.onQuickRun?.());
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => callbacks.current.onQuickRun?.());
     runningKey.current = ed.createContextKey("scriptConsoleRunning", false);
     ed.addCommand(
       monaco.KeyMod.CtrlCmd | monaco.KeyCode.Period,

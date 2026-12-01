@@ -50,6 +50,13 @@ change that once took an AI session is a script you can keep, rerun and share.
   MCP can leave scripts there for you (see below).
 - **TypeScript on its own**: a script in JavaScript mode that only parses as
   TypeScript (type annotations, interfaces) switches to TS when you run it.
+- **Live scripts**: `on("selection", layers => …)` calls a handler on
+  every new selection in Penpot (also on page changes, a layer's changes,
+  saves). A script that still listens when its code is done keeps running
+  (*Listening*) until you press Stop; `console.clear()` in the handler
+  starts the output afresh, so it works as a small live inspector.
+- **Run a script (⌘K, or ⌘P)**: find any script by name (yours, the
+  file's, the examples) and run it with ↩; ⇧↩ only opens it.
 - **Settings for a script**: `param("Keep boards named", /^v6/)` shows a
   field above the editor (a checkbox, number, colour, list, pattern or
   text) and returns what it holds when the script runs. Change a script's
@@ -64,9 +71,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   or such a zip. Imports never overwrite: a name that is taken gets
   "(imported)", and files that are already there are skipped.
 - **Menu (☰, ⌃M)**: your scripts, the examples and the API reference.
-- **Examples**, 86 in seven groups:
+- **Examples**, 87 in seven groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (27): create shapes; rename the selection; list or hide boards
+  - *Penpot* (28): create shapes; rename the selection; list or hide boards
     from view mode on every page; find component copies whose main is
     missing (e.g. after a library was unlinked); select images; zoom; tidy
     text layers; show how layers are built; list design tokens; count layers
@@ -75,7 +82,8 @@ change that once took an AI session is a script you can keep, rerun and share.
     show and unlock everything; remove empty boards and groups; round to
     whole pixels; save the page's colours to the library; repeat a layer in
     a grid; a file overview (versions, libraries, who is here); save a
-    version; list the comments on a page; comment on the selected layers.
+    version; list the comments on a page; comment on the selected layers;
+    watch the selection live.
   - *Basics* (15): timers and Stop, `storage`, the console, a loop that
     never ends, shapes in one call, `find`/`visit`, animation with easing,
     the data helpers, timeouts and cancelling, errors and `assert`,
@@ -131,6 +139,7 @@ reference.
 | `setSelection(shapes)`       | Selects these layers.                                                |
 | `await confirm(question)`    | Asks yes/no in the panel; `true` or `false`.                         |
 | `await prompt(question, initial?, { secret? })` | Asks for a line of text in the panel; the text, or `null` when cancelled. `secret: true` hides what is typed. |
+| `on(event, handler)`         | Calls `handler` on Penpot events while the run lasts: `"selection"` (the layers), `"page"`, `"shape"` (with the layer as third argument), `"save"`, `"file"`, `"theme"`. Returns `{ off() }`; the run ends with Stop or when none is left. |
 | `param(label, value, options?)` | A field above the editor for this setting; returns what it holds (as the type of `value`). Options: `min`, `max`, `step`, `choices`. Label and value must be written out in the code. |
 | `slider({ min, max, value, label })` | A slider in the panel: `for await (const v of slider(…)) { … }`. The loop gets the newest value and ends when you click *Done*. |
 | `notify(message)`, `alert(message)` | A notice in the panel.                                          |

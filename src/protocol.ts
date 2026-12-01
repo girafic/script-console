@@ -177,9 +177,11 @@ export type PluginToUi =
   /** The file's scripts; `saved` is the one just saved, `error` why it was not. */
   | { type: "file-scripts"; scripts: Script[]; saved?: Script; error?: string }
   /** Console lines while the script still runs; run-result has them all again. */
-  | { type: "run-log"; runId: number; entries: LogEntry[] }
+  /** `clear`: console.clear() ran; drop what came before these entries. */
+  | { type: "run-log"; runId: number; entries: LogEntry[]; clear?: boolean }
   /** "layout": waiting for Penpot before the script starts; "script": running it. */
-  | { type: "run-phase"; runId: number; phase: "layout" | "script" }
+  /** "listening": the script's code is done, its on() handlers still run. */
+  | { type: "run-phase"; runId: number; phase: "layout" | "script" | "listening" }
   | ({ type: "ask"; runId: number } & Ask)
   | ({ type: "worker-create"; runId: number } & WorkerSpec)
   | { type: "worker-post"; workerId: number; data: unknown }

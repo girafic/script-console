@@ -1115,3 +1115,70 @@ button.danger[data-appearance="primary"]:hover:not(:disabled) {
   width: calc(100% - 32px);
   margin: -6px 16px 16px;
 }
+
+/* --- ⌘K: run a script by name ------------------------------------------------ */
+
+.quick-run {
+  top: 56px;
+  transform: translateX(-50%);
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100% - 80px);
+  overflow: hidden;
+}
+
+.quick-input {
+  margin: 10px;
+  block-size: 34px;
+  box-sizing: border-box;
+  font-size: var(--font-size-m);
+}
+
+.quick-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 6px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.quick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--foreground-primary);
+}
+
+.quick-item.active {
+  background: var(--background-tertiary);
+  color: var(--accent-primary);
+}
+
+.quick-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-group {
+  flex: none;
+  font-size: 11px;
+  color: var(--foreground-secondary);
+}
+
+.quick-empty {
+  padding: 10px;
+  color: var(--foreground-secondary);
+}
+
+.quick-hint {
+  padding: 6px 12px 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--foreground-secondary);
+}

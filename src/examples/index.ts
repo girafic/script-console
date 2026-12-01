@@ -177,6 +177,7 @@ Keyboard shortcuts (Ctrl instead of ⌘ on Windows and Linux)
   Run the script                       ⌘↩
   Stop a running script                ⌘.
   Save the script                      ⌘S
+  Run a script by name                 ⌘K
   Show or hide the menu                ⌃M
   Settings                             ⌘,
   Text bigger / smaller / normal       ⌘+  ⌘−  ⌘0
@@ -1555,6 +1556,27 @@ for (const s of layers) {
 return \`\${layers.length} comments\`;
 `;
 
+const watchSelection = `// Watches the selection: whenever you select something in Penpot, this
+// shows what it is, and the gap between two layers. on() keeps the script
+// running ("Listening") until you press Stop.
+const describe = layers => {
+  console.clear();
+  if (layers.length === 0) return print("Select a layer in Penpot.");
+  for (const s of layers.slice(0, 10)) {
+    print(\`\${s.name} · \${s.type} · \${Math.round(s.width)} × \${Math.round(s.height)} at \${Math.round(s.x)}, \${Math.round(s.y)}\`);
+  }
+  if (layers.length > 10) print(\`… and \${layers.length - 10} more\`);
+  if (layers.length === 2) {
+    const [a, b] = layers;
+    const gapX = Math.max(b.x - (a.x + a.width), a.x - (b.x + b.width), 0);
+    const gapY = Math.max(b.y - (a.y + a.height), a.y - (b.y + b.height), 0);
+    print(\`Gap: \${Math.round(gapX)} across, \${Math.round(gapY)} down\`);
+  }
+};
+describe(selection());
+on("selection", describe);
+`;
+
 // --- batch 3: basics ---------------------------------------------------------------
 
 const promiseAll = `// Doing things at the same time: Promise.all waits for tasks that run side
@@ -1969,6 +1991,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:round-pixels", name: "Round to whole pixels", group: "Penpot", lang: "js", code: roundPixels },
   { id: "example:save-colours", name: "Save the page's colours to the library", group: "Penpot", lang: "js", code: saveColours },
   { id: "example:duplicate-grid", name: "Repeat a layer in a grid", group: "Penpot", lang: "js", code: duplicateGrid },
+  { id: "example:watch-selection", name: "Watch the selection (live)", group: "Penpot", lang: "js", code: watchSelection },
   { id: "example:file-overview", name: "File overview: versions, libraries, people", group: "Penpot", lang: "js", code: fileOverview },
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },

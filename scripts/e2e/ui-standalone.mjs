@@ -261,7 +261,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Workers|Misc" && exampleCount === 86,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Workers|Misc" && exampleCount === 87,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
@@ -365,6 +365,48 @@ return [keep, all, n, c, s];`);
   await page.waitForTimeout(200);
   const afterReset = [await bar.getByRole("checkbox", { name: "All pages" }).isChecked(), await bar.getByLabel("Columns").inputValue(), await bar.getByLabel("Keep").inputValue()];
   report(afterReset.join() === "false,5,^v6", "Reset puts the code's values back", afterReset);
+
+  // --- ⌘K: run a script by name ---
+  await page.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
+  await page.keyboard.press(`${mod}+KeyK`);
+  const quick = page.getByRole("dialog", { name: "Run a script" });
+  await quick.waitFor({ timeout: 3_000 });
+  await page.keyboard.type("zoom sel");
+  const firstHit = await quick.locator(".quick-item").first().getAttribute("data-id");
+  report(firstHit === "example:zoom", "⌘K in the editor opens Run a script; typing finds it", firstHit);
+  let runsBefore = await page.evaluate(() => window.__sent.filter((m) => m?.type === "run").length);
+  await page.keyboard.press("Enter");
+  // The editor still holds the settings test's code: it asks before dropping it.
+  const discard = page.locator(".confirm-dialog");
+  await discard.waitFor({ timeout: 2_000 });
+  report(/not saved/.test(await discard.innerText()), "with unsaved edits it asks first");
+  await discard.locator("button[data-appearance=primary]").click();
+  await page.waitForTimeout(500);
+  const quickRun = await lastRun();
+  report(
+    (await quick.count()) === 0 &&
+      (await page.evaluate(() => window.__sent.filter((m) => m?.type === "run").length)) === runsBefore + 1 &&
+      /zoomIntoView|viewport/.test(quickRun?.code ?? "") &&
+      (await page.locator("#script-name").inputValue()) === "Zoom to the selection",
+    "↩ opens the script and runs it",
+  );
+  await answer({});
+  await page.locator(".output").click();
+  await page.keyboard.press(`${mod}+KeyK`);
+  await quick.waitFor({ timeout: 3_000 });
+  await page.keyboard.type("introduction");
+  runsBefore = await page.evaluate(() => window.__sent.filter((m) => m?.type === "run").length);
+  await page.keyboard.press("Shift+Enter");
+  await page.waitForTimeout(400);
+  report(
+    (await page.locator("#script-name").inputValue()) === "Introduction" &&
+      (await page.evaluate(() => window.__sent.filter((m) => m?.type === "run").length)) === runsBefore,
+    "⇧↩ only opens it (⌘K also works outside the editor)",
+  );
+  await page.keyboard.press(`${mod}+KeyK`);
+  await quick.waitFor({ timeout: 3_000 });
+  await page.keyboard.press("Escape");
+  report((await quick.count()) === 0, "Esc closes it");
 
   // --- share link: copy it, open it, import it ---
   await setCode("// shared\nreturn 42;");

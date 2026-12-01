@@ -82,7 +82,27 @@ interface RunState {
   live?: LiveHelpers;
   /** What the panel's settings bar holds, by param() label. */
   params: Record<string, unknown>;
+  /** on() handlers: Penpot's listener ids. The run lasts while there are any. */
+  listeners: Set<symbol>;
+  /** Called when the last listener is gone. */
+  onIdle: (() => void) | null;
 }
+
+/** on()'s event names, short and Penpot's own. */
+const EVENTS: Record<string, "selectionchange" | "pagechange" | "shapechange" | "contentsave" | "filechange" | "themechange"> = {
+  selection: "selectionchange",
+  selectionchange: "selectionchange",
+  page: "pagechange",
+  pagechange: "pagechange",
+  shape: "shapechange",
+  shapechange: "shapechange",
+  save: "contentsave",
+  contentsave: "contentsave",
+  file: "filechange",
+  filechange: "filechange",
+  theme: "themechange",
+  themechange: "themechange",
+};
 
 type Handler = (...args: unknown[]) => void;
 
@@ -189,6 +209,7 @@ export class ScriptRunner {
           secret: Boolean(options?.secret),
         }).then((v) => (typeof v === "string" ? v : null)),
       param: (label: unknown, value: unknown) => paramValue(state.params, label, value),
+      on: (event: unknown, handler: unknown, target?: unknown) => this.listen(state, event, handler, target),
       // Workers, windows and fetch through the plugin window (sandbox/workers.ts).
       createWorker: (a: never, b?: never) => this.broker().createWorker(this.workerRun(state), a, b),
       createWindow: (a: never, b?: never) => this.broker().createWindow(this.workerRun(state), a, b),
@@ -252,6 +273,64 @@ export class ScriptRunner {
     this.workers?.fetchResult(result);
   }
 
+  /**
+   * on(event, handler): calls handler on each Penpot event of that kind for
+   * as long as the run lasts. A script that still listens when its code is
+   * done keeps running ("Listening") until Stop, or until off() is called.
+   */
+  private listen(state: RunState, event: unknown, handler: unknown, target?: unknown): { off: () => void } {
+    const type = EVENTS[String(event)];
+    if (!type) {
+      throw new Error(`on(): unknown event "${String(event)}"; use "selection", "page", "shape", "save", "file" or "theme".`);
+    }
+    if (typeof handler !== "function") throw new Error("on(): the second argument must be a function.");
+    if (state.ended || state.stopReason) return { off: () => {} };
+    let props: { shapeId: string } | undefined;
+    if (type === "shapechange") {
+      const id = typeof target === "string" ? target : (target as { id?: unknown } | undefined)?.id;
+      if (typeof id !== "string") throw new Error('on("shape", handler, shape): name the layer to watch.');
+      props = { shapeId: id };
+    }
+    const console = this.context.console;
+    const call = (payload: unknown) => {
+      if (state.ended || state.stopReason) return;
+      // Each event is a pause: the time limit starts over.
+      state.lastBeat = Date.now();
+      // The selection comes as ids; a script wants the layers.
+      const arg = type === "selectionchange" ? penpot.selection : payload;
+      const fail = (e: unknown) => {
+        if (state.stopReason) return;
+        const at = e instanceof Error ? this.positionInScript(e.stack, state.lines)?.line : undefined;
+        console.error(`on("${String(event)}"): ${errorText(e)}${at ? ` (line ${at})` : ""}`);
+      };
+      try {
+        const result = (handler as (arg: unknown) => unknown)(arg);
+        if (result && typeof (result as Promise<unknown>).then === "function") (result as Promise<unknown>).catch(fail);
+      } catch (e) {
+        fail(e);
+      }
+    };
+    const id = (penpot.on as (t: string, cb: (p: unknown) => void, props?: object) => symbol)(type, call, props);
+    state.listeners.add(id);
+    const off = () => {
+      if (!state.listeners.delete(id)) return;
+      penpot.off(id);
+      if (state.listeners.size === 0) state.onIdle?.();
+    };
+    return { off };
+  }
+
+  private removeListeners(state: RunState): void {
+    for (const id of state.listeners) {
+      try {
+        penpot.off(id);
+      } catch {
+        // Penpot may have dropped it already.
+      }
+    }
+    state.listeners.clear();
+  }
+
   /** Shows a question in the panel and waits for the answer. */
   private ask(state: RunState, question: Omit<Ask, "askId">): Promise<unknown> {
     if (state.stopReason) return Promise.reject(stopError(state.stopReason));
@@ -304,6 +383,7 @@ export class ScriptRunner {
     state.timeouts.clear();
     state.intervals.clear();
     state.asks.clear();
+    this.removeListeners(state);
     this.workers?.endRun(state.runId);
     state.live?.end();
     state.onStop?.();
@@ -347,6 +427,8 @@ export class ScriptRunner {
       asks: new Map(),
       lines: code.split("\n").length,
       params,
+      listeners: new Set(),
+      onIdle: null,
     };
     this.current = state;
 
@@ -362,6 +444,11 @@ export class ScriptRunner {
     console.onEntry = (entry) => {
       live.push(entry);
       flushTimer ??= setTimeout(flush, 100);
+    };
+    // console.clear() empties the panel's output too (handy in on() handlers).
+    console.onClear = () => {
+      live.length = 0;
+      if (!state.ended) this.send?.({ type: "run-log", runId, entries: [], clear: true });
     };
     // Runs whenever the event loop is free; a blocking loop starves it.
     const heartbeat = setInterval(() => {
@@ -421,6 +508,12 @@ export class ScriptRunner {
       // When Stop wins the race, the script's own promise may still settle.
       running.catch(() => {});
       const value = await Promise.race([running, stopped]);
+      // Still listening with on(): the run goes on until Stop or off().
+      if (state.listeners.size > 0) {
+        this.send?.({ type: "run-phase", runId, phase: "listening" });
+        flush();
+        await Promise.race([new Promise<void>((resolve) => (state.onIdle = resolve)), stopped]);
+      }
       const ms = Date.now() - started;
       return { ok: true, result: serialize(value), log: console.getEntries(), ms, warnings };
     } catch (e) {
@@ -431,6 +524,8 @@ export class ScriptRunner {
       if (flushTimer !== null) clearTimeout(flushTimer);
       console.locate = null;
       console.onEntry = null;
+      console.onClear = null;
+      this.removeListeners(state);
       // A question nobody answered counts as "no" / cancel.
       for (const resolve of state.asks.values()) resolve(null);
       state.asks.clear();
@@ -556,6 +651,8 @@ const PROBE_STATE: RunState = {
   asks: new Map(),
   lines: 0,
   params: {},
+  listeners: new Set(),
+  onIdle: null,
 };
 
 // Typed loosely: older Penpot versions may lack `history`.

@@ -510,6 +510,17 @@ return JSON.stringify(1);`,
       await page.waitForTimeout(1500);
       await frame.getByRole("button", { name: /^Stop/ }).click();
     }
+    // A live script: it listens until Stop. Select everything in Penpot
+    // (⌘A on the canvas) and see the output follow.
+    let watched = "";
+    if (id === "example:watch-selection") {
+      await frame.locator(".status-running", { hasText: "Listening" }).waitFor({ timeout: 10_000 }).catch(() => {});
+      await page.locator(".viewport, [class*=viewport]").first().click({ position: { x: 30, y: 30 } });
+      await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+KeyA`);
+      await page.waitForTimeout(1500);
+      watched = await frame.locator(".output").innerText();
+      await frame.getByRole("button", { name: /^Stop/ }).click();
+    }
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
       const done = await frame.evaluate((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before);
@@ -533,6 +544,12 @@ return JSON.stringify(1);`,
     const text = r.output.replace(/\n/g, " ");
     if (id === "example:timers") {
       report(/stopped/i.test(r.status) && /tick 1/.test(text), `example ${id}: ticks, and Stop ends it`, r.status);
+    } else if (id === "example:watch-selection") {
+      report(
+        /listening/i.test(watched) && / · \w+ · \d+ × \d+ at /.test(watched) && /stopped/i.test(r.status),
+        `example ${id}: listens, shows what ⌘A selected in Penpot, and Stop ends it`,
+        watched.replace(/\n/g, " | ").slice(0, 160),
+      );
     } else if (id === "example:runaway") {
       report(/stopped/i.test(r.status) && /3 s without a pause/.test(text), `example ${id}: stopped by its 3 s limit`, r.status);
     } else if (id === "example:token-api" && /HTTP 401/.test(text)) {
