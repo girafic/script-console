@@ -121,6 +121,13 @@ declare function editImage<O = any>(
   },
 ): Promise<import("@penpot/plugin-types").Shape>;
 
+/**
+ * Puts `code` into the editor as a new, unsaved script when the run ends,
+ * e.g. a script that a script wrote. (It asks first if the editor has
+ * unsaved changes.)
+ */
+declare function openInEditor(code: string, name?: string, lang?: "js" | "ts"): void;
+
 /** What on() returns: off() stops listening (the run ends when none is left). */
 interface ScriptListener {
   off(): void;
@@ -256,7 +263,10 @@ declare function Rectangle(props?: ShapeProps<import("@penpot/plugin-types").Rec
 declare function Ellipse(props?: ShapeProps<import("@penpot/plugin-types").Ellipse> | null): import("@penpot/plugin-types").Ellipse;
 /** A text layer: Text("Hello", { x: 10, y: 10, fontSize: "24" }) */
 declare function Text(characters: string, props?: ShapeProps<import("@penpot/plugin-types").Text> | null): import("@penpot/plugin-types").Text;
-/** A board with props and children: Board({ name: "Card", width: 200, height: 120 }, child, …) */
+/**
+ * A board with props and children: Board({ name: "Card", width: 200, height: 120 }, child, …).
+ * The children can also go in the props: Board({ name: "Card", children: [a, b] }).
+ */
 declare function Board(
   props?: ShapeProps<import("@penpot/plugin-types").Board> | null,
   ...children: import("@penpot/plugin-types").Shape[]
@@ -267,7 +277,7 @@ declare function Board(
  * the page's 0,0 inside whatever board is there, even a component copy.
  */
 declare function fromSvg(svg: string): import("@penpot/plugin-types").Group | null;
-/** Groups layers: Group(a, b) or Group({ name: "Icons" }, a, b) */
+/** Groups layers: Group(a, b), Group({ name: "Icons" }, a, b) or Group({ name: "Icons", children: [a, b] }) */
 declare function Group(...shapes: import("@penpot/plugin-types").Shape[]): import("@penpot/plugin-types").Group;
 declare function Group(
   props: ShapeProps<import("@penpot/plugin-types").Group> | null,

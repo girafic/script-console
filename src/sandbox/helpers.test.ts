@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fill, hex, hexColor, stroke } from "./helpers";
+import { fill, hex, hexColor, shapes, stroke } from "./helpers";
 
 describe("colours", () => {
   test("short hex is written out; Penpot reads #eee as #000eee", () => {
@@ -33,5 +33,51 @@ describe("colours", () => {
     expect(fill("#00000080", 0.5).fillOpacity).toBeCloseTo(0.25, 2);
     expect(stroke("#fff", 2)).toMatchObject({ strokeColor: "#ffffff", strokeWidth: 2, strokeOpacity: 1 });
     expect(fill("white")).toEqual({ fillColor: "#ffffff", fillOpacity: 1 });
+  });
+});
+
+describe("Board() and Group()", () => {
+  // Just enough of penpot for the two helpers.
+  const fake = () => {
+    const made: Record<string, unknown>[] = [];
+    (globalThis as Record<string, unknown>).penpot = {
+      createBoard: () => {
+        const board = {
+          type: "board",
+          inside: [] as unknown[],
+          appendChild(child: unknown) {
+            this.inside.push(child);
+          },
+          resize(width: number, height: number) {
+            Object.assign(this, { width, height });
+          },
+        };
+        made.push(board);
+        return board;
+      },
+      group: (members: unknown[]) => ({ type: "group", members }),
+    };
+    return made;
+  };
+  const shape = (name: string) => ({ type: "rectangle", name });
+
+  test("children: [...] in the props are put in, not assigned", () => {
+    fake();
+    const a = shape("a");
+    const b = shape("b");
+    const c = shape("c");
+    const board = shapes.Board({ name: "Card", width: 100, height: 50, children: [a, b] }, c) as unknown as Record<string, unknown>;
+    expect(board.inside).toEqual([a, b, c]);
+    expect("children" in board).toBe(false);
+    expect(board).toMatchObject({ name: "Card", width: 100, height: 50 });
+  });
+
+  test("Group() takes children in the props too", () => {
+    fake();
+    const a = shape("a");
+    const b = shape("b");
+    const group = shapes.Group({ name: "Pair", children: [a] }, b) as unknown as Record<string, unknown>;
+    expect(group.members).toEqual([a, b]);
+    expect(group.name).toBe("Pair");
   });
 });

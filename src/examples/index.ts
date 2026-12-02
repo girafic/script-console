@@ -2167,14 +2167,16 @@ const png = await layer.export({ type: "png", scale });
 
 const worker = createWorker(async w => {
   const { pipeline, RawImage } = await w.import("@huggingface/transformers@4.3.2");
+  // How much has come, over all the model's files, every 20 %.
+  const size = bytes =>
+    bytes >= 1e9 ? \`\${(bytes / 1e9).toFixed(1)} GB\` : bytes >= 1e6 ? \`\${Math.round(bytes / 1e6)} MB\` : \`\${Math.round(bytes / 1e3)} KB\`;
   let shown = 0;
   const remove = await pipeline("background-removal", "onnx-community/ormbg-ONNX", {
     dtype: "q8",
     progress_callback: p => {
-      // Download progress, now and then.
-      if (p.status === "progress" && p.file.endsWith(".onnx") && p.progress - shown >= 20) {
+      if (p.status === "progress_total" && p.total > 1e6 && p.progress - shown >= 20) {
         shown = p.progress;
-        console.log(\`Loading the model… \${Math.round(p.progress)} %\`);
+        console.log(\`Loading the model… \${size(p.loaded)} of \${size(p.total)}\`);
       }
     },
   });

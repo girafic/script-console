@@ -361,6 +361,15 @@ function adopt(parent: Board, children: Shape[]): void {
   for (const child of children.flat()) parent.appendChild(child);
 }
 
+// Penpot's `children` setter only reorders the layers already inside, so a
+// `children` list in the props of Board() or Group() means "put these in".
+function splitChildren(props: Props | null | undefined): { children: Shape[]; rest: Props | null } {
+  if (!props || !("children" in props)) return { children: [], rest: props ?? null };
+  const { children, ...rest } = props as Props & { children?: unknown };
+  const list = Array.isArray(children) ? (children.flat() as Shape[]) : children ? [children as Shape] : [];
+  return { children: list, rest };
+}
+
 export const shapes = {
   /** Rectangle({ x, y, width, height, fills: [fill("#f00")], name }) */
   Rectangle: (props?: Props | null) => assign(penpot.createRectangle(), props),
@@ -395,21 +404,22 @@ export const shapes = {
       catcher.remove();
     }
   },
-  /** Board({ name, width, height }, child, child…) */
+  /** Board({ name, width, height }, child, child…); children: [...] in the props works too. */
   Board: (props?: Props | null, ...children: Shape[]) => {
-    const board = assign(penpot.createBoard(), props);
-    adopt(board, children);
+    const { children: listed, rest } = splitChildren(props);
+    const board = assign(penpot.createBoard(), rest);
+    adopt(board, [...listed, ...children]);
     return board;
   },
-  /** Group(shape, shape…) or Group({ name }, shape, shape…) */
+  /** Group(shape, shape…) or Group({ name }, shape, shape…); children: [...] in the props works too. */
   Group: (...args: (Props | Shape | null)[]) => {
     const first = args[0];
     const hasProps = first === null || (typeof first === "object" && !("type" in (first as object)));
-    const props = hasProps ? (first as Props | null) : null;
-    const members = (hasProps ? args.slice(1) : args) as Shape[];
+    const { children: listed, rest } = splitChildren(hasProps ? (first as Props | null) : null);
+    const members = [...listed, ...((hasProps ? args.slice(1) : args) as Shape[])];
     const group = penpot.group(members.flat());
     if (!group) throw new Error("Penpot could not group these layers.");
-    return assign(group, props);
+    return assign(group, rest);
   },
 };
 

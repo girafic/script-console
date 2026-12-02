@@ -196,6 +196,8 @@ export type PluginToUi =
   | { type: "window-size"; width: number; height: number }
   /** notify()/alert(): a short message in the panel. */
   | { type: "notify"; runId: number; text: string; level: "info" | "warn" }
+  /** openInEditor(): code for the editor, as a new unsaved script, once the run ends. */
+  | { type: "open-code"; runId: number; code: string; name: string; lang: "js" | "ts" }
   /** slider(): a control in the panel that feeds values to the script. */
   | {
       type: "input-open";

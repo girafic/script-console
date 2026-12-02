@@ -27,7 +27,14 @@ export function failed() {
 }
 
 export async function launch() {
-  const browser = await chromium.launch({ channel: "chrome", headless: !process.env.HEADED });
+  // The devenv's certificate is self-signed; skipping the check also avoids
+  // ERR_CERT_VERIFIER_CHANGED, which breaks loading when the system's
+  // certificate settings change while the browser runs.
+  const browser = await chromium.launch({
+    channel: "chrome",
+    headless: !process.env.HEADED,
+    args: ["--ignore-certificate-errors", "--disable-component-update"],
+  });
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     viewport: { width: 1440, height: 900 },
@@ -40,18 +47,20 @@ export async function launch() {
 
 export async function login(page) {
   const account = JSON.parse(readFileSync(join(homedir(), ".config/penpot-harness/account.json"), "utf8"));
-  // The devenv's login page now and then does not render on the first
-  // load: try a second time before giving up.
+  // The devenv's login page now and then does not render (its many script
+  // files fail to load, e.g. with ERR_CERT_VERIFIER_CHANGED): load it again,
+  // really again (the same URL alone would not reload), up to three times.
   for (let attempt = 1; ; attempt++) {
     try {
+      if (attempt > 1) await page.goto("about:blank");
       await page.goto(`${PENPOT_URL}/#/auth/login`);
-      await page.locator("input[name=email]").fill(account.email, { timeout: 20_000 });
+      await page.locator("input[name=email]").fill(account.email, { timeout: 30_000 });
       await page.locator("input[name=password]").fill(account.password);
       await page.locator("button[type=submit]").click();
       await page.waitForURL(/dashboard/, { timeout: 30_000 });
       return;
     } catch (e) {
-      if (attempt >= 2) throw e;
+      if (attempt >= 3) throw e;
     }
   }
 }

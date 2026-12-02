@@ -215,6 +215,14 @@ export class ScriptRunner {
         }).then((v) => (typeof v === "string" ? v : null)),
       param: (label: unknown, value: unknown) => paramValue(state.params, label, value),
       on: (event: unknown, handler: unknown, target?: unknown) => this.listen(state, event, handler, target),
+      openInEditor: (code: unknown, name?: unknown, lang?: unknown) =>
+        this.send?.({
+          type: "open-code",
+          runId: state.runId,
+          code: String(code ?? ""),
+          name: name === undefined || name === null ? "New script" : String(name),
+          lang: lang === "ts" ? "ts" : "js",
+        }),
       // Workers, windows and fetch through the plugin window (sandbox/workers.ts).
       createWorker: (a: never, b?: never) => this.broker().createWorker(this.workerRun(state), a, b),
       createWindow: (a: never, b?: never) => this.broker().createWindow(this.workerRun(state), a, b),

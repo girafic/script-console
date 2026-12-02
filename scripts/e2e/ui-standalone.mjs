@@ -571,6 +571,22 @@ return [keep, all, n, c, s];`);
   await setDocked(false);
   report((await side.count()) === 0, "switching the setting off closes it");
 
+  // --- openInEditor(): code a script wrote opens in the editor, unsaved ---
+  await setCode("return 'edited';");
+  await page.evaluate(() =>
+    window.postMessage({ type: "open-code", runId: 9999, code: "// Written for you\nreturn 7;", name: "From a script", lang: "js" }, "*"),
+  );
+  const askOpen = page.locator(".confirm-dialog");
+  await askOpen.waitFor({ timeout: 3_000 });
+  report(/The run wrote a script, "From a script"/.test(await askOpen.innerText()), "with unsaved edits it asks before opening the script a run wrote");
+  await askOpen.locator("button[data-appearance=primary]").click();
+  await page.waitForTimeout(300);
+  report(
+    (await page.locator("#script-name").inputValue()) === "From a script" &&
+      /return 7;/.test((await page.locator(".script-editor .view-lines").innerText()).replace(/\u00a0/g, " ")),
+    "then opens it, unsaved",
+  );
+
   // --- share link: copy it, open it, import it ---
   await setCode("// shared\nreturn 42;");
   await page.locator("#script-name").fill("Answer");

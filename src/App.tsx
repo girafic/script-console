@@ -176,6 +176,9 @@ export default function App() {
     /** The script as it was when it ran, for the history. */
     source: { name: string; sourceId: string | null; lang: Lang; code: string };
   } | null>(null);
+  /** Code a script asked to open (openInEditor), waiting for its run to end. */
+  const openAfterRun = useRef<{ name: string; lang: Lang; code: string } | null>(null);
+  const openAfterRunNow = useRef<() => void>(() => {});
   /** The last runs, newest first; kept while the plugin is open. */
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -261,6 +264,12 @@ export default function App() {
         case "scripts":
           setScripts(msg.scripts);
           break;
+        case "open-code": {
+          // Opened when the run is over, so the panel shows its result first.
+          openAfterRun.current = { name: msg.name, lang: msg.lang, code: msg.code };
+          if (!pending.current || pending.current.runId !== msg.runId) openAfterRunNow.current();
+          break;
+        }
         case "file-scripts": {
           setFileScripts(msg.scripts);
           if (msg.error) flashRef.current(`Not saved in this file: ${msg.error}`);
@@ -370,6 +379,7 @@ export default function App() {
           setRuns((n) => n + 1);
           const entry: HistoryEntry = { id: ++historySeq.current, at: Date.now(), ...p.source, view };
           setHistory((list) => [entry, ...list].slice(0, 20));
+          if (openAfterRun.current) setTimeout(() => openAfterRunNow.current(), 0);
           break;
         }
       }
@@ -799,6 +809,23 @@ export default function App() {
       EXAMPLES.find((e) => e.id === entry.sourceId);
     const base = saved ? { sourceId: saved.id, name: saved.name, lang: saved.lang, code: saved.code } : EMPTY;
     load({ sourceId: saved ? saved.id : null, name: entry.name, lang: entry.lang, code: entry.code }, base);
+  };
+
+  openAfterRunNow.current = async () => {
+    const next = openAfterRun.current;
+    openAfterRun.current = null;
+    if (!next) return;
+    if (dirtyRef.current) {
+      const ok = await askConfirm({
+        title: "Open the new script",
+        message: `The run wrote a script, "${next.name}". Open it? The changes in the editor are not saved.`,
+        confirmLabel: "Discard changes",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    openUnsaved(next);
+    flash(`Opened "${next.name}", unsaved. Read it before you run it.`);
   };
 
   const copyAgentInstructions = async () => {

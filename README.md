@@ -171,6 +171,7 @@ reference.
 | `await confirm(question)`    | Asks yes/no in the panel; `true` or `false`.                         |
 | `await prompt(question, initial?, { secret? })` | Asks for a line of text in the panel; the text, or `null` when cancelled. `secret: true` hides what is typed. |
 | `editImage(layer, edit, settings?)` | The layer as pixels: `edit(image, options)` changes `image.data` (RGBA) in a worker, or returns `{ data, width, height }`; the result comes back as a new layer next to it (or into its fill with `replace: true`). Settings: `options`, `scale`, `format` (png, jpeg, webp), `quality`. |
+| `openInEditor(code, name?)`  | When the run ends, the editor shows `code` as a new, unsaved script (e.g. one a script wrote). |
 | `on(event, handler)`         | Calls `handler` on Penpot events while the run lasts: `"selection"` (the layers), `"page"`, `"shape"` (with the layer as third argument), `"save"`, `"file"`, `"theme"`. Returns `{ off() }`; the run ends with Stop or when none is left. |
 | `param(label, value, options?)` | A field above the editor for this setting; returns what it holds (as the type of `value`). Options: `min`, `max`, `step`, `choices`. Label and value must be written out in the code. |
 | `slider({ min, max, value, label })` | A slider in the panel: `for await (const v of slider(…)) { … }`. The loop gets the newest value and ends when you click *Done*. |
