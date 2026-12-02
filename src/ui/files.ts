@@ -86,6 +86,47 @@ export async function readFiles(files: Iterable<File>): Promise<{ scripts: Impor
   return { scripts, skipped };
 }
 
+const TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  pdf: "application/pdf",
+  zip: "application/zip",
+  json: "application/json",
+  excalidraw: "application/json",
+  csv: "text/csv",
+  txt: "text/plain",
+  md: "text/markdown",
+  html: "text/html",
+  css: "text/css",
+  js: "text/javascript",
+  ts: "text/plain",
+};
+
+/** A media type for a file by its extension; unknown text is plain text, unknown bytes are just bytes. */
+export function typeFor(name: string, isText: boolean): string {
+  const type = TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? (isText ? "text/plain" : "application/octet-stream");
+  return isText && !type.includes("charset") ? `${type};charset=utf-8` : type;
+}
+
+/** What a script's download() sends, ready to save: an object of files becomes a zip. */
+export function scriptDownload(
+  name: string,
+  data: Uint8Array | string | Record<string, Uint8Array | string>,
+  type?: string,
+): { data: Uint8Array | string; type: string } {
+  if (typeof data === "string" || ArrayBuffer.isView(data)) {
+    return { data, type: type ?? typeFor(name, typeof data === "string") };
+  }
+  const entries: Record<string, Uint8Array> = {};
+  for (const [path, value] of Object.entries(data)) entries[path] = typeof value === "string" ? strToU8(value) : value;
+  return { data: zipSync(entries, { level: 6 }), type: type ?? "application/zip" };
+}
+
 /** Saves bytes or text as a file. Needs the manifest permission `allow:downloads`. */
 export function download(name: string, data: Uint8Array | string, type: string): void {
   const blob = new Blob([data as BlobPart], { type });

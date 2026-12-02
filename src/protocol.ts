@@ -198,6 +198,8 @@ export type PluginToUi =
   | { type: "notify"; runId: number; text: string; level: "info" | "warn" }
   /** openInEditor(): code for the editor, as a new unsaved script, once the run ends. */
   | { type: "open-code"; runId: number; code: string; name: string; lang: "js" | "ts" }
+  /** download(): a file to save; an object of files becomes a zip. */
+  | { type: "download"; name: string; data: Uint8Array | string | Record<string, Uint8Array | string>; mime?: string }
   /** slider(): a control in the panel that feeds values to the script. */
   | {
       type: "input-open";

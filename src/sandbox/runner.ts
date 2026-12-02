@@ -44,6 +44,7 @@ import {
 import { LiveHelpers } from "./live";
 import { paramValue } from "./params";
 import { editImage, type EditSettings } from "./images";
+import { downloadPayload } from "./download";
 
 declare const penpotMgmt: unknown;
 
@@ -223,6 +224,11 @@ export class ScriptRunner {
           name: name === undefined || name === null ? "New script" : String(name),
           lang: lang === "ts" ? "ts" : "js",
         }),
+      download: (name: unknown, data: unknown, type?: unknown) => {
+        if (!this.send) throw new Error("download() needs the plugin window.");
+        const file = downloadPayload(name, data);
+        this.send({ type: "download", ...file, mime: type === undefined || type === null ? undefined : String(type) });
+      },
       // Workers, windows and fetch through the plugin window (sandbox/workers.ts).
       createWorker: (a: never, b?: never) => this.broker().createWorker(this.workerRun(state), a, b),
       createWindow: (a: never, b?: never) => this.broker().createWindow(this.workerRun(state), a, b),

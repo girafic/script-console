@@ -2,6 +2,7 @@
 // Without a sandbox, the UI's messages to `parent` come back to the page
 // itself, so a run can be inspected as the message it would send.
 //   SHOTS=dir  also saves screenshots there
+import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { PLUGIN_URL, paste } from "./harness.mjs";
 
@@ -261,7 +262,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 98,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 99,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
@@ -585,6 +586,19 @@ return [keep, all, n, c, s];`);
     (await page.locator("#script-name").inputValue()) === "From a script" &&
       /return 7;/.test((await page.locator(".script-editor .view-lines").innerText()).replace(/\u00a0/g, " ")),
     "then opens it, unsaved",
+  );
+
+  // --- download(): a file a script saves; an object of files is a zip ---
+  const scriptDownload = page.waitForEvent("download", { timeout: 5_000 }).catch(() => null);
+  await page.evaluate(() =>
+    window.postMessage({ type: "download", name: "boards.zip", data: { "a.svg": "<svg/>", "b/c.txt": "hi" } }, "*"),
+  );
+  const zipped = await scriptDownload;
+  const zipBytes = zipped ? new Uint8Array(readFileSync(await zipped.path())) : new Uint8Array();
+  report(
+    zipped?.suggestedFilename() === "boards.zip" && zipBytes[0] === 0x50 && zipBytes[1] === 0x4b,
+    "download() with an object of files saves a zip",
+    zipped?.suggestedFilename(),
   );
 
   // --- share link: copy it, open it, import it ---

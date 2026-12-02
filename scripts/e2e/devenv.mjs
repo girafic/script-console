@@ -452,6 +452,7 @@ return JSON.stringify(penpot.selection.length);`;
     "example:image-palette": select("loopFace"),
     "example:sticker-outline": select("loopFace"),
     "example:remove-background": select("loopFace"),
+    "example:export-layers": select("loopFace"),
     "example:voronoi": select(),
     "example:gradients": select("loopA", "loopC"),
     "example:shuffle": select("loopA", "loopB", "loopC"),
@@ -690,6 +691,49 @@ return JSON.stringify({ types: b.children.map(c => c.type).sort(), fill: rect?.f
       "an Excalidraw library becomes one component per item",
       { kit, out: r.output.replace(/\n/g, " ").slice(0, 160) },
     );
+  }
+
+  // --- export: the selection as files, several in one zip -----------------------------
+  {
+    await u.json(`const a = Board({ name: "e2e export / A", x: 5000, y: 0, width: 200, height: 120, fills: [fill("#e03131")] },
+  Text("Hi", { x: 5020, y: 20, fontSize: "24" }));
+const b = Board({ name: "e2e export B", x: 5300, y: 0, width: 200, height: 120 },
+  Rectangle({ x: 5310, y: 10, width: 80, height: 40, fills: [fill("#2f9e44")] }));
+penpot.selection = [a, b];
+storage.exportBoards = [a.id, b.id];
+return JSON.stringify(1);`);
+    await u.pick("example:export-layers");
+    const settings = frame.getByRole("group", { name: "Script settings" });
+    const exportAs = async (format) => {
+      await settings.getByLabel("Format").selectOption(format);
+      const [file, r] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.run()]);
+      return { name: file.suggestedFilename(), bytes: new Uint8Array(readFileSync(await file.path())), r };
+    };
+    const out = (r) => r.output.replace(/\n/g, " | ").slice(0, 200);
+    let x = await exportAs("png");
+    let zip = unzipSync(x.bytes);
+    const png = zip["e2e export B@2x.png"];
+    const width = png ? (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19] : 0;
+    report(
+      x.r.ok && Object.keys(zip).sort().join("|") === "e2e export - A@2x.png|e2e export B@2x.png" && width === 400,
+      "Export: the selection as PNGs at 2x, in one zip",
+      { name: x.name, files: Object.keys(zip), width },
+    );
+    x = await exportAs("svg");
+    zip = unzipSync(x.bytes);
+    report(
+      x.r.ok && new TextDecoder().decode(zip["e2e export B.svg"] ?? new Uint8Array()).startsWith("<svg") && /→.*−\d+ %/.test(x.r.output),
+      "Export: SVGs made smaller with SVGO",
+      out(x.r),
+    );
+    x = await exportAs("pdf");
+    report(
+      x.r.ok && x.name.endsWith(".pdf") && new TextDecoder().decode(x.bytes.slice(0, 5)) === "%PDF-" && /2 pages/.test(x.r.output),
+      "Export: one PDF for both boards",
+      { name: x.name, out: out(x.r) },
+    );
+    await u.json(`for (const id of storage.exportBoards) penpot.currentPage.getShapeById(id)?.remove();
+return JSON.stringify(1);`);
   }
 
   // --- workers: what the examples made, logs, errors, Stop, fetch errors -------------------

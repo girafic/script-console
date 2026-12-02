@@ -34,7 +34,7 @@ import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
 import { fetchScripts, LONG_LINK, readShareLink, shareLink, toMarkdown } from "./ui/share";
 import { describeScript } from "./ui/describe";
 import { WorkerHost } from "./ui/worker-host";
-import { download, fileName, readFiles, zipScripts } from "./ui/files";
+import { download, fileName, readFiles, scriptDownload, zipScripts } from "./ui/files";
 import { clamp, editorOptions, loadSettings, modelOptions, saveSettings, WINDOW_SIZES, type Settings } from "./ui/settings";
 import { inline, toJson } from "./ui/snode";
 
@@ -268,6 +268,12 @@ export default function App() {
           // Opened when the run is over, so the panel shows its result first.
           openAfterRun.current = { name: msg.name, lang: msg.lang, code: msg.code };
           if (!pending.current || pending.current.runId !== msg.runId) openAfterRunNow.current();
+          break;
+        }
+        case "download": {
+          // download() in a script: the browser saves it, like any download.
+          const file = scriptDownload(msg.name, msg.data, msg.mime);
+          download(msg.name, file.data, file.type);
           break;
         }
         case "file-scripts": {

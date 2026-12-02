@@ -2448,6 +2448,132 @@ return await editImage(layer, image => {
 }, { name: \`\${layer.name} (trimmed)\` });
 `;
 
+const exportLayers = `// Saves the selected layers, or every board on this page when nothing is
+// selected, as files: PNG, JPEG or WebP at the scale and quality you set,
+// SVG (made smaller with SVGO if you like) or PDF (all in one, if you
+// like). Several files come as one zip. The output lists every file with
+// its size. SVGO and pdf-lib load from jsDelivr when they are needed.
+const format = param("Format", "png", { choices: ["png", "jpeg", "webp", "svg", "pdf"] });
+const scale = param("Scale (PNG, JPEG, WebP)", 2, { min: 0.5, max: 4, step: 0.5 });
+const quality = param("Quality (JPEG, WebP)", 85, { min: 10, max: 100, step: 5 });
+const background = param("Background (JPEG)", "#ffffff");
+const optimise = param("Optimise SVG", true);
+const onePdf = param("One PDF for all", true);
+const zipAlways = param("Zip a single file too", false);
+
+const selected = selection();
+const layers = selected.length > 0
+  ? selected
+  : penpot.currentPage.root.children
+      .filter(s => s.type === "board" && !s.hidden)
+      .sort((a, b) => a.y - b.y || a.x - b.x);
+if (layers.length === 0) return "Select some layers, or add boards to this page.";
+
+const raster = ["png", "jpeg", "webp"].includes(format);
+const ext = format === "jpeg" ? "jpg" : format;
+const safe = name => name.replace(/[\\\\/:*?"<>|]+/g, "-").replace(/\\s+/g, " ").trim() || "layer";
+const used = new Set();
+const fileName = (base, extension) => {
+  let name = \`\${base}.\${extension}\`;
+  for (let n = 2; used.has(name.toLowerCase()); n++) name = \`\${base} (\${n}).\${extension}\`;
+  used.add(name.toLowerCase());
+  return name;
+};
+const size = bytes => bytes < 1024 * 1024 ? \`\${(bytes / 1024).toFixed(1)} KB\` : \`\${(bytes / 1024 / 1024).toFixed(1)} MB\`;
+
+// What Penpot's export can't do runs in a worker: the quality of JPEG and
+// WebP, SVGO, and one PDF from many.
+const worker = createWorker(async w => {
+  w.onrequest = async ({ data }) => {
+    if (data.job === "encode") {
+      const bitmap = await createImageBitmap(new Blob([data.png], { type: "image/png" }));
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const ctx = canvas.getContext("2d");
+      if (data.background) {
+        // JPEG has no transparency: this colour shows through instead.
+        ctx.fillStyle = data.background;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.drawImage(bitmap, 0, 0);
+      const blob = await canvas.convertToBlob({ type: data.type, quality: data.quality });
+      if (blob.type !== data.type) throw new Error(\`This browser can't write \${data.type}.\`);
+      return new Uint8Array(await blob.arrayBuffer());
+    }
+    if (data.job === "svg") {
+      const { optimize } = await w.import("svgo@4.1.0/dist/svgo.browser.js");
+      const svg = optimize(new TextDecoder().decode(data.bytes), { multipass: true }).data;
+      return { svg, bytes: new TextEncoder().encode(svg).length };
+    }
+    if (data.job === "pdf") {
+      const { PDFDocument } = await w.import("pdf-lib@1.17.1");
+      const out = await PDFDocument.create();
+      for (const bytes of data.pdfs) {
+        const doc = await PDFDocument.load(bytes);
+        for (const page of await out.copyPages(doc, doc.getPageIndices())) out.addPage(page);
+      }
+      return await out.save();
+    }
+  };
+});
+
+print(\`Exporting \${layers.length} layer\${layers.length === 1 ? "" : "s"} as \${format.toUpperCase()}\${raster ? \` at \${scale}x\` : ""}…\`);
+const files = {};
+const rows = [];
+const pdfs = [];
+for (const layer of layers) {
+  if (raster) {
+    const name = fileName(safe(layer.name) + (scale === 1 ? "" : \`@\${scale}x\`), ext);
+    const png = await layer.export({ type: "png", scale });
+    files[name] = format === "png"
+      ? png
+      : await worker.request({
+          job: "encode",
+          png,
+          type: \`image/\${format}\`,
+          quality: quality / 100,
+          background: format === "jpeg" ? background : null,
+        });
+    rows.push(\`\${name}  \${size(files[name].length)}\`);
+  } else if (format === "svg") {
+    const name = fileName(safe(layer.name), "svg");
+    const raw = await layer.export({ type: "svg" });
+    if (optimise) {
+      const { svg, bytes } = await worker.request({ job: "svg", bytes: raw });
+      files[name] = svg;
+      rows.push(\`\${name}  \${size(raw.length)} → \${size(bytes)} (−\${Math.round((1 - bytes / raw.length) * 100)} %)\`);
+    } else {
+      files[name] = raw;
+      rows.push(\`\${name}  \${size(raw.length)}\`);
+    }
+  } else {
+    const pdf = await layer.export({ type: "pdf" });
+    if (onePdf && layers.length > 1) {
+      pdfs.push(pdf);
+    } else {
+      const name = fileName(safe(layer.name), "pdf");
+      files[name] = pdf;
+      rows.push(\`\${name}  \${size(pdf.length)}\`);
+    }
+  }
+}
+if (pdfs.length > 0) {
+  const name = fileName(safe(penpot.currentPage.name), "pdf");
+  files[name] = await worker.request({ job: "pdf", pdfs });
+  rows.push(\`\${name}  \${size(files[name].length)}, \${pdfs.length} pages\`);
+}
+worker.terminate();
+
+print(rows.join("\\n"));
+const names = Object.keys(files);
+if (names.length === 1 && !zipAlways) {
+  download(names[0], files[names[0]]);
+  return \`Saved \${names[0]}\`;
+}
+const zip = \`\${safe(penpot.currentPage.name)} (\${format}).zip\`;
+download(zip, files);
+return \`Saved \${zip} with \${names.length} files\`;
+`;
+
 const compressImage = `// Makes a picture smaller in bytes: the selected layer as WebP or JPEG at
 // the quality you set. The output shows both sizes. JPEG has no
 // transparency, so transparent parts become white. With "Replace", the
@@ -2808,6 +2934,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:image-filters", name: "Filters: duotone, sepia, invert, posterize", group: "Images", lang: "js", code: imageFilters },
   { id: "example:blur-sharpen", name: "Blur, sharpen or pixelate", group: "Images", lang: "js", code: blurSharpen },
   { id: "example:trim-image", name: "Trim transparent edges", group: "Images", lang: "js", code: trimImage },
+  { id: "example:export-layers", name: "Export the selection or boards (PNG, JPEG, WebP, SVG, PDF)", group: "Images", lang: "js", code: exportLayers },
   { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },
   { id: "example:image-palette", name: "Colour palette from a picture", group: "Images", lang: "js", code: imagePalette },
   { id: "example:sticker-outline", name: "Sticker outline", group: "Images", lang: "js", code: stickerOutline },

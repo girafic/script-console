@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { TICK as UI_TICK } from "../editor/instrument";
 import { TICK as SANDBOX_TICK } from "../sandbox/runner";
 import type { Script } from "../protocol";
-import { fileName, readFiles, zipScripts } from "./files";
+import { strFromU8, unzipSync } from "fflate";
+import { fileName, readFiles, scriptDownload, typeFor, zipScripts } from "./files";
 
 const script = (name: string, lang: "js" | "ts", code: string): Script => ({ id: name, name, lang, code, updatedAt: 0 });
 
@@ -42,5 +43,26 @@ describe("files", () => {
 
   test("the loop check has the same name in the UI and the sandbox", () => {
     expect(UI_TICK).toBe(SANDBOX_TICK);
+  });
+});
+
+describe("download() from a script", () => {
+  test("the type follows the extension; text gets a charset", () => {
+    expect(typeFor("board.png", false)).toBe("image/png");
+    expect(typeFor("Board.SVG", true)).toBe("image/svg+xml;charset=utf-8");
+    expect(typeFor("notes", true)).toBe("text/plain;charset=utf-8");
+    expect(typeFor("blob", false)).toBe("application/octet-stream");
+  });
+
+  test("a file stays as it is; an object of files becomes a zip", () => {
+    const bytes = new Uint8Array([1, 2]);
+    expect(scriptDownload("a.pdf", bytes)).toEqual({ data: bytes, type: "application/pdf" });
+    expect(scriptDownload("a.txt", "hi", "text/x-custom")).toEqual({ data: "hi", type: "text/x-custom" });
+    const zip = scriptDownload("boards.zip", { "a.svg": "<svg/>", "b/c.png": bytes });
+    expect(zip.type).toBe("application/zip");
+    const files = unzipSync(zip.data as Uint8Array);
+    expect(Object.keys(files).sort()).toEqual(["a.svg", "b/c.png"]);
+    expect(strFromU8(files["a.svg"])).toBe("<svg/>");
+    expect(files["b/c.png"]).toEqual(bytes);
   });
 });

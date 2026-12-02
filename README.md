@@ -89,7 +89,7 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 98 in eight groups:
+- **Examples**, 99 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
   - *Penpot* (30): create shapes; rename the selection; list or hide boards
     from view mode on every page; find component copies whose main is
@@ -122,7 +122,9 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
-  - *Images* (9), all in the browser: remove the background with an AI
+  - *Images* (10), all in the browser: export the selection or every board
+    as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO) or
+    PDF (all in one), several files as a zip; remove the background with an AI
     model (ormbg, Apache-2.0; it downloads about 45 MB once and uploads
     nothing) or, for a plain background, with no download at all;
     brightness, contrast and saturation; duotone, sepia, invert and
@@ -172,6 +174,7 @@ reference.
 | `await prompt(question, initial?, { secret? })` | Asks for a line of text in the panel; the text, or `null` when cancelled. `secret: true` hides what is typed. |
 | `editImage(layer, edit, settings?)` | The layer as pixels: `edit(image, options)` changes `image.data` (RGBA) in a worker, or returns `{ data, width, height }`; the result comes back as a new layer next to it (or into its fill with `replace: true`). Settings: `options`, `scale`, `format` (png, jpeg, webp), `quality`. |
 | `openInEditor(code, name?)`  | When the run ends, the editor shows `code` as a new, unsaved script (e.g. one a script wrote). |
+| `download(name, data, type?)` | Saves a file like any browser download: bytes or text. An object of file names and contents becomes a zip (`download("boards.zip", { "a.png": bytes })`). |
 | `on(event, handler)`         | Calls `handler` on Penpot events while the run lasts: `"selection"` (the layers), `"page"`, `"shape"` (with the layer as third argument), `"save"`, `"file"`, `"theme"`. Returns `{ off() }`; the run ends with Stop or when none is left. |
 | `param(label, value, options?)` | A field above the editor for this setting; returns what it holds (as the type of `value`). Options: `min`, `max`, `step`, `choices`. Label and value must be written out in the code. |
 | `slider({ min, max, value, label })` | A slider in the panel: `for await (const v of slider(…)) { … }`. The loop gets the newest value and ends when you click *Done*. |

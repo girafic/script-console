@@ -128,6 +128,20 @@ declare function editImage<O = any>(
  */
 declare function openInEditor(code: string, name?: string, lang?: "js" | "ts"): void;
 
+/**
+ * Saves a file, the way the browser saves any download:
+ * `download("board.png", await layer.export({ type: "png" }))` or
+ * `download("names.txt", text)`. An object of file names and contents
+ * becomes a zip: `download("boards.zip", { "a.png": bytes, "b.svg": text })`
+ * (a "/" in a name makes a folder). The type follows the extension unless
+ * you pass one.
+ */
+declare function download(
+  name: string,
+  data: Uint8Array | ArrayBuffer | string | Record<string, Uint8Array | ArrayBuffer | string>,
+  type?: string,
+): void;
+
 /** What on() returns: off() stops listening (the run ends when none is left). */
 interface ScriptListener {
   off(): void;
