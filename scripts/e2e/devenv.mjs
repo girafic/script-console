@@ -453,6 +453,8 @@ return JSON.stringify(penpot.selection.length);`;
     "example:sticker-outline": select("loopFace"),
     "example:remove-background": select("loopFace"),
     "example:export-layers": select("loopFace"),
+    "example:svgo": select("loopFace"),
+    "example:vectorize": select("loopFace"),
     "example:voronoi": select(),
     "example:gradients": select("loopA", "loopC"),
     "example:shuffle": select("loopA", "loopB", "loopC"),
@@ -481,7 +483,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -562,6 +564,10 @@ return JSON.stringify(1);`,
       await page.waitForTimeout(200);
     }
     r = await u.done(before, 5_000).catch((e) => ({ ok: false, status: "no answer", output: e.message }));
+    if (r.status === "no answer" && process.env.FAILSHOTS) {
+      // FAILSHOTS=dir: what the panel showed when an example hung.
+      await page.screenshot({ path: `${process.env.FAILSHOTS}/${id.replace(/\W+/g, "-")}.png` }).catch(() => {});
+    }
     if (r.status === "no answer") await frame.getByRole("button", { name: /^Stop/ }).click().catch(() => {});
     const text = r.output.replace(/\n/g, " ");
     if (id === "example:timers") {
@@ -726,6 +732,16 @@ return JSON.stringify(1);`);
       "Export: SVGs made smaller with SVGO",
       out(x.r),
     );
+    await settings.getByLabel("Text as paths (SVG)").check();
+    x = await exportAs("svg");
+    zip = unzipSync(x.bytes);
+    const outlinedA = new TextDecoder().decode(zip["e2e export - A.svg"] ?? new Uint8Array());
+    report(
+      x.r.ok && outlinedA.startsWith("<svg") && !/<text/.test(outlinedA) && /texts? as paths/.test(x.r.output),
+      "Export: SVG with its text as paths",
+      out(x.r),
+    );
+    await settings.getByLabel("Text as paths (SVG)").uncheck();
     x = await exportAs("pdf");
     report(
       x.r.ok && x.name.endsWith(".pdf") && new TextDecoder().decode(x.bytes.slice(0, 5)) === "%PDF-" && /2 pages/.test(x.r.output),
@@ -734,6 +750,46 @@ return JSON.stringify(1);`);
     );
     await u.json(`for (const id of storage.exportBoards) penpot.currentPage.getShapeById(id)?.remove();
 return JSON.stringify(1);`);
+  }
+
+  // --- SVGO in a window: sizes, a setting, Insert, settings kept -------------------------
+  {
+    await u.json(`const b = Board({ name: "e2e svgo", x: 5000, y: 400, width: 120, height: 80 },
+  Ellipse({ x: 5010.123456, y: 410.987654, width: 40, height: 40, fills: [fill("#e03131")] }),
+  Text("Hi", { x: 5060, y: 420, fontSize: "20" }));
+penpot.selection = [b];
+return JSON.stringify(1);`);
+    await u.pick("example:svgo");
+    const started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 20_000 });
+    const win = frame.frameLocator(".sc-window-frame").first();
+    await win.locator(".sizes").filter({ hasText: "→" }).waitFor({ timeout: 30_000 });
+    const plugins = await win.locator(".settings label small").count();
+    await win.locator("label", { has: win.locator("small", { hasText: /^removeDimensions$/ }) }).locator("input").check();
+    await win.locator("label", { hasText: "Text as paths" }).locator("input").check();
+    await win.locator(".flash", { hasText: "as paths" }).waitFor({ timeout: 30_000 }).catch(() => {});
+    await page.waitForTimeout(800);
+    await win.getByRole("button", { name: "Markup" }).click();
+    const svgoMarkup = await win.locator("pre").innerText();
+    await win.getByRole("button", { name: "Insert into Penpot" }).click();
+    await win.locator(".flash", { hasText: "Inserted" }).waitFor({ timeout: 10_000 }).catch(() => {});
+    await frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+    r = await u.done(started, 30_000);
+    const svgo = await u.json(`const s = JSON.parse(penpot.localStorage.getItem("example:svgo-settings") ?? "null");
+const inserted = penpotUtils.findShapes(x => x.name === "e2e svgo (optimised)", penpot.currentPage.root);
+for (const x of [...inserted, ...penpotUtils.findShapes(x => x.name === "e2e svgo", penpot.currentPage.root)]) x.remove();
+penpot.localStorage.removeItem("example:svgo-settings");
+return JSON.stringify({ removeDimensions: s?.plugins?.removeDimensions, outline: s?.outline, inserted: inserted.length });`);
+    report(
+      r.ok && plugins >= 45 && svgo.removeDimensions === true && svgo.inserted === 1,
+      "SVGO window: every plugin to switch, Insert puts the result into Penpot, the settings are kept",
+      { plugins, svgo },
+    );
+    report(
+      svgo.outline === true && /<path/.test(svgoMarkup) && !/<text/.test(svgoMarkup),
+      "SVGO window: Text as paths leaves no <text> in the SVG",
+      svgoMarkup.slice(0, 120),
+    );
   }
 
   // --- workers: what the examples made, logs, errors, Stop, fetch errors -------------------

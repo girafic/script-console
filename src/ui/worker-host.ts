@@ -182,8 +182,11 @@ import("data:text/javascript;base64,${btoa(binary)}").catch((e) =>
     win.className = "sc-window";
     win.setAttribute("role", "dialog");
     win.setAttribute("aria-label", spec.title ?? "Script window");
-    win.style.left = `${spec.x ?? Math.max(8, (window.innerWidth - width) / 2 + offset)}px`;
-    win.style.top = `${spec.y ?? Math.max(8, (window.innerHeight - height - 30) / 2 + offset)}px`;
+    // Centred, each next one a little further down and right, but all of it
+    // inside the panel: a wide window shifted out would hide its ✕.
+    const inside = (at: number, size: number, room: number) => Math.max(8, Math.min(at, room - size - 8));
+    win.style.left = `${inside(spec.x ?? (window.innerWidth - width) / 2 + offset, width, window.innerWidth)}px`;
+    win.style.top = `${inside(spec.y ?? (window.innerHeight - height - 30) / 2 + offset, height + 30, window.innerHeight)}px`;
     win.style.width = `${width}px`;
     win.style.height = `${height + 30}px`;
 

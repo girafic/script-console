@@ -129,6 +129,19 @@ declare function editImage<O = any>(
 declare function openInEditor(code: string, name?: string, lang?: "js" | "ts"): void;
 
 /**
+ * The text of an SVG that Penpot exported, as paths: it then looks the same
+ * where its fonts can't load (another app, a website, a printer). The fonts
+ * come from the SVG's @font-face rules; each text keeps the width Penpot
+ * measured. Text whose font can't be loaded stays text (see `missing`).
+ *
+ * ```
+ * const svg = await layer.export({ type: "svg" });
+ * const { svg: outlined, converted } = await outlineText(svg);
+ * ```
+ */
+declare function outlineText(svg: string | Uint8Array): Promise<{ svg: string; converted: number; missing: string[] }>;
+
+/**
  * Saves a file, the way the browser saves any download:
  * `download("board.png", await layer.export({ type: "png" }))` or
  * `download("names.txt", text)`. An object of file names and contents

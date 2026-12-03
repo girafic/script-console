@@ -89,7 +89,7 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 99 in eight groups:
+- **Examples**, 101 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
   - *Penpot* (30): create shapes; rename the selection; list or hide boards
     from view mode on every page; find component copies whose main is
@@ -122,9 +122,14 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
-  - *Images* (10), all in the browser: export the selection or every board
-    as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO) or
-    PDF (all in one), several files as a zip; remove the background with an AI
+  - *Images* (12), all in the browser: export the selection or every board
+    as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO,
+    text as paths if you like) or PDF (all in one), several files as a zip;
+    optimise an SVG in a window with every SVGO setting, text as paths, a
+    preview and the sizes (like SVGOMG), then insert it into Penpot or save
+    it; trace a picture into vector shapes with
+    [openvector](https://github.com/Microck/openvector) (AGPL-3.0, as
+    WebAssembly from jsDelivr); remove the background with an AI
     model (ormbg, Apache-2.0; it downloads about 45 MB once and uploads
     nothing) or, for a plain background, with no download at all;
     brightness, contrast and saturation; duotone, sepia, invert and
@@ -174,6 +179,7 @@ reference.
 | `await prompt(question, initial?, { secret? })` | Asks for a line of text in the panel; the text, or `null` when cancelled. `secret: true` hides what is typed. |
 | `editImage(layer, edit, settings?)` | The layer as pixels: `edit(image, options)` changes `image.data` (RGBA) in a worker, or returns `{ data, width, height }`; the result comes back as a new layer next to it (or into its fill with `replace: true`). Settings: `options`, `scale`, `format` (png, jpeg, webp), `quality`. |
 | `openInEditor(code, name?)`  | When the run ends, the editor shows `code` as a new, unsaved script (e.g. one a script wrote). |
+| `outlineText(svg)` | The text of an SVG that Penpot exported, as paths, so it looks the same without its fonts. Resolves to `{ svg, converted, missing }`; text whose font can't be loaded stays text. Glyphs drawn with fontkit (MIT) from jsDelivr. |
 | `download(name, data, type?)` | Saves a file like any browser download: bytes or text. An object of file names and contents becomes a zip (`download("boards.zip", { "a.png": bytes })`). |
 | `on(event, handler)`         | Calls `handler` on Penpot events while the run lasts: `"selection"` (the layers), `"page"`, `"shape"` (with the layer as third argument), `"save"`, `"file"`, `"theme"`. Returns `{ off() }`; the run ends with Stop or when none is left. |
 | `param(label, value, options?)` | A field above the editor for this setting; returns what it holds (as the type of `value`). Options: `min`, `max`, `step`, `choices`. Label and value must be written out in the code. |

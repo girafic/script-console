@@ -45,6 +45,7 @@ import { LiveHelpers } from "./live";
 import { paramValue } from "./params";
 import { editImage, type EditSettings } from "./images";
 import { downloadPayload } from "./download";
+import { outlineText } from "./outline";
 
 declare const penpotMgmt: unknown;
 
@@ -243,6 +244,8 @@ export class ScriptRunner {
           edit,
           settings,
         ),
+      outlineText: (svg: unknown) =>
+        outlineText((source) => this.broker().createWorker(this.workerRun(state), source as never) as never, svg),
       // The small standard library (sandbox/helpers.ts) and what lives with
       // the run: timers, animate, viewport, slider, notify (sandbox/live.ts).
       assert,

@@ -2453,11 +2453,15 @@ const exportLayers = `// Saves the selected layers, or every board on this page 
 // SVG (made smaller with SVGO if you like) or PDF (all in one, if you
 // like). Several files come as one zip. The output lists every file with
 // its size. SVGO and pdf-lib load from jsDelivr when they are needed.
+// SVGs are optimised with the settings you last chose in "Optimise an SVG
+// (all SVGO settings)", or with SVGO's defaults. "Text as paths" turns the
+// text of SVGs into vector outlines, so they look the same without the fonts.
 const format = param("Format", "png", { choices: ["png", "jpeg", "webp", "svg", "pdf"] });
 const scale = param("Scale (PNG, JPEG, WebP)", 2, { min: 0.5, max: 4, step: 0.5 });
 const quality = param("Quality (JPEG, WebP)", 85, { min: 10, max: 100, step: 5 });
 const background = param("Background (JPEG)", "#ffffff");
 const optimise = param("Optimise SVG", true);
+const outline = param("Text as paths (SVG)", false);
 const onePdf = param("One PDF for all", true);
 const zipAlways = param("Zip a single file too", false);
 
@@ -2468,6 +2472,11 @@ const layers = selected.length > 0
       .filter(s => s.type === "board" && !s.hidden)
       .sort((a, b) => a.y - b.y || a.x - b.x);
 if (layers.length === 0) return "Select some layers, or add boards to this page.";
+
+let svgoSettings = null;
+try {
+  svgoSettings = JSON.parse(penpot.localStorage.getItem("example:svgo-settings") ?? "null");
+} catch {}
 
 const raster = ["png", "jpeg", "webp"].includes(format);
 const ext = format === "jpeg" ? "jpg" : format;
@@ -2500,9 +2509,30 @@ const worker = createWorker(async w => {
       return new Uint8Array(await blob.arrayBuffer());
     }
     if (data.job === "svg") {
-      const { optimize } = await w.import("svgo@4.1.0/dist/svgo.browser.js");
-      const svg = optimize(new TextDecoder().decode(data.bytes), { multipass: true }).data;
-      return { svg, bytes: new TextEncoder().encode(svg).length };
+      const { optimize, builtinPlugins } = await w.import("svgo@4.1.0/dist/svgo.browser.js");
+      const input = typeof data.svg === "string" ? data.svg : new TextDecoder().decode(data.svg);
+      const s = data.settings;
+      let config = { multipass: true };
+      if (s) {
+        // The same as in "Optimise an SVG": preset plugins switched off, others on.
+        const preset = new Set(builtinPlugins.find(p => p.name === "preset-default").plugins.map(p => p.name));
+        const overrides = {};
+        const extra = [];
+        for (const [name, on] of Object.entries(s.plugins ?? {})) {
+          if (preset.has(name)) { if (!on) overrides[name] = false; } else if (on) extra.push(name);
+        }
+        for (const name of ["convertTransform", "convertPathData"]) {
+          if (overrides[name] !== false) overrides[name] = { transformPrecision: s.transformPrecision };
+        }
+        config = {
+          multipass: s.multipass,
+          floatPrecision: s.floatPrecision,
+          js2svg: s.pretty ? { pretty: true, indent: 2 } : undefined,
+          plugins: [{ name: "preset-default", params: { overrides } }, ...extra],
+        };
+      }
+      const svg = optimize(input, config).data;
+      return { svg, before: new TextEncoder().encode(input).length, after: new TextEncoder().encode(svg).length };
     }
     if (data.job === "pdf") {
       const { PDFDocument } = await w.import("pdf-lib@1.17.1");
@@ -2517,6 +2547,9 @@ const worker = createWorker(async w => {
 });
 
 print(\`Exporting \${layers.length} layer\${layers.length === 1 ? "" : "s"} as \${format.toUpperCase()}\${raster ? \` at \${scale}x\` : ""}…\`);
+if (format === "svg" && optimise) {
+  print(svgoSettings ? "SVGO with your settings from \\"Optimise an SVG\\"" : "SVGO with its default settings");
+}
 const files = {};
 const rows = [];
 const pdfs = [];
@@ -2536,14 +2569,20 @@ for (const layer of layers) {
     rows.push(\`\${name}  \${size(files[name].length)}\`);
   } else if (format === "svg") {
     const name = fileName(safe(layer.name), "svg");
-    const raw = await layer.export({ type: "svg" });
+    let svg = await layer.export({ type: "svg" });
+    let note = "";
+    if (outline) {
+      const out = await outlineText(svg);
+      svg = out.svg;
+      note = out.missing.length > 0 ? \`, kept as text: \${out.missing.join(", ")}\` : out.converted > 0 ? \`, \${out.converted} texts as paths\` : "";
+    }
     if (optimise) {
-      const { svg, bytes } = await worker.request({ job: "svg", bytes: raw });
-      files[name] = svg;
-      rows.push(\`\${name}  \${size(raw.length)} → \${size(bytes)} (−\${Math.round((1 - bytes / raw.length) * 100)} %)\`);
+      const { svg: small, before, after } = await worker.request({ job: "svg", svg, settings: svgoSettings });
+      files[name] = small;
+      rows.push(\`\${name}  \${size(before)} → \${size(after)} (−\${Math.round((1 - after / before) * 100)} %)\${note}\`);
     } else {
-      files[name] = raw;
-      rows.push(\`\${name}  \${size(raw.length)}\`);
+      files[name] = svg;
+      rows.push(\`\${name}  \${size(svg.length)}\${note}\`);
     }
   } else {
     const pdf = await layer.export({ type: "pdf" });
@@ -2572,6 +2611,355 @@ if (names.length === 1 && !zipAlways) {
 const zip = \`\${safe(penpot.currentPage.name)} (\${format}).zip\`;
 download(zip, files);
 return \`Saved \${zip} with \${names.length} files\`;
+`;
+
+const svgoWindow = `// Optimises the selected layer as SVG with SVGO, in a window like SVGOMG:
+// a preview to zoom (−/+, Fit, 1:1, ⌘ or Ctrl + wheel, pinch; drag or
+// scroll to move; double-click for Fit or 100 %), the sizes before and
+// after (also gzipped), the global
+// settings and every SVGO plugin to switch on or off. "Text as paths"
+// turns the text into vector outlines, so the SVG needs no fonts (see
+// outlineText). "Insert" puts the
+// result into Penpot next to the layer. The settings are kept, and
+// "Export the selection or boards" uses them too. SVGO 4 (MIT) loads from
+// jsDelivr.
+const KEY = "example:svgo-settings";
+const layer = selection(0);
+if (!layer) return "Select a layer to optimise.";
+const svg = await layer.export({ type: "svg" });
+let saved = null;
+try {
+  saved = JSON.parse(penpot.localStorage.getItem(KEY) ?? "null");
+} catch {}
+
+const win = createWindow({ title: \`SVGO · \${layer.name}\`, width: 760, height: 660 }, async w => {
+  const { optimize, builtinPlugins } = await w.import("svgo@4.1.0/dist/svgo.browser.js");
+  const { svg: bytes, settings: saved, width: baseWidth, height: baseHeight } = await w.recv();
+  const original = new TextDecoder().decode(bytes);
+
+  // Plugins that need settings of their own to do anything are left out.
+  const NEED_PARAMS = ["addAttributesToSVGElement", "addClassesToSVGElement", "removeAttrs", "removeAttributesBySelector", "removeElementsByAttr"];
+  const preset = new Set(builtinPlugins.find(p => p.name === "preset-default").plugins.map(p => p.name));
+  const plugins = builtinPlugins.filter(p => p.name !== "preset-default" && !NEED_PARAMS.includes(p.name));
+  const defaults = () => ({
+    multipass: true, floatPrecision: 3, transformPrecision: 5, pretty: false, gzip: true, showOriginal: false, outline: false,
+    plugins: Object.fromEntries(plugins.map(p => [p.name, preset.has(p.name)])),
+  });
+  const settings = { ...defaults(), ...saved, plugins: { ...defaults().plugins, ...saved?.plugins } };
+
+  const config = s => {
+    const overrides = {};
+    const extra = [];
+    for (const [name, on] of Object.entries(s.plugins)) {
+      if (preset.has(name)) { if (!on) overrides[name] = false; } else if (on) extra.push(name);
+    }
+    for (const name of ["convertTransform", "convertPathData"]) {
+      if (overrides[name] !== false) overrides[name] = { transformPrecision: s.transformPrecision };
+    }
+    return {
+      multipass: s.multipass,
+      floatPrecision: s.floatPrecision,
+      js2svg: s.pretty ? { pretty: true, indent: 2 } : undefined,
+      plugins: [{ name: "preset-default", params: { overrides } }, ...extra],
+    };
+  };
+  const gzipped = async text => (await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()).byteLength;
+  const kb = n => n < 1024 ? \`\${n} B\` : \`\${(n / 1024).toFixed(2)} KB\`;
+
+  const doc = w.document;
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  doc.head.append(el("style", null, \`
+    body { margin: 0; display: grid; grid-template-rows: minmax(160px, 42%) auto 1fr; height: 100vh; }
+    .preview { position: relative; overflow: hidden; cursor: grab; touch-action: none;
+      background: repeating-conic-gradient(#8f9da322 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+    .preview.dragging { cursor: grabbing; }
+    .preview img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; }
+    .zoom { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 4px; align-items: center;
+      padding: 4px; border-radius: 8px; background: Canvas; box-shadow: 0 1px 4px #0003; }
+    .zoom button { padding: 2px 8px; min-width: 28px; }
+    .zoom output { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #8f9da355; }
+    .sizes { flex: 1; min-width: 200px; }
+    .sizes b { font-weight: 600; }
+    button { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid #8f9da3; background: none; color: inherit; cursor: pointer; }
+    button.main { background: #6911d4; border-color: #6911d4; color: #fff; }
+    .settings { overflow: auto; padding: 4px 12px 16px; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 14px 0 6px; }
+    label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+    label small { opacity: .55; margin-left: auto; font-family: ui-monospace, monospace; font-size: 11px; }
+    input[type=range] { flex: 1; }
+    .name { flex: none; width: 140px; }
+    output { min-width: 1.5em; text-align: right; }
+    pre { white-space: pre-wrap; word-break: break-all; font: 11px/1.4 ui-monospace, monospace; margin: 8px 0 0; max-height: 220px; overflow: auto; }
+    .flash { opacity: .7; }
+  \`));
+
+  const image = el("img", { alt: "Preview", draggable: "false" });
+  const view = el("div", { class: "preview" }, image);
+
+  // Zoom and move: the image is laid out at its zoomed size, so the SVG is
+  // drawn sharp at every zoom, and placed by its top left corner.
+  const base = { w: Math.max(1, baseWidth || 300), h: Math.max(1, baseHeight || 150) };
+  let zoom = 1, panX = 0, panY = 0, fitted = true;
+  const level = el("output");
+  const place = () => {
+    image.style.width = \`\${base.w * zoom}px\`;
+    image.style.height = \`\${base.h * zoom}px\`;
+    image.style.left = \`\${panX}px\`;
+    image.style.top = \`\${panY}px\`;
+    level.value = \`\${Math.round(zoom * 100)} %\`;
+  };
+  const fit = () => {
+    const r = view.getBoundingClientRect();
+    zoom = Math.max(0.01, Math.min((r.width - 24) / base.w, (r.height - 24) / base.h));
+    panX = (r.width - base.w * zoom) / 2;
+    panY = (r.height - base.h * zoom) / 2;
+    fitted = true;
+    place();
+  };
+  // Zoom by \`factor\` keeping the point (x, y) of the view where it is.
+  const zoomAt = (factor, x, y) => {
+    const next = Math.min(64, Math.max(0.02, zoom * factor));
+    panX = x - (x - panX) * (next / zoom);
+    panY = y - (y - panY) * (next / zoom);
+    zoom = next;
+    fitted = false;
+    place();
+  };
+  const middle = () => { const r = view.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
+  view.addEventListener("wheel", e => {
+    e.preventDefault();
+    const r = view.getBoundingClientRect();
+    // Pinch on a trackpad comes as a wheel with Ctrl.
+    if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY / 200), e.clientX - r.left, e.clientY - r.top);
+    else { panX -= e.deltaX; panY -= e.deltaY; fitted = false; place(); }
+  }, { passive: false });
+  view.addEventListener("pointerdown", e => {
+    if (e.target.closest(".zoom")) return;
+    const start = { x: e.clientX - panX, y: e.clientY - panY };
+    view.setPointerCapture(e.pointerId);
+    view.classList.add("dragging");
+    const move = m => { panX = m.clientX - start.x; panY = m.clientY - start.y; fitted = false; place(); };
+    const up = () => {
+      view.classList.remove("dragging");
+      view.removeEventListener("pointermove", move);
+      view.removeEventListener("pointerup", up);
+    };
+    view.addEventListener("pointermove", move);
+    view.addEventListener("pointerup", up);
+  });
+  view.addEventListener("dblclick", e => {
+    if (e.target.closest(".zoom")) return;
+    const r = view.getBoundingClientRect();
+    if (fitted) zoomAt(1 / zoom, e.clientX - r.left, e.clientY - r.top);
+    else fit();
+  });
+  new ResizeObserver(() => fitted ? fit() : place()).observe(view);
+  const zoomButton = (text, label, action) => el("button", { title: label, "aria-label": label, onclick: action }, text);
+  view.append(el("div", { class: "zoom" },
+    zoomButton("−", "Zoom out", () => zoomAt(1 / 1.25, ...middle())),
+    level,
+    zoomButton("+", "Zoom in", () => zoomAt(1.25, ...middle())),
+    zoomButton("Fit", "Fit the window", fit),
+    zoomButton("1:1", "Actual size (100 %)", () => zoomAt(1 / zoom, ...middle()))));
+  doc.addEventListener("keydown", e => {
+    if (e.target.closest?.("input, textarea")) return;
+    if (e.key === "+" || e.key === "=") zoomAt(1.25, ...middle());
+    else if (e.key === "-") zoomAt(1 / 1.25, ...middle());
+    else if (e.key === "0") fit();
+  });
+  const sizes = el("span", { class: "sizes" });
+  const flash = el("span", { class: "flash" });
+  const markup = el("pre", { hidden: true });
+  let result = original;
+  // The SVG with its text as paths: null until asked for, undefined while the script makes it.
+  let outlined = null;
+
+  // Each control, and how to set it from the settings again (for Reset).
+  const syncs = [];
+  const check = (key, text) => {
+    const box = el("input", { type: "checkbox" });
+    box.addEventListener("change", () => { settings[key] = box.checked; update(); });
+    syncs.push(() => (box.checked = settings[key]));
+    return el("label", null, box, text);
+  };
+  const range = (key, text, max) => {
+    const out = el("output");
+    const input = el("input", { type: "range", min: 0, max, step: 1 });
+    input.addEventListener("input", () => { settings[key] = Number(input.value); out.value = input.value; update(); });
+    syncs.push(() => { input.value = settings[key]; out.value = String(settings[key]); });
+    return el("label", null, el("span", { class: "name" }, text), input, out);
+  };
+  const toggles = plugins.map(p => {
+    const box = el("input", { type: "checkbox" });
+    box.addEventListener("change", () => { settings.plugins[p.name] = box.checked; update(); });
+    syncs.push(() => (box.checked = settings.plugins[p.name]));
+    const text = p.description ? p.description[0].toUpperCase() + p.description.slice(1) : p.name;
+    return el("label", { title: p.description ?? "" }, box, text, el("small", null, p.name));
+  });
+
+  let timer = 0;
+  let run = 0;
+  const update = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const mine = ++run;
+      w.send({ settings: { ...settings } });
+      if (settings.outline && outlined === null) {
+        outlined = undefined;
+        w.send({ outline: true });
+      }
+      if (settings.outline && outlined === undefined) {
+        sizes.textContent = "Turning the text into paths…";
+        return;
+      }
+      try {
+        result = optimize(settings.outline ? outlined : original, config(settings)).data;
+      } catch (e) {
+        sizes.textContent = \`SVGO: \${e.message}\`;
+        return;
+      }
+      const shown = settings.showOriginal ? original : result;
+      image.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(shown)));
+      markup.textContent = result;
+      const [a, b] = [new Blob([original]).size, new Blob([result]).size];
+      let text = \`\${kb(a)} → <b>\${kb(b)}</b> (−\${Math.round((1 - b / a) * 100)} %)\`;
+      if (settings.gzip) {
+        const [ga, gb] = await Promise.all([gzipped(original), gzipped(result)]);
+        if (mine !== run) return;
+        text += \` · gzipped \${kb(ga)} → <b>\${kb(gb)}</b>\`;
+      }
+      sizes.innerHTML = text;
+    }, 120);
+  };
+
+  const say = text => { flash.textContent = text; setTimeout(() => (flash.textContent = ""), 2500); };
+  const reset = el("button", { onclick: () => {
+    Object.assign(settings, defaults());
+    for (const sync of syncs) sync();
+    update();
+  } }, "Reset to defaults");
+  doc.body.append(
+    view,
+    el("div", { class: "bar" }, sizes, flash,
+      el("button", { class: "main", onclick: () => w.send({ insert: result }) }, "Insert into Penpot"),
+      el("button", { onclick: () => w.send({ download: result }) }, "Download"),
+      el("button", { onclick: () => (markup.hidden = !markup.hidden) }, "Markup")),
+    el("div", { class: "settings" },
+      markup,
+      el("h3", null, "Global settings"),
+      check("showOriginal", "Show original"),
+      check("outline", "Text as paths (needs no fonts)"),
+      check("gzip", "Compare gzipped"),
+      check("pretty", "Prettify markup"),
+      check("multipass", "Multipass"),
+      range("floatPrecision", "Number precision", 8),
+      range("transformPrecision", "Transform precision", 8),
+      el("h3", null, "Features"),
+      ...toggles,
+      el("p", null, reset)),
+  );
+  w.onmessage = ({ data }) => {
+    if (data?.outlined) {
+      outlined = data.outlined;
+      say(data.missing.length > 0 ? \`Kept as text: \${data.missing.join(", ")}\` : \`\${data.converted} texts as paths\`);
+      update();
+    }
+    if (data?.inserted) say(\`Inserted "\${data.inserted}"\`);
+    if (data?.saved) say(\`Saved \${data.saved}\`);
+  };
+  for (const sync of syncs) sync();
+  update();
+  fit();
+});
+
+win.send({ svg, settings: saved, width: layer.width, height: layer.height });
+const safe = name => name.replace(/[\\\\/:*?"<>|]+/g, "-").trim() || "layer";
+win.onmessage = async ({ data }) => {
+  if (data.settings) penpot.localStorage.setItem(KEY, JSON.stringify(data.settings));
+  if (data.outline) {
+    const { svg: outlined, converted, missing } = await outlineText(svg);
+    win.send({ outlined, converted, missing });
+  }
+  if (data.download) {
+    download(\`\${safe(layer.name)}.svg\`, data.download);
+    win.send({ saved: \`\${safe(layer.name)}.svg\` });
+  }
+  if (data.insert) {
+    const shape = fromSvg(data.insert);
+    if (!shape) return print("Penpot could not read the optimised SVG.");
+    shape.name = \`\${layer.name} (optimised)\`;
+    shape.x = layer.x + layer.width + 24;
+    shape.y = layer.y;
+    penpot.selection = [shape];
+    win.send({ inserted: shape.name });
+  }
+};
+await win;
+return "Window closed.";
+`;
+
+const vectorizeImage = `// Traces the selected picture (or any layer) into vector shapes with
+// openvector (https://github.com/Microck/openvector), in this browser:
+// nothing is uploaded. The engine is
+// openvector's (AGPL-3.0) as WebAssembly, from jsDelivr: about 1.2 MB on
+// the first run, then the browser keeps it. The result is a group of paths
+// next to the layer, at its size. "Detail" exports the layer bigger first,
+// for finer outlines; "Layout" chooses how the colour areas are cut. A
+// picture of more than about 4 megapixels can run the engine out of memory:
+// the script then offers to trace it smaller.
+const layout = param("Layout", "grouped-cutouts", { choices: ["grouped-cutouts", "cutouts", "stacked"] });
+const detail = param("Detail", 2, { min: 1, max: 4, step: 0.5 });
+const thinStroke = param("Thin stroke", false);
+const layer = selection(0);
+if (!layer) return "Select a picture (or any layer) to trace.";
+
+// The engine needs a few hundred bytes of memory per pixel: above about
+// 4 megapixels it may run out. Offer a smaller size first.
+const MAX_PIXELS = 4_000_000;
+let scale = detail;
+const size = s => \`\${Math.round(layer.width * s)} × \${Math.round(layer.height * s)} px\`;
+if (layer.width * layer.height * scale * scale > MAX_PIXELS) {
+  const smaller = Math.floor(Math.sqrt(MAX_PIXELS / (layer.width * layer.height)) * 100) / 100;
+  const ok = await confirm(
+    \`At this detail the picture is \${size(scale)}: tracing it may need more memory than the browser gives. Trace it at \${size(smaller)} instead?\`,
+  );
+  if (ok) scale = smaller;
+}
+
+const png = await layer.export({ type: "png", scale });
+const worker = createWorker(async w => {
+  const createTracer = await w.import("https://cdn.jsdelivr.net/npm/openvector-wasm@0.1.0/index.mjs");
+  const tracer = await createTracer();
+  w.onrequest = ({ data: { png, options } }) => tracer.convert(png, options);
+});
+print("Tracing… (the first run loads the engine)");
+const started = Date.now();
+// No time limit for the answer: a big picture can take a while.
+let svg;
+try {
+  svg = await worker.request({ png, options: { layout, thinStroke } });
+} catch (e) {
+  // Out of memory, the engine aborts: the error that comes is "unreachable".
+  if (/memory|Aborted|unreachable/i.test(e.message)) {
+    throw new Error(\`The picture is too big to trace at \${size(scale)}: the engine ran out of memory. Lower "Detail", or trace a smaller part.\`);
+  }
+  throw e;
+} finally {
+  worker.terminate();
+}
+
+const traced = fromSvg(svg);
+if (!traced) throw new Error("Penpot could not read the traced SVG.");
+traced.name = \`\${layer.name} (vector)\`;
+// Traced at "Detail" times the size (or smaller): back to the layer's size, next to it.
+traced.resize(layer.width, layer.height);
+traced.x = layer.x + layer.width + 24;
+traced.y = layer.y;
+penpot.selection = [traced];
+const paths = penpotUtils.findShapes(s => s.type === "path", traced).length;
+print(\`\${paths} paths in \${((Date.now() - started) / 1000).toFixed(1)} s, SVG \${(svg.length / 1024).toFixed(1)} KB\`);
+return traced;
 `;
 
 const compressImage = `// Makes a picture smaller in bytes: the selected layer as WebP or JPEG at
@@ -2935,6 +3323,8 @@ export const EXAMPLES: Example[] = [
   { id: "example:blur-sharpen", name: "Blur, sharpen or pixelate", group: "Images", lang: "js", code: blurSharpen },
   { id: "example:trim-image", name: "Trim transparent edges", group: "Images", lang: "js", code: trimImage },
   { id: "example:export-layers", name: "Export the selection or boards (PNG, JPEG, WebP, SVG, PDF)", group: "Images", lang: "js", code: exportLayers },
+  { id: "example:svgo", name: "Optimise an SVG (all SVGO settings)", group: "Images", lang: "js", code: svgoWindow },
+  { id: "example:vectorize", name: "Vectorize an image (openvector)", group: "Images", lang: "js", code: vectorizeImage },
   { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },
   { id: "example:image-palette", name: "Colour palette from a picture", group: "Images", lang: "js", code: imagePalette },
   { id: "example:sticker-outline", name: "Sticker outline", group: "Images", lang: "js", code: stickerOutline },
