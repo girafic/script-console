@@ -89,7 +89,7 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 101 in eight groups:
+- **Examples**, 102 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
   - *Penpot* (30): create shapes; rename the selection; list or hide boards
     from view mode on every page; find component copies whose main is
@@ -122,14 +122,16 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
-  - *Images* (12), all in the browser: export the selection or every board
+  - *Images* (13), all in the browser: export the selection or every board
     as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO,
     text as paths if you like) or PDF (all in one), several files as a zip;
     optimise an SVG in a window with every SVGO setting, text as paths, a
     preview and the sizes (like SVGOMG), then insert it into Penpot or save
     it; trace a picture into vector shapes with
     [openvector](https://github.com/Microck/openvector) (AGPL-3.0, as
-    WebAssembly from jsDelivr); remove the background with an AI
+    WebAssembly from jsDelivr), or redraw it as an editable SVG with
+    [Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG) (MIT, an AI
+    model on WebGPU; it downloads about 2.5 GB once); remove the background with an AI
     model (ormbg, Apache-2.0; it downloads about 45 MB once and uploads
     nothing) or, for a plain background, with no download at all;
     brightness, contrast and saturation; duotone, sepia, invert and
@@ -143,6 +145,11 @@ change that once took an AI session is a script you can keep, rerun and share.
     selection in a grid, random colours, sort layers by name, find and
     replace in text layers, check text contrast (WCAG), placeholder text,
     random gradients, Truchet tiles, a maze, shuffle positions, a dot grid.
+
+  <p>
+    <img src="docs/script-console-svgo.png" width="49%" alt="Optimise an SVG: preview, sizes before and after, every SVGO setting">
+    <img src="docs/script-console-export.png" width="49%" alt="Export the selection as optimised SVGs, each file with its size">
+  </p>
 - **API reference** (the API button, or ⌘-click / F12 on a name): the typings
   of everything a script can use — the Penpot plugin API, `penpotUtils` and
   Script Console's own globals — read-only and searchable (⌘F, ⇧⌘O), with a
@@ -325,15 +332,18 @@ keys, so a deleted script keeps its key with an empty value.
 
 ## Install
 
-In Penpot, open *Plugins* (⌘⌥P / Ctrl+Alt+P), paste the URL of
-`manifest.json` and choose *Install*. The plugin asks for:
+From the [Penpot Hub](https://penpot.app/penpothub/plugins/script-console):
+*Install in Penpot.app*. Or in Penpot, open *Plugins* (⌘⌥P / Ctrl+Alt+P),
+paste `https://script-console.girafic.net/manifest.json` and choose
+*Install*. The plugin asks for:
 
 - `content:read`, `content:write` — read and change the file;
 - `library:read`, `library:write` — use and edit components, colors, tokens;
 - `comment:read`, `comment:write` — read comments and add them (two examples);
 - `user:read` — your name and who else has the file open (the file overview);
 - `allow:localstorage` — keep your saved scripts;
-- `allow:downloads` — export scripts as files.
+- `allow:downloads` — save files: your scripts, and what scripts save with
+  `download()` (the export examples).
 
 ## Development
 

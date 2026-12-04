@@ -6,12 +6,13 @@
 // The cover (scripts/cover.html) gets the dark panel and the pattern the
 // Truchet example drew, exported by Penpot.
 import { readFileSync } from "node:fs";
-import { createFile, deleteFile, loadPlugin, login, openWorkspace, PLUGIN_URL, ui } from "./harness.mjs";
+import { createFile, deleteFile, hideDevBars, loadPlugin, login, openWorkspace, PLUGIN_URL, ui } from "./harness.mjs";
 import { chromium } from "playwright-core";
 
 const out = process.argv[2] ?? "docs";
 const browser = await chromium.launch({ channel: "chrome", headless: !process.env.HEADED });
 const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+await hideDevBars(context);
 const page = await context.newPage();
 page.on("dialog", (d) => void d.accept());
 let file;
@@ -92,7 +93,42 @@ return JSON.stringify(1);`);
   await win.getByRole("button", { name: "Close window" }).click();
   await u.done(before);
 
-  // 4. For the cover: the Truchet example, in dark, and what it drew.
+  // 4. Images: a badge, optimised in the SVGO window.
+  await u.json(`const t = Text("Script Console", { x: 1508, y: 46, fontSize: "20" });
+t.fontWeight = "700";
+t.fills = [fill("#ffffff")];
+const b = Board({ name: "Badge", x: 1400, y: 0, width: 280, height: 120, fills: [fill("#1c3d7a")] },
+  Ellipse({ x: 1420, y: 20, width: 80, height: 80, fills: [fill("#7efff5")] }),
+  Rectangle({ x: 1440, y: 40, width: 40, height: 40, fills: [fill("#1c3d7a")] }), t);
+const c = Board({ name: "Badge, light", x: 1400, y: 160, width: 280, height: 120, fills: [fill("#e9f8f7")] },
+  Ellipse({ x: 1420, y: 180, width: 80, height: 80, fills: [fill("#6911d4")] }));
+storage.badges = [b.id, c.id];
+penpot.selection = [b];
+return JSON.stringify(1);`);
+  await u.pick("example:svgo");
+  before = await u.start();
+  await win.waitFor({ timeout: 15_000 });
+  const svgo = frame.frameLocator(".sc-window-frame");
+  await svgo.locator(".sizes").filter({ hasText: "→" }).waitFor({ timeout: 30_000 });
+  // The real lettering: an SVG shown as an image can't load its fonts.
+  await svgo.locator("label", { hasText: "Text as paths" }).locator("input").check();
+  await svgo.locator(".flash", { hasText: "as paths" }).waitFor({ timeout: 30_000 });
+  await svgo.locator(".flash", { hasText: "as paths" }).waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+  await shot("script-console-svgo");
+  await svgo.locator("label", { hasText: "Text as paths" }).locator("input").uncheck();
+  await win.getByRole("button", { name: "Close window" }).click();
+  await u.done(before);
+
+  // 5. The export: both badges as optimised SVGs, each file with its size.
+  await u.json(`penpot.selection = storage.badges.map(id => penpot.currentPage.getShapeById(id));
+return JSON.stringify(1);`);
+  await u.pick("example:export-layers");
+  await frame.getByRole("group", { name: "Script settings" }).getByLabel("Format").selectOption("svg");
+  await u.run();
+  await shot("script-console-export");
+  await frame.getByRole("group", { name: "Script settings" }).getByLabel("Format").selectOption("png");
+
+  // 6. For the cover: the Truchet example, in dark, and what it drew.
   await theme("dark");
   await u.json(`penpot.viewport.center = { x: 3000, y: 3000 }; return JSON.stringify(1);`);
   await u.pick("example:truchet");

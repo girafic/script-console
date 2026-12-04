@@ -522,6 +522,10 @@ return JSON.stringify(1);`,
     }
   };
   for (const id of ids) {
+    if (id === "example:redraw-svg") {
+      report(true, `example ${id}: skipped, it downloads a 2.5 GB model and needs WebGPU`);
+      continue;
+    }
     await u.pick(id);
     if (setups[id]) {
       await u.json(setups[id]);

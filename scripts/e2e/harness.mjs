@@ -26,6 +26,24 @@ export function failed() {
   return failures;
 }
 
+/**
+ * While Penpot's own code is being changed, the devenv's shadow-cljs shows
+ * compile warnings in a bar over the lower part of the page, on top of the
+ * plugin's panel, where it catches the clicks: hide it in every page.
+ */
+export async function hideDevBars(context) {
+  await context.addInitScript(() => {
+    const hide = () => {
+      const style = document.createElement("style");
+      style.textContent =
+        "#shadow-hud-container, #shadow-hud-loading-container, #shadow-connection-error { display: none !important; }";
+      document.head.append(style);
+    };
+    if (document.head) hide();
+    else document.addEventListener("DOMContentLoaded", hide);
+  });
+}
+
 export async function launch() {
   // The devenv's certificate is self-signed; skipping the check also avoids
   // ERR_CERT_VERIFIER_CHANGED, which breaks loading when the system's
@@ -40,19 +58,7 @@ export async function launch() {
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 1,
   });
-  // While Penpot's own code is being changed, the devenv's shadow-cljs shows
-  // compile warnings in a bar over the lower part of the page, on top of the
-  // plugin's panel, where it catches the clicks: hide it.
-  await context.addInitScript(() => {
-    const hide = () => {
-      const style = document.createElement("style");
-      style.textContent =
-        "#shadow-hud-container, #shadow-hud-loading-container, #shadow-connection-error { display: none !important; }";
-      document.head.append(style);
-    };
-    if (document.head) hide();
-    else document.addEventListener("DOMContentLoaded", hide);
-  });
+  await hideDevBars(context);
   const page = await context.newPage();
   page.on("pageerror", (e) => console.log("  [page error]", e.message));
   return { browser, context, page };

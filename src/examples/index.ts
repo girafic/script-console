@@ -2489,6 +2489,8 @@ const fileName = (base, extension) => {
   return name;
 };
 const size = bytes => bytes < 1024 * 1024 ? \`\${(bytes / 1024).toFixed(1)} KB\` : \`\${(bytes / 1024 / 1024).toFixed(1)} MB\`;
+// Smaller: "−26 %"; bigger (text as paths can be longer): "+52 %".
+const change = (a, b) => b <= a ? \`−\${Math.round((1 - b / a) * 100)} %\` : \`+\${Math.round((b / a - 1) * 100)} %\`;
 
 // What Penpot's export can't do runs in a worker: the quality of JPEG and
 // WebP, SVGO, and one PDF from many.
@@ -2579,7 +2581,7 @@ for (const layer of layers) {
     if (optimise) {
       const { svg: small, before, after } = await worker.request({ job: "svg", svg, settings: svgoSettings });
       files[name] = small;
-      rows.push(\`\${name}  \${size(before)} → \${size(after)} (−\${Math.round((1 - after / before) * 100)} %)\${note}\`);
+      rows.push(\`\${name}  \${size(before)} → \${size(after)} (\${change(before, after)})\${note}\`);
     } else {
       files[name] = svg;
       rows.push(\`\${name}  \${size(svg.length)}\${note}\`);
@@ -2665,6 +2667,8 @@ const win = createWindow({ title: \`SVGO · \${layer.name}\`, width: 760, height
   };
   const gzipped = async text => (await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()).byteLength;
   const kb = n => n < 1024 ? \`\${n} B\` : \`\${(n / 1024).toFixed(2)} KB\`;
+  // Smaller: "−26 %"; bigger (paths can be longer than the text): "+52 %".
+  const change = (a, b) => b <= a ? \`−\${Math.round((1 - b / a) * 100)} %\` : \`+\${Math.round((b / a - 1) * 100)} %\`;
 
   const doc = w.document;
   const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
@@ -2678,6 +2682,8 @@ const win = createWindow({ title: \`SVGO · \${layer.name}\`, width: 760, height
       padding: 4px; border-radius: 8px; background: Canvas; box-shadow: 0 1px 4px #0003; }
     .zoom button { padding: 2px 8px; min-width: 28px; }
     .zoom output { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+    .note { position: absolute; left: 8px; top: 8px; right: 8px; padding: 4px 8px; border-radius: 6px;
+      background: Canvas; box-shadow: 0 1px 4px #0003; font-size: 12px; }
     .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #8f9da355; }
     .sizes { flex: 1; min-width: 200px; }
     .sizes b { font-weight: 600; }
@@ -2695,7 +2701,11 @@ const win = createWindow({ title: \`SVGO · \${layer.name}\`, width: 760, height
   \`));
 
   const image = el("img", { alt: "Preview", draggable: "false" });
-  const view = el("div", { class: "preview" }, image);
+  // An SVG as an image may not load fonts: its text shows in a stand-in font.
+  const note = el("div", { class: "note", hidden: true },
+    "The text shows in a stand-in font here: \\u201cText as paths\\u201d draws it with its own.");
+  const view = el("div", { class: "preview" }, image, note);
+  const hasText = /<text[\\s>]/.test(original);
 
   // Zoom and move: the image is laid out at its zoomed size, so the SVG is
   // drawn sharp at every zoom, and placed by its top left corner.
@@ -2820,10 +2830,11 @@ const win = createWindow({ title: \`SVGO · \${layer.name}\`, width: 760, height
         return;
       }
       const shown = settings.showOriginal ? original : result;
+      note.hidden = !hasText || (settings.outline && !settings.showOriginal);
       image.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(shown)));
       markup.textContent = result;
       const [a, b] = [new Blob([original]).size, new Blob([result]).size];
-      let text = \`\${kb(a)} → <b>\${kb(b)}</b> (−\${Math.round((1 - b / a) * 100)} %)\`;
+      let text = \`\${kb(a)} → <b>\${kb(b)}</b> (\${change(a, b)})\`;
       if (settings.gzip) {
         const [ga, gb] = await Promise.all([gzipped(original), gzipped(result)]);
         if (mine !== run) return;
@@ -2960,6 +2971,200 @@ penpot.selection = [traced];
 const paths = penpotUtils.findShapes(s => s.type === "path", traced).length;
 print(\`\${paths} paths in \${((Date.now() - started) / 1000).toFixed(1)} s, SVG \${(svg.length / 1024).toFixed(1)} KB\`);
 return traced;
+`;
+
+const redrawSvg = `// Redraws the selected picture (or any layer) as an editable SVG with
+// Unlimited-SVG (Baidu, MIT; https://huggingface.co/baidu/Unlimited-SVG),
+// an AI model that runs in this browser on the graphics card (WebGPU):
+// nothing is uploaded. The first run downloads about 2.5 GB, then the
+// browser keeps it. Unlike tracing, it rebuilds the picture from shapes,
+// so it suits charts, diagrams, badges and icons. A window shows the SVG
+// as it is drawn; "Stop and keep this" puts what is there into Penpot.
+// The ONNX export for the browser is linoyts/Unlimited-SVG-ONNX.
+// Temperature: 0 to 0.3 for diagrams, charts and logos; 0.5 to 0.8 for
+// photos, where the model otherwise tends to repeat itself.
+const maxTokens = param("Max tokens", 8192, { min: 1024, max: 30000, step: 1024 });
+const temperature = param("Temperature", 0, { min: 0, max: 1, step: 0.05 });
+const layer = selection(0);
+if (!layer) return "Select a picture (or any layer) to redraw.";
+
+// The model looks at the picture on a 2048 px square: export it about that big.
+const scale = Math.min(4, 2048 / Math.max(layer.width, layer.height));
+const png = await layer.export({ type: "png", scale });
+
+// The window: the SVG so far, how far it is, and a button to stop.
+const win = createWindow({ title: \`Unlimited-SVG · \${layer.name}\`, width: 560, height: 560 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: grid; grid-template-rows: 1fr auto; height: 100vh; }
+    .view { display: grid; place-items: center; overflow: hidden; padding: 12px;
+      background: repeating-conic-gradient(#8f9da322 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+    .view img { max-width: 100%; max-height: 100%; background: #fff; }
+    .bar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid #8f9da355; }
+    .status { flex: 1; font-variant-numeric: tabular-nums; }
+    button { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid #8f9da3; background: none; color: inherit; cursor: pointer; }
+  \`));
+  // The SVG as an image: its scripts and links do nothing there.
+  const image = el("img", { alt: "The SVG so far", hidden: true });
+  const status = el("span", { class: "status" }, "Starting…");
+  const stop = el("button", { onclick: () => { w.send({ stop: true }); stop.disabled = true; stop.textContent = "Stopping…"; } }, "Stop and keep this");
+  w.document.body.append(el("div", { class: "view" }, image), el("div", { class: "bar" }, status, stop));
+  w.onmessage = ({ data }) => {
+    if (data.svg) {
+      image.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(data.svg)));
+      image.hidden = false;
+    }
+    if (data.status) status.textContent = data.status;
+    if (data.done) stop.remove();
+  };
+});
+
+const worker = createWorker(async w => {
+  const { AutoProcessor, AutoModelForImageTextToText, RawImage, TextStreamer, InterruptableStoppingCriteria } =
+    await w.import("@huggingface/transformers@4.3.2");
+  const MODEL = "linoyts/Unlimited-SVG-ONNX";
+  const SIZE = 2048;
+  const size = n => n >= 1e9 ? \`\${(n / 1e9).toFixed(1)} GB\` : \`\${Math.round(n / 1e6)} MB\`;
+  const say = text => { console.log(text); w.send({ status: text }); };
+  const stopping = new InterruptableStoppingCriteria();
+  w.onmessage = ({ data }) => { if (data?.stop) stopping.interrupt(); };
+
+  const adapter = self.navigator.gpu && (await self.navigator.gpu.requestAdapter().catch(() => null));
+  if (!adapter) throw new Error("This needs WebGPU (Chrome or Edge on a computer with a graphics card).");
+  const fp16 = adapter.features.has("shader-f16");
+  let shown = 0;
+  const [processor, model] = await Promise.all([
+    AutoProcessor.from_pretrained(MODEL),
+    AutoModelForImageTextToText.from_pretrained(MODEL, {
+      device: "webgpu",
+      dtype: fp16
+        ? { vision_encoder: "fp16", embed_tokens: "q4f16", decoder_model_merged: "q4f16" }
+        : { vision_encoder: "fp32", embed_tokens: "q4", decoder_model_merged: "q4" },
+      progress_callback: p => {
+        if (p.status === "progress_total" && p.total > 1e6 && p.progress - shown >= 10) {
+          shown = p.progress;
+          say(\`Loading the model… \${size(p.loaded)} of \${size(p.total)}\`);
+        }
+      },
+    }),
+  ]);
+  say("The model is ready (the first run also prepares the graphics card).");
+
+  // A partial SVG with what is still open closed, so it can be shown and read.
+  const closePartial = text => {
+    const start = text.indexOf("<svg");
+    if (start < 0) return null;
+    let s = text.slice(start);
+    const end = s.indexOf("</svg>");
+    if (end >= 0) return s.slice(0, end + 6);
+    s = s.slice(0, s.lastIndexOf(">") + 1);
+    const stack = [];
+    for (const m of s.matchAll(/<(\\/?)([^\\s/>!?]+)[^>]*?(\\/?)>/g)) {
+      if (m[1]) { const i = stack.lastIndexOf(m[2]); if (i >= 0) stack.length = i; }
+      else if (!m[3]) stack.push(m[2]);
+    }
+    return s + stack.reverse().map(t => \`</\${t}>\`).join("");
+  };
+
+  w.onrequest = async ({ data: { png, maxTokens, temperature } }) => {
+    // On white, the long side SIZE px; the model centres it on a SIZE square.
+    const bitmap = await createImageBitmap(new Blob([png], { type: "image/png" }));
+    const f = SIZE / Math.max(bitmap.width, bitmap.height);
+    const width = Math.max(1, Math.round(bitmap.width * f));
+    const height = Math.max(1, Math.round(bitmap.height * f));
+    const ctx = new OffscreenCanvas(width, height).getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const image = new RawImage(new Uint8ClampedArray(ctx.getImageData(0, 0, width, height).data.buffer), width, height, 4);
+    say("Reading the picture…");
+    const inputs = await processor(image, "<image> SVG:");
+
+    // The model draws on the padded square: cut the view to the picture.
+    const box = { x: Math.floor((SIZE - width) / 2), y: Math.floor((SIZE - height) / 2), w: width, h: height };
+    const crop = svg => svg.replace(/<svg\\b[^>]*>/, tag => {
+      const nums = tag.match(/viewBox\\s*=\\s*"([^"]+)"/)?.[1].trim().split(/[\\s,]+/).map(Number);
+      if (!nums || nums.length !== 4 || nums.some(n => !Number.isFinite(n)) || nums[2] <= 0) return tag;
+      const k = nums[2] / SIZE;
+      const view = [nums[0] + box.x * k, nums[1] + box.y * k, box.w * k, box.h * k].map(n => +n.toFixed(2));
+      return tag
+        .replace(/\\sviewBox\\s*=\\s*"[^"]*"/, \` viewBox="\${view.join(" ")}"\`)
+        .replace(/\\swidth\\s*=\\s*"[^"]*"/, \` width="\${view[2]}"\`)
+        .replace(/\\sheight\\s*=\\s*"[^"]*"/, \` height="\${view[3]}"\`);
+    });
+
+    let text = "";
+    let tokens = 0;
+    let first = 0;
+    let lastShown = 0;
+    const t0 = performance.now();
+    const streamer = new TextStreamer(processor.tokenizer, {
+      skip_prompt: true,
+      skip_special_tokens: true,
+      callback_function: t => (text += t),
+      token_callback_function: () => {
+        tokens++;
+        const now = performance.now();
+        if (tokens === 1) first = now;
+        // The window gets the SVG so far about twice a second.
+        if (now - lastShown > 500) {
+          lastShown = now;
+          const rate = tokens > 1 ? (tokens - 1) / ((now - first) / 1000) : 0;
+          const svg = closePartial(text);
+          w.send({ status: \`Drawing… \${tokens} tokens, \${rate.toFixed(0)} a second\`, ...(svg ? { svg: crop(svg) } : {}) });
+        }
+        if (tokens % 1000 === 0) console.log(\`Drawing… \${tokens} tokens\`);
+      },
+    });
+    const sampling = temperature > 0 ? { do_sample: true, temperature } : { do_sample: false };
+    await model.generate({
+      ...inputs, ...sampling, max_new_tokens: maxTokens, repetition_penalty: 1.0, streamer, stopping_criteria: [stopping],
+    });
+
+    const svg = closePartial(text);
+    if (!svg) throw new Error("The model wrote no SVG.");
+    return {
+      svg: crop(svg),
+      complete: text.includes("</svg>"),
+      stopped: stopping.interrupted,
+      tokens,
+      seconds: (performance.now() - t0) / 1000,
+    };
+  };
+});
+// The window's Stop goes to the worker; the worker's news to the window.
+win.onmessage = ({ data }) => { if (data?.stop) worker.send({ stop: true }); };
+worker.onmessage = ({ data }) => win.send(data);
+
+print("Redrawing… (the first run downloads the model, about 2.5 GB)");
+// No time limit for the answer: the first run and busy pictures take a while.
+const result = await worker.request({ png, maxTokens, temperature });
+worker.terminate();
+
+// What a model writes is not to be trusted: no scripts, handlers or outside links.
+const svg = result.svg
+  .replace(/<script\\b[\\s\\S]*?<\\/script>/gi, "")
+  .replace(/<foreignObject\\b[\\s\\S]*?<\\/foreignObject>/gi, "")
+  .replace(/\\son\\w+\\s*=\\s*("[^"]*"|'[^']*')/gi, "")
+  .replace(/\\s(?:xlink:)?href\\s*=\\s*("(?!#)[^"]*"|'(?!#)[^']*')/gi, "");
+const drawn = fromSvg(svg);
+if (!drawn) throw new Error("Penpot could not read the SVG the model wrote.");
+drawn.name = \`\${layer.name} (redrawn)\`;
+drawn.resize(layer.width, layer.height);
+drawn.x = layer.x + layer.width + 24;
+drawn.y = layer.y;
+penpot.selection = [drawn];
+const summary = \`\${result.tokens} tokens in \${result.seconds.toFixed(0)} s, SVG \${(svg.length / 1024).toFixed(1)} KB\`;
+print(summary);
+if (!result.complete && !result.stopped) {
+  print(\`It stopped at \${maxTokens} tokens: parts may be missing. Raise "Max tokens" for busy pictures\${
+    temperature < 0.5 ? ', and for a photo set "Temperature" to 0.5–0.8, so it does not repeat itself' : ""}.\`);
+}
+win.send({ svg, status: \`Done: \${summary}. It is in Penpot now.\`, done: true });
+// The window stays until you close it.
+await win;
+return drawn;
 `;
 
 const compressImage = `// Makes a picture smaller in bytes: the selected layer as WebP or JPEG at
@@ -3325,6 +3530,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:export-layers", name: "Export the selection or boards (PNG, JPEG, WebP, SVG, PDF)", group: "Images", lang: "js", code: exportLayers },
   { id: "example:svgo", name: "Optimise an SVG (all SVGO settings)", group: "Images", lang: "js", code: svgoWindow },
   { id: "example:vectorize", name: "Vectorize an image (openvector)", group: "Images", lang: "js", code: vectorizeImage },
+  { id: "example:redraw-svg", name: "Redraw as SVG with AI (Unlimited-SVG)", group: "Images", lang: "js", code: redrawSvg },
   { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },
   { id: "example:image-palette", name: "Colour palette from a picture", group: "Images", lang: "js", code: imagePalette },
   { id: "example:sticker-outline", name: "Sticker outline", group: "Images", lang: "js", code: stickerOutline },
