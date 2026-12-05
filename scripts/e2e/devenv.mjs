@@ -1254,8 +1254,8 @@ return JSON.stringify(1);`);
     r = await u.run();
     const widths = await u.json(`return JSON.stringify(penpot.currentPage.root.children.filter(s => s.getPluginData("responsive-of") === storage.e4.row).map(s => [s.type, Math.round(s.width)]));`);
     report(
-      r.ok && widths.length === 6 && widths.filter((w) => w[0] === "board").map((w) => w[1]).sort((a, b) => a - b).join() === "375,768,1440",
-      "Responsive preview: a copy at each width with its label; a second run replaces them",
+      r.ok && widths.length === 3 && widths.map((w) => w[1]).sort((a, b) => a - b).join() === "375,768,1440",
+      "Responsive preview: a copy at each width; a second run replaces them",
       widths,
     );
     await u.json(`const title = Text("Hello", { name: "Title", x: 9020, y: 1420, fontSize: "20" }); title.fills = [fill("#212529")];
@@ -1275,7 +1275,7 @@ return JSON.stringify(d ? { board: d.fills[0].fillColor, kids: Object.fromEntrie
     );
 
     // Tidy up.
-    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || /^(375|768|1440) px$/.test(s.name) && s.getPluginData("responsive-of"))) s.remove();
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name))) s.remove();
 const lib = penpot.library.local;
 for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
 for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name))) c.remove?.();

@@ -1146,7 +1146,8 @@ return Object.fromEntries(Object.entries(FORMATS).map(([name, f]) => [name, \`\$
 const tokensInfer = `// Makes design tokens from what the open page (or the selection) uses:
 // colours of fills and strokes, corner radii, and the gaps and paddings of
 // flex and grid layouts. Colours that look almost the same are put together
-// ("Merge colours closer than"; 0 keeps them apart), and each value gets a
+// ("Merge colours closer than", in OKLab ×100: 1 catches near-copies like
+// #3d5afe and #3e5bfe, 4 also close shades; 0 keeps all apart), and each value gets a
 // name you can change: color.blue.500, radius.m, space.l …
 // In the window, untick what you don't want, rename, and "Create" makes a
 // token set with them and applies each token to the layers that use its
@@ -1154,7 +1155,7 @@ const tokensInfer = `// Makes design tokens from what the open page (or the sele
 // token of the same name and value that exists already is used as it is.
 // Values that already come from a library colour or a token are left out.
 const ONLY_SELECTION = param("Only the selection", false);
-const MERGE = param("Merge colours closer than", 3, { min: 0, max: 15, step: 1 });
+const MERGE = param("Merge colours closer than", 1, { min: 0, max: 15, step: 0.5 });
 const SET_NAME = param("Token set", "Inferred");
 
 const root = penpot.currentPage.root;
@@ -1450,12 +1451,14 @@ return removed > 0 ? \`\${removed} removed; \${unused.length} unused left\` : \`
 `;
 
 const responsivePreview = `// Shows the selected board at other widths, side by side: a copy for each
-// width in "Widths", to the right of it, each with its width above it. The
-// layers inside follow their constraints and flex or grid layouts, so you
-// see where a layout breaks before writing the code. Run it again after a
-// change: "Replace earlier copies" removes the copies the last run made.
+// width in "Widths", to the right of it, named with its width. The layers
+// inside follow their constraints and flex or grid layouts, so you see
+// where a layout breaks before writing the code. With "Fit the height", a
+// copy with a flex or grid layout grows or shrinks to its content. Run it
+// again after a change: "Replace earlier copies" removes the last run's.
 const WIDTHS = param("Widths", "375, 768, 1440");
 const GAP = param("Gap", 80, { min: 0, max: 400, step: 10 });
+const FIT = param("Fit the height", true);
 const REPLACE = param("Replace earlier copies", true);
 const KEY = "responsive-of";
 
@@ -1476,11 +1479,10 @@ for (const board of boards) {
     copy.resize(width, board.height);
     copy.x = x;
     copy.y = board.y;
+    const layout = copy.flex ?? copy.grid;
+    if (FIT && layout) layout.verticalSizing = "auto";
     copy.setPluginData(KEY, board.id);
-    const label = Text(\`\${width} px\`, { name: \`\${width} px\`, x, y: board.y - 30, fontSize: "14" });
-    label.fills = [fill("#868e96")];
-    label.setPluginData(KEY, board.id);
-    made.push(copy, label);
+    made.push(copy);
     x += width + GAP;
   }
 }
