@@ -348,6 +348,31 @@ return penpot.currentPage;`);
     "warn and error lines are marked",
   );
 
+  // --- the console line under the output ---------------------------------------
+  {
+    const line = frame.getByRole("textbox", { name: "Console line" });
+    const enter = async (text) => {
+      const before = Number(await frame.locator(".output").getAttribute("data-runs"));
+      await line.fill(text);
+      await line.press("Enter");
+      await frame.waitForFunction((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before, { timeout: 20_000 });
+    };
+    const editorBefore = await frame.locator(".script-editor .view-lines").innerText();
+    await enter("const n = 6; n * 7");
+    await enter("_ + 1");
+    await enter("1 +");
+    const body = (await frame.locator(".output-body").innerText()).replace(/\n/g, " | ");
+    await line.press("ArrowUp");
+    const up = await line.inputValue();
+    await line.press("Escape");
+    report(
+      /careful/.test(body) && /const n = 6; n \* 7 \| 42/.test(body) && /_ \+ 1 \| 43/.test(body) && /SyntaxError/.test(body)
+        && up === "1 +" && (await frame.locator(".script-editor .view-lines").innerText()) === editorBefore,
+      "console line: its last expression is the result, _ the one before, under the script's output; ↑ brings a line back; the editor stays as it was",
+      body.slice(0, 300),
+    );
+  }
+
   // --- runner edge cases (same globals and wrapper as the MCP) ------------------
   r = await u.run(`return 1 // a trailing comment`);
   report(r.ok && /\b1\b/.test(r.output), "a trailing // comment does not break the wrapper", r.output.slice(0, 60));
@@ -476,6 +501,10 @@ penpot.selection = [board];
 return JSON.stringify(1);`,
     "example:find-replace": select("messy"),
     "example:placeholder": select("messy"),
+    "example:colour-vision": select("loopFace"),
+    "example:pseudo-translate": `const t = penpot.createText("Save changes"); t.name = "Loop pseudo"; t.x = 2000; t.y = 320;
+penpot.selection = [t];
+return JSON.stringify(1);`,
   };
   // Prompts get their default, except these. "Pick from a list" opens the page we are on.
   // The token example gets a made-up token: GitHub answering 401 shows the
@@ -612,7 +641,7 @@ return JSON.stringify({
   );
   report(new Set(state.xs).size <= 3, "example 'Arrange in a grid' lines the layers up in columns", state.xs);
   report(state.colors.every((c) => /^#[0-9a-f]{6}$/i.test(c)) && new Set(state.colors).size > 1, "example 'Random colours' coloured them", state.colors);
-  report(/\.$/.test(state.text ?? "") && !/Hello/.test(state.text ?? ""), "examples 'Find and replace' and 'Placeholder text' changed the text", state.text);
+  report(state.text === "Lorem ipsum", "examples 'Find and replace' and 'Lorem ipsum generator' changed the text, keeping its two words", state.text);
 
   // --- files from disk: icons from SVG files, an Excalidraw drawing ---------------------
   {
@@ -821,8 +850,12 @@ const wf = Board({ name: "e2e Wireframe", x: 6500, y: 0, width: 300, height: 300
 const tName = Text("Name", { x: 6910, y: 410, fontSize: "16" }); tName.name = "name";
 const tRole = Text("Role: {{role}}", { x: 6910, y: 440, fontSize: "14" });
 const person = Board({ name: "e2e Person", x: 6900, y: 400, width: 200, height: 80 }, tName, tRole,
-  Rectangle({ name: "colour", x: 7060, y: 410, width: 30, height: 30, fills: [fill("#cccccc")] }));
+  Rectangle({ name: "colour", x: 7060, y: 410, width: 30, height: 30, fills: [fill("#cccccc")] }),
+  Rectangle({ name: "photo", x: 7100, y: 410, width: 60, height: 60, fills: [fill("#cccccc")] }));
 storage.ds = { screen: screen.id, wf: wf.id, person: person.id, button: button.id, card: card.id, blue: blue.id, body: body.id };
+// An active token set with the dot's colour.
+const tokenSet = lib.tokens.addSet({ name: "e2e tokens", active: true });
+tokenSet.addToken({ type: "color", name: "e2e.dot", value: "#123456" });
 return JSON.stringify(1);`);
     const selectDs = (key) => u.json(`penpot.selection = [penpot.currentPage.getShapeById(storage.ds.${key})]; return JSON.stringify(1);`);
 
@@ -836,18 +869,23 @@ return JSON.stringify(1);`);
     await win.locator(".row").first().waitFor();
     const found = (await win.locator(".list").innerText()).replace(/\n/g, " | ");
     await win.locator(".row", { hasText: "Rectangle 12" }).first().click();
-    await win.getByRole("button", { name: /^Link 1 to the library$/ }).click();
+    await win.getByRole("button", { name: /^Fix 2$/ }).click();
     await win.locator(".list").filter({ hasNotText: "but not linked" }).waitFor({ timeout: 10_000 });
+    await win.getByRole("button", { name: /^Snap 1 to the grid$/ }).click();
+    await win.locator(".list").filter({ hasNotText: "off the 8 px grid" }).waitFor({ timeout: 10_000 });
     await closeWindow();
     r = await u.done(started, 30_000);
-    const linked = await u.json(`const s = penpotUtils.findShapes(x => x.name === "Rectangle 12", penpot.currentPage.getShapeById(storage.ds.screen))[0];
-return JSON.stringify({ sel: penpot.selection.map(x => x.name), ref: !!s.fills[0].fillColorRefId });`);
+    const linked = await u.json(`const screen = penpot.currentPage.getShapeById(storage.ds.screen);
+const s = penpotUtils.findShapes(x => x.name === "Rectangle 12", screen)[0];
+const dot = penpotUtils.findShapes(x => x.name === "Dot", screen)[0];
+return JSON.stringify({ sel: penpot.selection.map(x => x.name), ref: !!s.fills[0].fillColorRefId, x: s.x - screen.x, dot: dot.tokens?.fill ?? null });`);
     report(
-      r.ok && /#1971c3 is "e2e blue", but not linked/.test(found) && /#123456 is in no library/.test(found) && /x 13 off the 8 px grid/.test(found)
-        && /15\/400 matches no typography/.test(found) && /still named "Rectangle 12"/.test(found) && !/#ffffff/.test(found)
-        && linked.ref && linked.sel.join() === "Rectangle 12" && /colours: 1/.test(r.output),
-      "Design check: colours, grid, text styles, default names; a click selects; Link uses the library colour",
-      { found: found.slice(0, 240), linked, out: out(r) },
+      r.ok && /#1971c3 is "e2e blue", but not linked/.test(found) && /#123456 is the token "e2e.dot", but doesn't use it/.test(found)
+        && /x 13 off the 8 px grid/.test(found) && /15\/400 matches no typography/.test(found) && /still named "Rectangle 12"/.test(found)
+        && !/#ffffff/.test(found) && linked.ref && linked.dot === "e2e.dot" && linked.x === 16 && linked.sel.join() === "Rectangle 12"
+        && /colours: 0/.test(r.output) && /tokens: 0/.test(r.output) && /grid: 0/.test(r.output),
+      "Design check: colours, tokens, grid, text styles, default names; a click selects; Fix links and applies the token; Snap moves onto the grid",
+      { found: found.slice(0, 300), linked, out: out(r) },
     );
 
     // The wireframe swap, on the selected wireframe, with a pair in "Map".
@@ -899,20 +937,23 @@ return JSON.stringify({ copies: wf.children.filter(c => c.isComponentCopyInstanc
     started = await u.start();
     await frame.locator(".sc-window").waitFor({ timeout: 20_000 });
     win = frame.frameLocator(".sc-window-frame").first();
-    await win.locator("textarea").fill('name;role;colour\nAda;Engineer;#e03131\n"Linus T.";"Kernel; maintainer";#2f9e44');
+    // A picture from the web: Penpot's backend loads it (uploadMediaUrl).
+    await win.locator("textarea").fill('name;role;colour;photo\nAda;Engineer;#e03131;https://picsum.photos/id/64/120/120.jpg\n"Linus T.";"Kernel; maintainer";#2f9e44;');
     await win.getByRole("button", { name: "Use this table" }).click();
     const merge = await u.question();
     await u.reply("Yes");
     r = await u.done(started, 30_000);
     const people = await u.json(`return JSON.stringify(penpotUtils.findShapes(s => s.name.startsWith("e2e Person – "), penpot.currentPage.root).map(b => ({
   name: b.name, texts: penpotUtils.findShapes(s => s.type === "text", b).map(t => t.characters).sort(),
-  colour: penpotUtils.findShapes(s => s.name === "colour", b)[0]?.fills[0]?.fillColor })));`);
+  colour: penpotUtils.findShapes(s => s.name === "colour", b)[0]?.fills[0]?.fillColor,
+  photo: !!penpotUtils.findShapes(s => s.name === "photo", b)[0]?.fills[0]?.fillImage })));`);
     const linus = people.find((p) => p.name === "e2e Person – Linus T.");
+    const ada = people.find((p) => p.name === "e2e Person – Ada");
     report(
       r.ok && /Make 2 copies/.test(merge) && people.length === 2 && linus?.colour === "#2f9e44"
-        && JSON.stringify(linus.texts) === JSON.stringify(["Linus T.", "Role: Kernel; maintainer"]),
-      "CSV: a copy per row, texts by layer name and {{column}}, colours filled in",
-      people,
+        && JSON.stringify(linus.texts) === JSON.stringify(["Linus T.", "Role: Kernel; maintainer"]) && ada?.photo && !linus.photo,
+      "CSV: a copy per row, texts by layer name and {{column}}, colours and a picture from the web filled in",
+      { people, out: out(r) },
     );
 
     // Tidy up: the layers and the library items.
@@ -925,6 +966,7 @@ for (const c of lib.components.filter(c => /^e2e /.test(c.name))) c.remove();
 // Colours and typographies have no remove() in the plugin types; the test file goes at the end anyway.
 for (const c of lib.colors.filter(c => c.name === "e2e blue")) c.remove?.();
 for (const t of lib.typographies.filter(t => t.name === "e2e body")) t.remove?.();
+for (const set of lib.tokens.sets.filter(set => set.name === "e2e tokens")) set.remove();
 return JSON.stringify(1);`);
   }
 

@@ -262,7 +262,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 106,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 109,
     "it lists the examples in groups",
     { groups, exampleCount },
   );

@@ -18,6 +18,7 @@ import { Toolbar } from "./components/Toolbar";
 import { CodeEditor, type CodeEditorHandle, type InlineValue } from "./editor/CodeEditor";
 import { instrument, originalColumn, timeLimitMs, type Insertion } from "./editor/instrument";
 import { findParams, valuesForRun, type ParamSpec, type ParamValue } from "./editor/params";
+import { lineScript } from "./editor/repl";
 import {
   compile,
   editorLine,
@@ -175,7 +176,12 @@ export default function App() {
     live: LogEntry[];
     /** The script as it was when it ran, for the history. */
     source: { name: string; sourceId: string | null; lang: Lang; code: string };
+    /** Set for a line typed in the console: it leaves the editor alone. */
+    line?: string;
   } | null>(null);
+  /** Runs above the last one: what ran before the console lines. */
+  const [earlier, setEarlier] = useState<RunView[]>([]);
+  const [runningLine, setRunningLine] = useState<string | null>(null);
   /** Code a script asked to open (openInEditor), waiting for its run to end. */
   const openAfterRun = useRef<{ name: string; lang: Lang; code: string } | null>(null);
   const openAfterRunNow = useRef<() => void>(() => {});
@@ -350,7 +356,8 @@ export default function App() {
           setAsk(null);
           setSliders([]);
           setLive([]);
-          showValues(inlineValues(msg.log, p.compiled));
+          setRunningLine(null);
+          if (p.line === undefined) showValues(inlineValues(msg.log, p.compiled));
           let view: RunView = {
             ok: msg.ok,
             result: msg.result,
@@ -358,8 +365,15 @@ export default function App() {
             ms: msg.ms,
             warnings: msg.warnings,
             changes: msg.changes,
+            ...(p.line !== undefined ? { line: p.line } : {}),
           };
-          if (msg.error) {
+          if (msg.error && p.line !== undefined) {
+            // A console line: no editor lines to point at.
+            view = {
+              ...view,
+              error: { name: msg.error.name, problems: [{ message: msg.error.message }], stack: msg.error.stack },
+            };
+          } else if (msg.error) {
             // Runtime position → before the loop checks were added → the editor.
             const at =
               msg.error.line !== undefined
@@ -541,6 +555,8 @@ export default function App() {
       },
     };
     setPast(null);
+    setEarlier([]);
+    setRunningLine(null);
     setLive([]);
     setSliders([]);
     setPhase("script");
@@ -553,6 +569,47 @@ export default function App() {
     setCopied(false);
     send({ type: "run", runId, code, limitMs: timeLimitMs(model.getValue()), params, changes: settingsRef.current.reportChanges });
   }, []);
+
+  /** A line typed in the console under the output: runs without the editor. */
+  const runLine = useCallback(
+    (line: string): boolean => {
+      if (pending.current || !connected) return false;
+      const out = lineScript(line);
+      // What ran before stays above, the new line goes under it.
+      const before = past ? null : run;
+      if (before) setEarlier((list) => [...list, before].slice(-30));
+      setPast(null);
+      if ("error" in out) {
+        setRun({ ok: false, log: [], ms: 0, warnings: [], line, error: { name: "SyntaxError", problems: [{ message: out.error }] } });
+        setRuns((n) => n + 1);
+        return true;
+      }
+      const runId = ++runSeq.current;
+      const compiled: Compiled = { code: out.code, map: null };
+      const { code, insertions } = instrument(out.code);
+      pending.current = {
+        runId,
+        compiled,
+        insertions,
+        live: [],
+        source: { name: "Console line", sourceId: null, lang: "js", code: line },
+        line,
+      };
+      setRun(null);
+      setRunningLine(line);
+      setLive([]);
+      setSliders([]);
+      setPhase("script");
+      setAsk(null);
+      setRunning(true);
+      setStopping(false);
+      setStartedAt(Date.now());
+      setCopied(false);
+      send({ type: "run", runId, code, limitMs: timeLimitMs(out.code), params: {}, changes: settingsRef.current.reportChanges });
+      return true;
+    },
+    [connected, past, run],
+  );
 
   const stopScript = useCallback(() => {
     const p = pending.current;
@@ -1013,6 +1070,7 @@ export default function App() {
           onPick={(entry) => {
             setHistoryOpen(false);
             setPast(entry === history[0] ? null : entry);
+            setEarlier([]);
             setRun(entry.view);
           }}
           onClose={() => setHistoryOpen(false)}
@@ -1149,6 +1207,7 @@ export default function App() {
             onClear={() => {
               setRun(null);
               setPast(null);
+              setEarlier([]);
             }}
             onCopy={() => void copyResult()}
             onSelect={(ids, pageId) => send({ type: "select", ids, pageId })}
@@ -1166,6 +1225,9 @@ export default function App() {
                   }
                 : null
             }
+            earlier={past ? [] : earlier}
+            runningLine={runningLine}
+            onLine={runLine}
           />
         }
       />

@@ -128,6 +128,8 @@ export class ScriptRunner {
   private evalSite: string | null = null;
   private current: RunState | null = null;
   private askSeq = 0;
+  /** What the last run returned (not undefined): `_` in the next run. */
+  private lastValue: unknown = undefined;
   private readonly workers: WorkerBroker | null;
 
   /**
@@ -268,6 +270,8 @@ export class ScriptRunner {
       findOne,
       visit,
       ...state.live.globals(),
+      // The last result, as in a browser's console (for the console line).
+      _: this.lastValue,
       [TICK]: () => this.check(state),
     };
   }
@@ -557,6 +561,7 @@ export class ScriptRunner {
         await Promise.race([new Promise<void>((resolve) => (state.onIdle = resolve)), stopped]);
       }
       const ms = Date.now() - started;
+      if (value !== undefined) this.lastValue = value;
       return { ok: true, result: serialize(value), log: console.getEntries(), ms, warnings, changes: changesOf() };
     } catch (e) {
       const ms = Date.now() - started;

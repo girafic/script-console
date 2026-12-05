@@ -18,6 +18,12 @@ declare const penpotUtils: typeof import("@script-console/penpot-utils").PenpotU
  */
 declare const storage: Record<string, any>;
 
+/**
+ * What the last run returned, as in a browser's console: run `selection()`,
+ * then `_.map(s => s.name)` in the console line under the output.
+ */
+declare const _: any;
+
 /** Penpot's management API when the plugin has access to it; otherwise `null`. */
 declare const penpotMgmt: any;
 

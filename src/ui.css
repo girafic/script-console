@@ -697,6 +697,66 @@ button.api.active {
   padding-inline: 8px;
 }
 
+/* A console line's result sits right under the line, like in a browser. */
+.result-line {
+  padding: 2px 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.result-line .result-label {
+  display: none;
+}
+
+.result-line .result-tree {
+  padding-inline-start: 24px;
+}
+
+.log-echo {
+  color: var(--foreground-secondary);
+}
+
+.log-echo .log-icon {
+  color: var(--accent-primary);
+}
+
+/* --- console line under the output ------------------------------------------ */
+
+.console-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.console-prompt {
+  flex: 0 0 10px;
+  font-weight: 700;
+  color: var(--accent-primary);
+}
+
+.console-line.running .console-prompt {
+  opacity: 0.4;
+}
+
+.console-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--foreground-primary);
+  font: inherit;
+  padding: 6px 0;
+}
+
+.console-input::placeholder {
+  color: var(--foreground-secondary);
+  opacity: 0.7;
+}
+
 /* --- value tree ------------------------------------------------------------ */
 
 .tree-row {
