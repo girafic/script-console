@@ -4,10 +4,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Ask, ChangeReport, LogEntry, SNode } from "../protocol";
 import type { monaco } from "../editor/monaco";
 import { ConsoleLine } from "./ConsoleLine";
+import { SelectLayer } from "./JsonTree";
 
 /** A slider a running script reads (slider()). */
 export interface SliderInput {
@@ -116,6 +117,9 @@ export function OutputPanel({
   lineNames,
 }: Props) {
   const body = useRef<HTMLDivElement>(null);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const selectLayer = useCallback((id: string, page?: string) => onSelectRef.current([id], page), []);
   // Keep the newest live line and a question in view, and a console line's
   // result under the ones before.
   useEffect(() => {
@@ -160,29 +164,31 @@ export function OutputPanel({
           </button>
         </div>
       )}
-      <div className="output-body" role="log" aria-live="polite" ref={body}>
-        {earlier.map((r, i) => (
-          <RunBody key={i} run={r} onJump={onJump} onSelect={onSelect} />
-        ))}
-        {running && (
-          <>
-            {runningLine !== null && <LineEcho line={runningLine} />}
-            {live.map((entry, i) => (
-              <LogLine key={i} entry={entry} />
-            ))}
-            {sliders.map((s) => (
-              <SliderBlock key={s.inputId} input={s} onChange={onSlider} onClose={onSliderClose} />
-            ))}
-            {ask && <AskBlock key={ask.askId} ask={ask} onAnswer={onAnswer} />}
-          </>
-        )}
-        {!run && !running && earlier.length === 0 && (
-          <p className="output-empty">
-            Run a script with ⌘↩ / Ctrl+↩. Its console output and return value show here. Or type one line below.
-          </p>
-        )}
-        {run && !running && <RunBody run={run} onJump={onJump} onSelect={onSelect} />}
-      </div>
+      <SelectLayer.Provider value={selectLayer}>
+        <div className="output-body" role="log" aria-live="polite" ref={body}>
+          {earlier.map((r, i) => (
+            <RunBody key={i} run={r} onJump={onJump} onSelect={onSelect} />
+          ))}
+          {running && (
+            <>
+              {runningLine !== null && <LineEcho line={runningLine} />}
+              {live.map((entry, i) => (
+                <LogLine key={i} entry={entry} />
+              ))}
+              {sliders.map((s) => (
+                <SliderBlock key={s.inputId} input={s} onChange={onSlider} onClose={onSliderClose} />
+              ))}
+              {ask && <AskBlock key={ask.askId} ask={ask} onAnswer={onAnswer} />}
+            </>
+          )}
+          {!run && !running && earlier.length === 0 && (
+            <p className="output-empty">
+              Run a script with ⌘↩ / Ctrl+↩. Its console output and return value show here. Or type one line below.
+            </p>
+          )}
+          {run && !running && <RunBody run={run} onJump={onJump} onSelect={onSelect} />}
+        </div>
+      </SelectLayer.Provider>
       <ConsoleLine running={running} onLine={onLine} options={lineOptions} names={lineNames} />
     </section>
   );

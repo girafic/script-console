@@ -113,6 +113,9 @@ const EVENTS: Record<string, "selectionchange" | "pagechange" | "shapechange" | 
 
 type Handler = (...args: unknown[]) => void;
 
+const RECENT = ["$0", "$1", "$2", "$3", "$4"] as const;
+type Recent = (typeof RECENT)[number];
+
 export class ScriptRunner {
   /** The globals a script sees. `storage` lives as long as the plugin is open. */
   private readonly context: {
@@ -132,6 +135,8 @@ export class ScriptRunner {
   private lastValue: unknown = undefined;
   /** What console lines declared, for the next lines (editor/repl.ts). */
   private readonly consoleVars: Record<string, unknown> = {};
+  /** The layers selected lately, newest first ($0 … $4). */
+  private selected: string[] = [];
   private readonly workers: WorkerBroker | null;
 
   /**
@@ -229,6 +234,13 @@ export class ScriptRunner {
           name: name === undefined || name === null ? "New script" : String(name),
           lang: lang === "ts" ? "ts" : "js",
         }),
+      // As in a browser's console: the clipboard, and the layers selected lately.
+      copy: (value: unknown) => {
+        if (!this.send) throw new Error("copy() needs the plugin window.");
+        this.send({ type: "copy", value: serialize(value) });
+        return value;
+      },
+      ...this.recentLayers(),
       download: (name: unknown, data: unknown, type?: unknown) => {
         if (!this.send) throw new Error("download() needs the plugin window.");
         const file = downloadPayload(name, data);
@@ -278,6 +290,28 @@ export class ScriptRunner {
       __consoleVars: this.consoleVars,
       [TICK]: () => this.check(state),
     };
+  }
+
+  /** Penpot's selection changed: its first layer joins the recent ones. */
+  noteSelection(ids: string[]): void {
+    const first = ids[0];
+    if (!first) return;
+    this.selected = [first, ...this.selected.filter((id) => id !== first)].slice(0, 5);
+  }
+
+  /** $0 … $4: the selected layer, then the ones selected before it (on this page). */
+  private recentLayers(): Record<Recent, unknown> {
+    const out: Record<Recent, unknown> = { $0: null, $1: null, $2: null, $3: null, $4: null };
+    try {
+      const page = penpot.currentPage;
+      const now = penpot.selection[0]?.id;
+      const ids = [...new Set([...(now ? [now] : []), ...this.selected])];
+      const shapes = ids.map((id) => page?.getShapeById(id)).filter(Boolean).slice(0, 5);
+      shapes.forEach((s, i) => (out[RECENT[i]] = s));
+    } catch {
+      // No page open: all null.
+    }
+    return out;
   }
 
   private broker(): WorkerBroker {

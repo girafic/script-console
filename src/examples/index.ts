@@ -968,6 +968,617 @@ function luminance(hex) {
 }
 `;
 
+const tokensExport = `// Exports this file's design tokens for code, in a window: CSS variables,
+// SCSS variables, Tailwind (3: a config, 4: an @theme block) or DTCG JSON
+// (the W3C format Style Dictionary and others read). Pick the format there,
+// then Copy or Download.
+// A token that only points to another one ("{color.blue.500}") stays a
+// reference where the format has them: var(--color-blue-500), $color-…,
+// {color.blue.500}. When two sets have a token of the same name, the later
+// set wins, as in Penpot.
+const ONLY_ACTIVE = param("Only active sets", true);
+const PREFIX = param("Prefix (CSS, SCSS)", "");
+
+const catalog = penpot.library.local.tokens;
+const byName = new Map();
+for (const set of catalog.sets) {
+  if (ONLY_ACTIVE && !set.active) continue;
+  for (const t of set.tokens) byName.set(t.name, t);
+}
+const tokens = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+if (tokens.length === 0) return ONLY_ACTIVE ? "No tokens in the active sets." : "This file has no tokens.";
+
+const PX = new Set(["dimension", "spacing", "sizing", "borderRadius", "borderWidth", "fontSizes", "letterSpacing"]);
+const reference = t => {
+  const m = /^\\{([^{}]+)\\}$/.exec(String(t.value ?? "").trim());
+  return m && byName.has(m[1]) ? m[1] : null;
+};
+const px = n => (typeof n === "number" ? (n === 0 ? "0" : \`\${n}px\`) : String(n));
+const family = list => (Array.isArray(list) ? list : [list]).map(f => (/\\s/.test(f) ? \`"\${f}"\` : f)).join(", ");
+const shadowCss = list => list.map(s => \`\${s.inset ? "inset " : ""}\${px(s.offsetX)} \${px(s.offsetY)} \${px(s.blur)} \${px(s.spread)} \${s.color}\`).join(", ");
+// The resolved value as CSS.
+function css(t) {
+  const v = t.resolvedValue;
+  if (v === undefined || v === null) return null;
+  if (PX.has(t.type)) return px(v);
+  if (t.type === "rotation") return \`\${v}deg\`;
+  if (t.type === "fontFamilies") return family(v);
+  if (t.type === "shadow") return shadowCss(v);
+  if (t.type === "typography") {
+    const y = v[0];
+    return y ? \`\${y.fontWeights ?? 400} \${px(y.fontSizes)}/\${y.lineHeight ?? "normal"} \${family(y.fontFamilies ?? [])}\` : null;
+  }
+  return String(v);
+}
+const slug = name => name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+const cssName = name => \`--\${PREFIX ? \`\${slug(PREFIX)}-\` : ""}\${slug(name)}\`;
+const scssName = name => \`$\${PREFIX ? \`\${slug(PREFIX)}-\` : ""}\${slug(name)}\`;
+const skipped = [];
+
+// One line per token (and its description above it), for CSS or SCSS.
+const lines = (name, ref, comment, indent) => tokens.flatMap(t => {
+  const r = reference(t);
+  const value = r ? ref(r) : css(t);
+  if (value === null) {
+    skipped.push(t.name);
+    return [];
+  }
+  return [...(t.description ? [indent + comment(t.description)] : []), \`\${indent}\${name(t.name)}: \${value};\`];
+});
+const cssVars = \`:root {\\n\${lines(cssName, r => \`var(\${cssName(r)})\`, d => \`/* \${d.replace(/\\*\\//g, "")} */\`, "  ").join("\\n")}\\n}\\n\`;
+const scss = \`\${lines(scssName, r => scssName(r), d => \`// \${d.replace(/\\n/g, " ")}\`, "").join("\\n")}\\n\`;
+
+// Tailwind: tokens sorted into its theme keys; a first name part that only
+// says the kind ("color", "space" …) is left out: color.blue.500 → blue-500.
+const KEYS = {
+  color: "colors", spacing: "spacing", sizing: "spacing", dimension: "spacing", borderRadius: "borderRadius",
+  borderWidth: "borderWidth", fontSizes: "fontSize", fontWeights: "fontWeight", fontFamilies: "fontFamily",
+  letterSpacing: "letterSpacing", opacity: "opacity", shadow: "boxShadow",
+};
+const KIND = /^(colou?rs?|space|spacing|sizes?|sizing|dimensions?|radius|radii|rounded|border|borders|font|fonts|font-?size|font-?weight|weights?|text|tracking|opacity|shadows?|elevation)$/i;
+const parts = name => {
+  const p = name.split(".");
+  return p.length > 1 && KIND.test(p[0]) ? p.slice(1) : p;
+};
+const theme = {};
+for (const t of tokens) {
+  const key = KEYS[t.type];
+  const value = t.type === "fontFamilies" ? (t.resolvedValue ?? []) : css(t);
+  if (!key || value === null) continue;
+  let node = (theme[key] ??= {});
+  const p = parts(t.name);
+  p.slice(0, -1).forEach(k => (node = typeof node[k] === "object" ? node[k] : (node[k] = {})));
+  node[p.at(-1)] = value;
+}
+// (The sandbox refuses the word import right before a bracket, even in a string.)
+const TYPE = \`/** @type {\${"import"}('tailwindcss').Config} */\`;
+const tailwind3 = \`\${TYPE}\\nmodule.exports = {\\n  theme: {\\n    extend: \${JSON.stringify(theme, null, 2).replace(/\\n/g, "\\n    ")},\\n  },\\n};\\n\`;
+const TW4 = {
+  colors: "color", spacing: "spacing", borderRadius: "radius", fontSize: "text", fontWeight: "font-weight",
+  fontFamily: "font", letterSpacing: "tracking", boxShadow: "shadow", borderWidth: "border-width", opacity: "opacity",
+};
+const tw4 = [];
+for (const t of tokens) {
+  const key = KEYS[t.type];
+  const value = css(t);
+  if (!key || value === null) continue;
+  tw4.push(\`  --\${TW4[key]}-\${slug(parts(t.name).join("-"))}: \${value};\`);
+}
+const tailwind4 = \`@theme {\\n\${tw4.join("\\n")}\\n}\\n\`;
+
+// DTCG: groups by name, $type and $value; references stay references.
+const DTCG = {
+  color: "color", dimension: "dimension", spacing: "dimension", sizing: "dimension", borderRadius: "dimension",
+  borderWidth: "dimension", fontSizes: "dimension", letterSpacing: "dimension", fontWeights: "fontWeight",
+  fontFamilies: "fontFamily", opacity: "number", number: "number", rotation: "number", shadow: "shadow", typography: "typography",
+};
+function dtcgValue(t) {
+  const r = reference(t);
+  if (r) return \`{\${r}}\`;
+  const v = t.resolvedValue;
+  if (v === undefined || v === null) return null;
+  // DTCG wants a unit on every dimension, 0 too.
+  const px = n => (typeof n === "number" ? \`\${n}px\` : String(n));
+  if (PX.has(t.type)) return px(v);
+  if (t.type === "shadow") {
+    const one = s => ({ color: s.color, offsetX: px(s.offsetX), offsetY: px(s.offsetY), blur: px(s.blur), spread: px(s.spread), inset: !!s.inset });
+    return v.length === 1 ? one(v[0]) : v.map(one);
+  }
+  if (t.type === "typography") {
+    const y = v[0] ?? {};
+    return { fontFamily: y.fontFamilies, fontSize: px(y.fontSizes), fontWeight: y.fontWeights, letterSpacing: px(y.letterSpacing ?? 0), lineHeight: y.lineHeight };
+  }
+  return v;
+}
+const dtcg = {};
+for (const t of tokens) {
+  const value = dtcgValue(t);
+  if (value === null) continue;
+  let node = dtcg;
+  const p = t.name.split(".");
+  p.slice(0, -1).forEach(k => (node = node[k] ??= {}));
+  node[p.at(-1)] = { ...(DTCG[t.type] ? { $type: DTCG[t.type] } : {}), $value: value, ...(t.description ? { $description: t.description } : {}) };
+}
+const json = \`\${JSON.stringify(dtcg, null, 2)}\\n\`;
+
+const FORMATS = {
+  "CSS variables": { file: "tokens.css", text: cssVars },
+  "SCSS variables": { file: "_tokens.scss", text: scss },
+  "Tailwind 4 (@theme)": { file: "theme.css", text: tailwind4 },
+  "Tailwind 3 (config)": { file: "tailwind.tokens.js", text: tailwind3 },
+  "DTCG JSON (W3C)": { file: "tokens.json", text: json },
+};
+const unresolved = [...new Set(skipped)];
+if (unresolved.length > 0) print(\`No value in the active sets, left out: \${unresolved.join(", ")}\`);
+print(\`\${tokens.length} tokens from \${catalog.sets.filter(s => !ONLY_ACTIVE || s.active).length} sets\`);
+
+const win = createWindow({ title: \`Export tokens · \${tokens.length}\`, width: 560, height: 560 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .top { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #8f9da355; }
+    .top select { flex: 1; font: inherit; padding: 4px; }
+    button { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    pre { flex: 1; margin: 0; overflow: auto; padding: 10px 12px; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre; }
+  \`));
+  w.onmessage = ({ data: formats }) => {
+    const pick = el("select", null, ...Object.keys(formats).map(f => el("option", { value: f }, f)));
+    const code = el("pre");
+    const show = () => (code.textContent = formats[pick.value].text);
+    pick.addEventListener("change", show);
+    w.document.body.append(el("div", { class: "top" }, pick,
+      el("button", { onclick: () => w.send({ copy: pick.value }) }, "Copy"),
+      el("button", { onclick: () => w.send({ download: pick.value }) }, "Download")), code);
+    show();
+  };
+});
+win.send(FORMATS);
+win.onmessage = ({ data }) => {
+  const format = FORMATS[data.copy ?? data.download];
+  if (!format) return;
+  if (data.copy) copy(format.text);
+  else download(format.file, format.text);
+};
+await win;
+return Object.fromEntries(Object.entries(FORMATS).map(([name, f]) => [name, \`\${f.text.split("\\n").length} lines\`]));
+`;
+
+const tokensInfer = `// Makes design tokens from what the open page (or the selection) uses:
+// colours of fills and strokes, corner radii, and the gaps and paddings of
+// flex and grid layouts. Colours that look almost the same are put together
+// ("Merge colours closer than"; 0 keeps them apart), and each value gets a
+// name you can change: color.blue.500, radius.m, space.l …
+// In the window, untick what you don't want, rename, and "Create" makes a
+// token set with them and applies each token to the layers that use its
+// value. Merged colours take the token's colour (the most used one). A
+// token of the same name and value that exists already is used as it is.
+// Values that already come from a library colour or a token are left out.
+const ONLY_SELECTION = param("Only the selection", false);
+const MERGE = param("Merge colours closer than", 3, { min: 0, max: 15, step: 1 });
+const SET_NAME = param("Token set", "Inferred");
+
+const root = penpot.currentPage.root;
+const scope = ONLY_SELECTION ? selection() : [root];
+if (scope.length === 0) return "Select the layers to take the values from, or switch \\"Only the selection\\" off.";
+const layers = [...new Map(scope.flatMap(s => [s, ...penpotUtils.findShapes(() => true, s)]).map(s => [s.id, s])).values()]
+  .filter(s => s.id !== root.id && !(s.isComponentCopyInstance() && s.componentHead()?.id !== s.id));
+
+// What each layer uses: [value, layer, token property].
+const colours = new Map(), radii = new Map(), spaces = new Map();
+const use = (map, value, layer, prop) => {
+  if (!map.has(value)) map.set(value, []);
+  map.get(value).push([layer, prop]);
+};
+const SPACING = [["rowGap", "rowGap"], ["columnGap", "columnGap"], ["topPadding", "paddingTop"], ["rightPadding", "paddingRight"], ["bottomPadding", "paddingBottom"], ["leftPadding", "paddingLeft"]];
+for (const s of layers) {
+  const applied = s.tokens ?? {};
+  const fill = Array.isArray(s.fills) ? s.fills[0] : null;
+  if (fill?.fillColor && !fill.fillColorRefId && !fill.fillImage && (fill.fillOpacity ?? 1) === 1 && !applied.fill) use(colours, fill.fillColor.toLowerCase(), s, "fill");
+  const line = Array.isArray(s.strokes) ? s.strokes[0] : null;
+  if (line?.strokeColor && !line.strokeColorRefId && (line.strokeOpacity ?? 1) === 1 && !applied.strokeColor) use(colours, line.strokeColor.toLowerCase(), s, "strokeColor");
+  if (typeof s.borderRadius === "number" && s.borderRadius > 0 && !applied.borderRadiusTopLeft) use(radii, s.borderRadius, s, "radius");
+  const layout = s.type === "board" ? (s.flex ?? s.grid) : null;
+  if (layout) for (const [key, prop] of SPACING) if (layout[key] > 0 && !applied[prop]) use(spaces, layout[key], s, prop);
+}
+if (colours.size + radii.size + spaces.size === 0) return "Nothing to make tokens of: no plain colours, radii or layout spacing here, or they use tokens already.";
+
+// Colours as OKLab, to tell how alike two look; and their hue and lightness for a name.
+function oklab(hex) {
+  const n = parseInt(hex.slice(1, 7), 16);
+  const [r, g, b] = [n >> 16, (n >> 8) & 255, n & 255].map(v => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * 100;
+function colourName(hex) {
+  const [L, a, b] = oklab(hex);
+  const C = Math.hypot(a, b), h = (Math.atan2(b, a) * 180 / Math.PI + 360) % 360;
+  if (C < 0.03) {
+    if (L > 0.985) return "white";
+    if (L < 0.08) return "black";
+  }
+  const family = C < 0.03 ? "grey" : [[12, "pink"], [45, "red"], [73, "orange"], [115, "yellow"], [160, "green"], [215, "teal"], [280, "blue"], [340, "purple"], [361, "pink"]].find(([to]) => h < to)[1];
+  // About as Tailwind's scales: 50 the lightest, 500 the middle, 950 the darkest.
+  const step = Math.min(950, Math.max(50, Math.round((0.97 - L) / 0.0657) * 100 || 50));
+  return \`\${family}.\${step}\`;
+}
+
+// Most used first; each colour joins the first group it is close enough to.
+const groups = [];
+for (const [hex, uses] of [...colours].sort((x, y) => y[1].length - x[1].length)) {
+  const lab = oklab(hex);
+  const near = MERGE > 0 ? groups.find(g => distance(g.lab, lab) < MERGE) : null;
+  if (near) {
+    near.uses.push(...uses);
+    near.merged.push(hex);
+  } else groups.push({ hex, lab, uses: [...uses], merged: [] });
+}
+const SIZES = ["xs", "s", "m", "l", "xl", "2xl", "3xl", "4xl", "5xl", "6xl"];
+const sizeNames = values => {
+  const start = Math.max(0, Math.min(2, 2 - Math.floor((values.length - 1) / 2)));
+  return values.map((v, i) => SIZES[start + i] ?? \`\${v}\`);
+};
+const unique = (names, taken = new Set()) => names.map(n => {
+  let name = n, k = 2;
+  while (taken.has(name)) name = \`\${n}-\${k++}\`;
+  taken.add(name);
+  return name;
+});
+// Tokens there are: one of the same name and value is used, not made again.
+const existing = new Map(penpot.library.local.tokens.sets.filter(set => set.active).flatMap(set => set.tokens.map(t => [t.name, t])));
+const sameValue = (t, value) => String(t.resolvedValue ?? "").toLowerCase() === String(value).toLowerCase();
+
+const rows = [];
+const colourNames = unique(groups.map(g => \`color.\${colourName(g.hex)}\`));
+groups.forEach((g, i) => rows.push({ kind: "colour", type: "color", value: g.hex, name: colourNames[i], uses: g.uses, merged: g.merged }));
+const radiusValues = [...radii.keys()].sort((a, b) => a - b);
+const radiusNames = sizeNames(radiusValues.filter(v => v < 100));
+radiusValues.forEach(v => rows.push({ kind: "radius", type: "borderRadius", value: v, name: v >= 100 ? "radius.full" : \`radius.\${radiusNames.shift()}\`, uses: radii.get(v), merged: [] }));
+const spaceValues = [...spaces.keys()].sort((a, b) => a - b);
+sizeNames(spaceValues).forEach((n, i) => rows.push({ kind: "spacing", type: "spacing", value: spaceValues[i], name: \`space.\${n}\`, uses: spaces.get(spaceValues[i]), merged: [] }));
+rows.forEach((r, i) => {
+  r.i = i;
+  const there = existing.get(r.name);
+  r.reuse = !!there && there.type === r.type && sameValue(there, r.value);
+  r.taken = !!there && !r.reuse;
+});
+print(\`\${groups.length} colours (from \${colours.size}), \${radii.size} radii, \${spaces.size} spacing values\`);
+
+const win = createWindow({ title: "Make tokens from this page", width: 520, height: 600 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 0 10px 10px; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 14px 2px 4px; }
+    .row { display: grid; grid-template-columns: 18px 22px 1fr auto; gap: 8px; align-items: center; padding: 4px 2px; }
+    .row input[type=text] { font: inherit; padding: 3px 6px; border: 1px solid #8f9da366; border-radius: 4px; background: transparent; color: inherit; min-width: 0; }
+    .swatch { width: 20px; height: 20px; border-radius: 4px; border: 1px solid #8f9da366; display: grid; place-items: center; font-size: 10px; }
+    small { opacity: .7; white-space: nowrap; }
+    .note { grid-column: 3 / 5; font-size: 11px; opacity: .7; margin-top: -2px; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+  \`));
+  w.onmessage = ({ data }) => {
+    if (data.done) {
+      status.textContent = data.done;
+      make.disabled = true;
+      return;
+    }
+    const TITLES = { colour: "Colours", radius: "Corner radii", spacing: "Gaps and paddings" };
+    const fields = new Map();
+    for (const kind of Object.keys(TITLES)) {
+      const some = data.filter(r => r.kind === kind);
+      if (some.length === 0) continue;
+      list.append(el("h3", null, \`\${TITLES[kind]} (\${some.length})\`));
+      for (const r of some) {
+        const on = el("input", { type: "checkbox" });
+        on.checked = !r.taken;
+        const name = el("input", { type: "text", value: r.name, "aria-label": \`Name for \${r.value}\` });
+        fields.set(r.i, { on, name });
+        const swatch = r.kind === "colour" ? el("span", { class: "swatch", style: { background: r.value } }) : el("span", { class: "swatch" }, String(r.value));
+        list.append(el("div", { class: "row" }, on, swatch, name, el("small", null, \`\${r.kind === "colour" ? r.value : \`\${r.value} px\`} · \${r.uses} \${r.uses === 1 ? "use" : "uses"}\`)));
+        const notes = [...(r.merged.length ? [\`also \${r.merged.join(", ")}\`] : []), ...(r.taken ? ["a token of this name has another value"] : []),
+          ...(r.reuse ? ["uses the token there is"] : [])];
+        if (notes.length) list.append(el("div", { class: "row" }, el("span"), el("span"), el("div", { class: "note" }, notes.join(" · "))));
+      }
+    }
+    make.onclick = () => w.send({ create: [...fields].filter(([, f]) => f.on.checked).map(([i, f]) => ({ i, name: f.name.value.trim() })) });
+  };
+  const list = el("div", { class: "list" });
+  const status = el("span", null, "Untick or rename, then create.");
+  const make = el("button", null, "Create and apply");
+  w.document.body.append(list, el("div", { class: "bottom" }, status, make));
+});
+win.send(rows.map(({ uses, ...r }) => ({ ...r, uses: uses.length })));
+win.onmessage = ({ data }) => {
+  if (!data.create) return;
+  const chosen = data.create.filter(c => c.name && rows[c.i]);
+  if (chosen.length === 0) return;
+  const catalog = penpot.library.local.tokens;
+  const set = catalog.sets.find(s => s.name === SET_NAME) ?? catalog.addSet({ name: SET_NAME, active: true });
+  if (!set.active) set.toggleActive();
+  let made = 0, applied = 0;
+  const failed = [];
+  for (const { i, name } of chosen) {
+    const r = rows[i];
+    try {
+      const there = existing.get(name);
+      const reuse = there && there.type === r.type && sameValue(there, r.value);
+      const token = reuse ? there : set.addToken({ type: r.type, name, value: String(r.value) });
+      if (!reuse) made++;
+      // One call per property, with all its layers.
+      const byProp = new Map();
+      for (const [layer, prop] of r.uses) byProp.set(prop, [...(byProp.get(prop) ?? []), layer]);
+      for (const [prop, list] of byProp) {
+        const props = prop === "radius" ? ["borderRadiusTopLeft", "borderRadiusTopRight", "borderRadiusBottomRight", "borderRadiusBottomLeft"] : [prop];
+        token.applyToShapes(list, props);
+        applied += list.length;
+      }
+    } catch (e) {
+      failed.push(\`\${name}: \${e.message}\`);
+    }
+  }
+  if (failed.length) print(\`Not made:\\n\${failed.join("\\n")}\`);
+  const done = \`\${made} new tokens in "\${set.name}", applied \${applied} times.\`;
+  print(done);
+  win.send({ done });
+};
+await win;
+return { colours: groups.length, radii: radii.size, spacing: spaces.size };
+`;
+
+const libraryCleanup = `// Lists what this file's library has that nothing in the file uses, in a
+// window, with a Remove button for each and for each kind:
+// - colours no fill or stroke links to;
+// - typographies whose font, size and weight no text has (the plugin API
+//   doesn't tell which typography a text uses, so this goes by the values);
+// - components without a copy on any page;
+// - tokens no layer uses and no other token points to.
+// Only this file is looked at: other files that use this library may still
+// need what is listed here. Removing is one undo step with the rest of the
+// run (⌘Z in Penpot).
+const lib = penpot.library.local;
+const pages = penpotUtils.getPages().map(({ id }) => penpotUtils.getPageById(id));
+const label = x => (x.path ? \`\${x.path} / \${x.name}\` : x.name);
+
+function survey() {
+  const colourIds = new Set(), fonts = new Set(), copies = new Set(), tokenNames = new Set();
+  for (const page of pages) {
+    for (const s of penpotUtils.findShapes(() => true, page.root)) {
+      for (const f of Array.isArray(s.fills) ? s.fills : []) if (f.fillColorRefId) colourIds.add(f.fillColorRefId);
+      for (const f of Array.isArray(s.strokes) ? s.strokes : []) if (f.strokeColorRefId) colourIds.add(f.strokeColorRefId);
+      if (s.type === "text" && ![s.fontFamily, s.fontSize, s.fontWeight].includes("mixed")) fonts.add(\`\${s.fontFamily}/\${s.fontSize}/\${s.fontWeight}\`);
+      if (s.isComponentCopyInstance()) {
+        try {
+          const c = s.component();
+          if (c) copies.add(c.id);
+        } catch {
+          // A copy of a component that is gone.
+        }
+      }
+      for (const name of Object.values(s.tokens ?? {})) tokenNames.add(name);
+    }
+  }
+  const tokens = lib.tokens.sets.flatMap(set => set.tokens.map(t => ({ t, set })));
+  // A token another one points to counts as used: {color.blue.500}.
+  for (const { t } of tokens) for (const m of String(t.value ?? "").matchAll(/\\{([^{}]+)\\}/g)) tokenNames.add(m[1]);
+  return [
+    ...lib.colors.filter(c => !colourIds.has(c.id)).map(c => ({ kind: "colour", id: c.id, name: label(c), detail: c.color ?? "gradient or image", swatch: c.color })),
+    ...lib.typographies.filter(t => !fonts.has(\`\${t.fontFamily}/\${t.fontSize}/\${t.fontWeight}\`))
+      .map(t => ({ kind: "typography", id: t.id, name: label(t), detail: \`\${t.fontFamily} \${t.fontSize}/\${t.fontWeight}: no text has these\` })),
+    ...lib.components.filter(c => !copies.has(c.id)).map(c => ({ kind: "component", id: c.id, name: label(c), detail: "no copy on any page" })),
+    ...tokens.filter(({ t }) => !tokenNames.has(t.name)).map(({ t, set }) => ({ kind: "token", id: t.id, name: t.name, detail: \`\${t.type} · \${set.name}\` })),
+  ];
+}
+
+function remove(item) {
+  const find = list => list.find(x => x.id === item.id);
+  const target = item.kind === "colour" ? find(lib.colors)
+    : item.kind === "typography" ? find(lib.typographies)
+    : item.kind === "component" ? find(lib.components)
+    : lib.tokens.sets.flatMap(s => s.tokens).find(t => t.id === item.id);
+  if (!target || typeof target.remove !== "function") return false;
+  target.remove();
+  return true;
+}
+
+let unused = survey();
+const count = kind => unused.filter(u => u.kind === kind).length;
+print(\`Unused: \${count("colour")} colours, \${count("typography")} typographies, \${count("component")} components, \${count("token")} tokens\`);
+if (unused.length === 0) return "Everything in this file's library is used in this file.";
+
+const win = createWindow({ title: "Library: what nothing uses", width: 480, height: 560 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; overflow: auto; padding: 0 8px 12px; }
+    .note { padding: 10px 6px 0; opacity: .7; }
+    h3 { display: flex; align-items: center; gap: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin: 16px 6px 4px; }
+    h3 span { flex: 1; opacity: .6; }
+    .row { display: flex; gap: 8px; align-items: center; padding: 5px 6px; border-radius: 6px; }
+    .row:hover { background: #8f9da322; }
+    .row div { flex: 1; min-width: 0; }
+    .row small { display: block; opacity: .7; }
+    .swatch { width: 18px; height: 18px; border-radius: 4px; border: 1px solid #8f9da366; flex: none; }
+    button { font: inherit; font-size: 11px; padding: 3px 9px; border-radius: 6px; border: 1px solid #8f9da388; background: transparent; color: inherit; cursor: pointer; }
+    button:hover { border-color: #e5484d; color: #e5484d; }
+    h3 button.sure { background: #e5484d; border-color: #e5484d; color: #fff; }
+  \`));
+  const TITLES = { colour: "Colours", typography: "Typographies", component: "Components", token: "Tokens" };
+  w.onmessage = ({ data: items }) => {
+    w.document.body.replaceChildren(el("div", { class: "note" }, items.length === 0
+      ? "Nothing left that nothing uses."
+      : "Only this file is checked: other files using this library may need these. ⌘Z in Penpot undoes the removals."));
+    for (const kind of Object.keys(TITLES)) {
+      const some = items.filter(i => i.kind === kind);
+      if (some.length === 0) continue;
+      // Remove all asks for a second click.
+      const all = el("button", null, \`Remove all \${some.length}\`);
+      all.onclick = () => {
+        if (all.classList.contains("sure")) w.send({ remove: some.map(i => i.id) });
+        else {
+          all.classList.add("sure");
+          all.textContent = \`Click again to remove \${some.length}\`;
+        }
+      };
+      w.document.body.append(el("h3", null, el("span", null, \`\${TITLES[kind]} (\${some.length})\`), all),
+        ...some.map(i => el("div", { class: "row" },
+          ...(i.swatch ? [el("span", { class: "swatch", style: { background: i.swatch } })] : []),
+          el("div", null, el("b", null, i.name), el("small", null, i.detail)),
+          el("button", { onclick: () => w.send({ remove: [i.id] }) }, "Remove"))));
+    }
+  };
+});
+win.send(unused);
+let removed = 0;
+win.onmessage = ({ data }) => {
+  if (!data.remove) return;
+  for (const id of data.remove) {
+    const item = unused.find(u => u.id === id);
+    if (item && remove(item)) removed++;
+  }
+  unused = survey();
+  win.send(unused);
+};
+await win;
+return removed > 0 ? \`\${removed} removed; \${unused.length} unused left\` : \`\${unused.length} unused, nothing removed\`;
+`;
+
+const responsivePreview = `// Shows the selected board at other widths, side by side: a copy for each
+// width in "Widths", to the right of it, each with its width above it. The
+// layers inside follow their constraints and flex or grid layouts, so you
+// see where a layout breaks before writing the code. Run it again after a
+// change: "Replace earlier copies" removes the copies the last run made.
+const WIDTHS = param("Widths", "375, 768, 1440");
+const GAP = param("Gap", 80, { min: 0, max: 400, step: 10 });
+const REPLACE = param("Replace earlier copies", true);
+const KEY = "responsive-of";
+
+const widths = WIDTHS.split(/[\\s,;]+/).map(Number).filter(n => n > 0);
+if (widths.length === 0) return 'Write the widths like "375, 768, 1440".';
+const boards = selection().filter(s => s.type === "board");
+if (boards.length === 0) return "Select a board.";
+
+const made = [];
+for (const board of boards) {
+  if (REPLACE) {
+    for (const old of penpotUtils.findShapes(s => s.getPluginData(KEY) === board.id, penpot.currentPage.root)) old.remove();
+  }
+  let x = board.x + board.width + GAP;
+  for (const width of widths) {
+    const copy = board.clone();
+    copy.name = \`\${board.name} · \${width}\`;
+    copy.resize(width, board.height);
+    copy.x = x;
+    copy.y = board.y;
+    copy.setPluginData(KEY, board.id);
+    const label = Text(\`\${width} px\`, { name: \`\${width} px\`, x, y: board.y - 30, fontSize: "14" });
+    label.fills = [fill("#868e96")];
+    label.setPluginData(KEY, board.id);
+    made.push(copy, label);
+    x += width + GAP;
+  }
+}
+viewport.focus([...boards, ...made]);
+return \`\${widths.length} widths of \${boards.map(b => \`"\${b.name}"\`).join(", ")}: \${widths.join(", ")} px\`;
+`;
+
+const darkMode = `// Makes a dark mode copy of the selected board, next to it, to judge how a
+// dark theme could look. Colours change by how they look (in OKLCH):
+// - greys and very light tints turn around: white backgrounds become dark,
+//   dark text becomes light, light borders become dark ones;
+// - stronger colours (a brand blue, a red) keep their hue and colourfulness
+//   and get a little lighter, so they still stand out on dark;
+// - "Map" sets colours of your own: "#ffffff = #17181a, #3d5afe = #6b83ff".
+// Fills, strokes, gradients and text colours change; pictures stay. A copy
+// is a starting point: the colours lose their link to library colours.
+const MAP = param("Map", "");
+const DARKEST = param("Darkest background (0-100)", 20, { min: 0, max: 40, step: 1 });
+
+const boards = selection().filter(s => s.type === "board");
+if (boards.length === 0) return "Select a board.";
+const own = new Map(MAP.split(",").map(pair => pair.split("=").map(s => s.trim().toLowerCase())).filter(p => /^#[0-9a-f]{6}$/.test(p[0]) && /^#[0-9a-f]{6}$/.test(p[1] ?? "")));
+
+// sRGB ⇄ OKLab
+const toLinear = v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const toSrgb = v => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+function toLab(hex) {
+  const n = parseInt(hex.slice(1, 7), 16);
+  const [r, g, b] = [n >> 16, (n >> 8) & 255, n & 255].map(v => toLinear(v / 255));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+function toHex([L, a, b]) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
+  return \`#\${rgb.map(v => Math.round(Math.min(1, Math.max(0, toSrgb(v))) * 255).toString(16).padStart(2, "0")).join("")}\`;
+}
+const LOW = DARKEST / 100;
+function dark(hex) {
+  const key = hex.slice(0, 7).toLowerCase();
+  if (own.has(key)) return own.get(key);
+  const [L, a, b] = toLab(key);
+  const C = Math.hypot(a, b);
+  // Greys and pale tints: lightness turned around, white to LOW and black
+  // to 0.96, on a curve, so text stays bright and light borders stay dark.
+  if (C < 0.04 || L > 0.9) {
+    const k = C < 0.04 ? 1 : 0.6;
+    return toHex([0.96 - (0.96 - LOW) * L * L, a * k, b * k]);
+  }
+  // Colours: the same hue and chroma, a bit lighter when dark.
+  return toHex([Math.max(L, Math.min(0.75, L + 0.08)), a, b]);
+}
+
+const changeFill = f => {
+  if (f.fillImage) return f;
+  const out = { ...f };
+  delete out.fillColorRefId;
+  delete out.fillColorRefFile;
+  if (f.fillColor) out.fillColor = dark(f.fillColor);
+  if (f.fillColorGradient) out.fillColorGradient = { ...f.fillColorGradient, stops: f.fillColorGradient.stops.map(s => ({ ...s, color: dark(s.color) })) };
+  return out;
+};
+const changeStroke = f => {
+  const out = { ...f };
+  delete out.strokeColorRefId;
+  delete out.strokeColorRefFile;
+  if (f.strokeColor) out.strokeColor = dark(f.strokeColor);
+  if (f.strokeColorGradient) out.strokeColorGradient = { ...f.strokeColorGradient, stops: f.strokeColorGradient.stops.map(s => ({ ...s, color: dark(s.color) })) };
+  return out;
+};
+
+const made = [];
+const skipped = [];
+let changed = 0;
+for (const board of boards) {
+  const copy = board.clone();
+  copy.name = \`\${board.name} · dark\`;
+  copy.x = board.x + board.width + 80;
+  copy.y = board.y;
+  for (const s of [copy, ...penpotUtils.findShapes(() => true, copy)]) {
+    if (Array.isArray(s.fills) && s.fills.length > 0) {
+      s.fills = s.fills.map(changeFill);
+      changed++;
+    } else if (s.fills === "mixed") skipped.push(s.name);
+    if (Array.isArray(s.strokes) && s.strokes.length > 0) s.strokes = s.strokes.map(changeStroke);
+  }
+  made.push(copy);
+}
+if (skipped.length) print(\`Texts with several colours, left as they were: \${skipped.join(", ")}\`);
+penpot.selection = made;
+viewport.focus([...boards, ...made]);
+return \`\${made.length} dark \${made.length === 1 ? "copy" : "copies"}, \${changed} layers recoloured\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -1065,8 +1676,9 @@ How it works
 • \`return\` a value to see it below as a tree.
 • The console line under the output runs a line on its own, e.g.
   selection().map(s => s.name). What it declares stays for the next line,
-  _ is what the last run returned, ↑ brings back earlier lines and ⇧↩
-  starts a new one.
+  _ is what the last run returned, $0 the selected layer, ↑ brings back
+  earlier lines and ⇧↩ starts a new one. Click a layer in the output to
+  select it in Penpot.
 • \`await\` works at the top level. Ask with await confirm("…") or
   await prompt("…").
 • Code templates: type forsel, forpages, forfind, param, confirm, onsel,
@@ -1726,6 +2338,281 @@ const group = Group({ name: \`\${layer.name} · colour vision\` }, ...parts);
 penpot.selection = [group];
 viewport.focus([layer, group]);
 return \`\${chosen.length} views of "\${layer.name}" next to it\`;
+`;
+
+const translateTexts = `// Translations, there and back:
+// - "Export the texts" saves the text of the selected boards (or the whole
+//   page) as a CSV or JSON file: one row per text layer with its id, board,
+//   layer name, the text, and an empty column for the language below.
+//   Fill that column (by hand, with a translator, or a translation tool).
+// - "Import translations" reads such a file back (choose it or paste it)
+//   and puts each translation in: into copies of the boards, one per
+//   language, next to the originals ("Copies of the boards"), or into the
+//   texts themselves.
+// Texts with several styles are left alone: replacing their text would
+// lose the styles. Rows with an empty translation are skipped.
+const MODE = param("Do", "Export the texts", { choices: ["Export the texts", "Import translations"] });
+const LANGUAGE = param("Language (column)", "de");
+const FORMAT = param("Export as", "CSV", { choices: ["CSV", "JSON"] });
+const INTO = param("Put translations into", "Copies of the boards", { choices: ["Copies of the boards", "The texts themselves"] });
+
+const root = penpot.currentPage.root;
+const scope = selection().length > 0 ? selection() : [root];
+const textsIn = s => [s, ...penpotUtils.findShapes(() => true, s)].filter(x => x.type === "text");
+const boardOf = s => {
+  let top = null;
+  for (let p = s.parent; p && p.id !== root.id; p = p.parent) if (p.type === "board") top = p;
+  return top;
+};
+const mixed = t => [t.fontFamily, t.fontSize, t.fontWeight, t.fills].includes("mixed");
+
+if (MODE === "Export the texts") {
+  const texts = [...new Map(scope.flatMap(textsIn).map(t => [t.id, t])).values()];
+  if (texts.length === 0) return "There is no text here.";
+  const rows = texts.map(t => ({ id: t.id, board: boardOf(t)?.name ?? "", layer: t.name, source: t.characters, [LANGUAGE]: "" }));
+  const name = \`\${penpot.currentPage.name} texts\`.replace(/[\\\\/:*?"<>|]+/g, "-");
+  if (FORMAT === "JSON") {
+    download(\`\${name}.json\`, \`\${JSON.stringify(rows, null, 2)}\\n\`);
+  } else {
+    const cell = v => (/[",\\n\\r;]/.test(v) ? \`"\${v.replace(/"/g, '""')}"\` : v);
+    const columns = Object.keys(rows[0]);
+    download(\`\${name}.csv\`, \`\${[columns, ...rows.map(r => columns.map(c => r[c]))].map(r => r.map(v => cell(String(v))).join(",")).join("\\n")}\\n\`);
+  }
+  const skipped = texts.filter(mixed).length;
+  return \`\${texts.length} texts saved\${skipped ? \` (\${skipped} with several styles: they will not be replaced)\` : ""}. Fill the "\${LANGUAGE}" column, then "Import translations".\`;
+}
+
+// --- import --------------------------------------------------------------
+const win = createWindow({ title: "Translations to import", width: 420, height: 360 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  const area = el("textarea", { placeholder: "The exported CSV or JSON, with the translations filled in", style: {
+    width: "100%", height: "180px", boxSizing: "border-box", font: "12px ui-monospace, monospace" } });
+  const input = el("input", { type: "file", accept: ".csv,.json,.tsv,.txt", style: { display: "none" } });
+  input.addEventListener("change", async () => { if (input.files[0]) area.value = await input.files[0].text(); });
+  const button = (text, onclick) => el("button", { onclick, style: { padding: "6px 12px" } }, text);
+  w.document.body.append(el("div", { style: { display: "grid", gap: "10px", padding: "14px" } },
+    el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } },
+      button("Choose the file…", () => input.click()), el("span", { style: { opacity: ".7" } }, "or paste it:")),
+    area, input,
+    button("Import", () => { w.send(area.value); w.close(); })));
+});
+const source = await win.recv().catch(() => null);
+if (!source || !source.trim()) return "Nothing imported.";
+
+function parseCsv(textIn) {
+  textIn = textIn.replace(/^﻿/, "");
+  const firstLine = textIn.split(/\\r?\\n/, 1)[0];
+  const sep = [",", ";", "\\t"].sort((a, b) => firstLine.split(b).length - firstLine.split(a).length)[0];
+  const rows = [[]];
+  let field = "", quoted = false;
+  for (let i = 0; i < textIn.length; i++) {
+    const ch = textIn[i];
+    if (quoted) {
+      if (ch === '"' && textIn[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"' && field === "") quoted = true;
+    else if (ch === sep) { rows[rows.length - 1].push(field); field = ""; }
+    else if (ch === "\\n" || ch === "\\r") {
+      if (ch === "\\r" && textIn[i + 1] === "\\n") i++;
+      rows[rows.length - 1].push(field); field = ""; rows.push([]);
+    } else field += ch;
+  }
+  rows[rows.length - 1].push(field);
+  const [head, ...body] = rows.filter(r => r.some(v => v.trim() !== ""));
+  const columns = (head ?? []).map(c => c.trim());
+  return body.map(r => Object.fromEntries(columns.map((c, i) => [c, r[i] ?? ""])));
+}
+let rows;
+try {
+  rows = source.trim().startsWith("[") ? JSON.parse(source) : parseCsv(source);
+} catch (e) {
+  return \`This is not the exported file: \${e.message}\`;
+}
+const column = rows.length > 0 && LANGUAGE in rows[0] ? LANGUAGE : null;
+if (!column) return \`The file has no "\${LANGUAGE}" column. Set "Language (column)" to the column with the translations.\`;
+const wanted = new Map(rows.filter(r => r.id && String(r[column] ?? "").trim() !== "").map(r => [r.id, String(r[column])]));
+if (wanted.size === 0) return \`The "\${column}" column is empty.\`;
+
+const page = penpot.currentPage;
+let changed = 0;
+const missing = [], skipped = [], made = [];
+if (INTO === "The texts themselves") {
+  for (const [id, text] of wanted) {
+    const t = page.getShapeById(id);
+    if (!t || t.type !== "text") missing.push(id);
+    else if (mixed(t)) skipped.push(t.name);
+    else {
+      t.characters = text;
+      changed++;
+    }
+  }
+} else {
+  // A copy of each board the texts are in, to the right of it; the copy's
+  // texts are found by their place in the board.
+  const boards = new Map();
+  for (const id of wanted.keys()) {
+    const t = page.getShapeById(id);
+    const board = t && boardOf(t);
+    if (!t) missing.push(id);
+    else if (!board) skipped.push(\`\${t.name} (not in a board)\`);
+    else boards.set(board.id, board);
+  }
+  for (const board of boards.values()) {
+    const copy = board.clone();
+    copy.name = \`\${board.name} · \${column}\`;
+    copy.x = board.x + board.width + 80;
+    copy.y = board.y;
+    const originals = penpotUtils.findShapes(() => true, board);
+    const copies = penpotUtils.findShapes(() => true, copy);
+    originals.forEach((o, i) => {
+      const text = wanted.get(o.id);
+      const c = copies[i];
+      if (text === undefined || !c || c.type !== "text") return;
+      if (mixed(c)) skipped.push(o.name);
+      else {
+        c.characters = text;
+        changed++;
+      }
+    });
+    made.push(copy);
+  }
+  if (made.length > 0) {
+    penpot.selection = made;
+    viewport.focus(made);
+  }
+}
+if (missing.length) print(\`Not on this page any more: \${missing.length} rows\`);
+if (skipped.length) print(\`Left alone: \${skipped.join(", ")}\`);
+return \`\${changed} texts in "\${column}"\${made.length ? \`, in \${made.length} board \${made.length === 1 ? "copy" : "copies"}\` : ""}\`;
+`;
+
+const spellCheck = `// Checks the spelling of the texts on this page (or in the selection) and
+// lists the words it doesn't know in a window, with suggestions: click a
+// suggestion to put it in, "Ignore" to leave that word alone for this run,
+// a line to select its text. In a text with several styles the suggestions
+// are only shown: putting one in would lose the styles.
+// The checking runs in this browser with nspell (MIT) and Hunspell
+// dictionaries from jsDelivr: dictionary-en (MIT and BSD), dictionary-en-gb
+// (MIT and BSD) and dictionary-de (GPL), about 0.5 to 1 MB each. German
+// compound words ("Rechnungsadresse") count as known when their parts are.
+const LANGUAGE = param("Language", "English (US)", { choices: ["English (US)", "English (GB)", "German"] });
+const ONLY_SELECTION = param("Only the selection", false);
+const SKIP_CAPS = param("Skip words in capitals (PDF, API)", true);
+const IGNORE = param("Ignore", "Penpot");
+
+const DICTIONARIES = { "English (US)": "dictionary-en@4.0.0", "English (GB)": "dictionary-en-gb@3.0.0", German: "dictionary-de@3.0.0" };
+const root = penpot.currentPage.root;
+const scope = ONLY_SELECTION ? selection() : [root];
+const texts = [...new Map(scope.flatMap(s => [s, ...penpotUtils.findShapes(() => true, s)]).filter(s => s.type === "text").map(s => [s.id, s])).values()];
+if (texts.length === 0) return "There is no text here.";
+
+print(\`Loading the \${LANGUAGE} dictionary…\`);
+const w = createWorker(async w => {
+  const nspell = await w.import("nspell@2.1.5");
+  let spell = null, german = false;
+  // German: a word made of known words is known too (with a joining s).
+  const known = (word, depth = 0) => {
+    if (spell.correct(word)) return true;
+    if (!german || depth > 2 || word.length < 8) return false;
+    for (let i = 3; i <= word.length - 3; i++) {
+      const left = word.slice(0, i), rest = word.slice(i);
+      const right = rest[0].toUpperCase() + rest.slice(1);
+      const heads = [left, left.endsWith("s") ? left.slice(0, -1) : null, left.endsWith("es") ? left.slice(0, -2) : null].filter(Boolean);
+      if (heads.some(h => h.length >= 3 && spell.correct(h[0].toUpperCase() + h.slice(1))) && known(right, depth + 1)) return true;
+    }
+    return false;
+  };
+  w.onrequest = async ({ data }) => {
+    if (data.dictionary) {
+      const base = \`https://cdn.jsdelivr.net/npm/\${data.dictionary}\`;
+      const [aff, dic] = await Promise.all(["index.aff", "index.dic"].map(f => fetch(\`\${base}/\${f}\`).then(r => r.text())));
+      spell = nspell({ aff, dic });
+      german = data.dictionary.startsWith("dictionary-de");
+      return true;
+    }
+    const ignore = new Set(data.ignore.map(s => s.toLowerCase()));
+    const found = [];
+    const suggestions = new Map();
+    for (const { id, text } of data.texts) {
+      for (const m of text.matchAll(/[\\p{L}][\\p{L}'’-]*[\\p{L}]|\\p{L}/gu)) {
+        const word = m[0].replace(/[’]/g, "'");
+        if (word.length < 2 || ignore.has(word.toLowerCase())) continue;
+        if (data.skipCaps && word === word.toUpperCase()) continue;
+        if (known(word) || word.split("-").every(p => p && known(p))) continue;
+        if (!suggestions.has(word)) suggestions.set(word, spell.suggest(word).slice(0, 4));
+        found.push({ id, word, at: m.index, suggestions: suggestions.get(word) });
+      }
+    }
+    return found;
+  };
+});
+await w.request({ dictionary: DICTIONARIES[LANGUAGE] });
+const ignore = IGNORE.split(/[\\s,]+/).filter(Boolean);
+const check = () => w.request({ texts: texts.map(t => ({ id: t.id, text: t.characters })), ignore, skipCaps: SKIP_CAPS });
+const mixed = t => [t.fontFamily, t.fontSize, t.fontWeight, t.fills].includes("mixed");
+let found = await check();
+print(\`\${found.length} unknown words in \${new Set(found.map(f => f.id)).size} of \${texts.length} texts\`);
+if (found.length === 0) {
+  w.terminate();
+  return "No spelling mistakes found.";
+}
+const textOf = id => texts.find(t => t.id === id);
+
+const win = createWindow({ title: \`Spelling (\${LANGUAGE})\`, width: 460, height: 560 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; overflow: auto; padding: 4px 8px 12px; }
+    .row { padding: 6px 6px; border-radius: 6px; cursor: pointer; }
+    .row:hover { background: #8f9da322; }
+    .row b { color: #e5484d; text-decoration: underline wavy #e5484d88; text-underline-offset: 3px; }
+    .row small { opacity: .7; margin-left: 6px; }
+    .fixes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+    button { font: inherit; font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid #8f9da388; background: transparent; color: inherit; cursor: pointer; }
+    button.fix { border-color: #6911d4; }
+    button:hover { border-color: #6911d4; color: #6911d4; }
+    .none { opacity: .6; padding: 12px 6px; }
+  \`));
+  w.onmessage = ({ data: items }) => {
+    w.document.body.replaceChildren();
+    if (items.length === 0) w.document.body.append(el("div", { class: "none" }, "Nothing left."));
+    items.forEach((f, i) => {
+      const stop = fn => e => { e.stopPropagation(); fn(); };
+      w.document.body.append(el("div", { class: "row", onclick: () => w.send({ select: f.id }) },
+        el("b", null, f.word), el("small", null, f.layer),
+        el("div", { class: "fixes" },
+          ...f.suggestions.map(s => (f.mixed ? el("small", null, s) : el("button", { class: "fix", onclick: stop(() => w.send({ fix: i, to: s })) }, s))),
+          el("button", { onclick: stop(() => w.send({ ignore: f.word })) }, "Ignore"))));
+    });
+  };
+});
+const show = () => win.send(found.map(f => ({ ...f, layer: textOf(f.id)?.name ?? "", mixed: mixed(textOf(f.id) ?? {}) })));
+show();
+let fixed = 0;
+win.onmessage = async ({ data }) => {
+  if (data.select) {
+    const t = penpot.currentPage.getShapeById(data.select);
+    if (t) {
+      penpot.selection = [t];
+      viewport.focus(t);
+    }
+    return;
+  }
+  if (data.ignore) ignore.push(data.ignore);
+  if (data.fix !== undefined) {
+    const f = found[data.fix];
+    const t = f && penpot.currentPage.getShapeById(f.id);
+    if (t && !mixed(t) && t.characters.slice(f.at, f.at + f.word.length) === f.word) {
+      t.characters = t.characters.slice(0, f.at) + data.to + t.characters.slice(f.at + f.word.length);
+      fixed++;
+    }
+  }
+  found = await check();
+  show();
+};
+await win;
+w.terminate();
+return { unknown: found.length, fixed };
 `;
 
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
@@ -4620,6 +5507,11 @@ export const EXAMPLES: Example[] = [
   { id: "example:wireframe-swap", name: "Turn a wireframe into library components", group: "Penpot", lang: "js", code: wireframeSwap },
   { id: "example:prototype-check", name: "Check the prototype: links that go nowhere", group: "Penpot", lang: "js", code: prototypeCheck },
   { id: "example:a11y-check", name: "Check accessibility: contrast, target and text size", group: "Penpot", lang: "js", code: a11yCheck },
+  { id: "example:tokens-export", name: "Export design tokens (CSS, SCSS, Tailwind, JSON)", group: "Penpot", lang: "js", code: tokensExport },
+  { id: "example:tokens-infer", name: "Make tokens from the colours, radii and spacing in use", group: "Penpot", lang: "js", code: tokensInfer },
+  { id: "example:library-cleanup", name: "Library: what nothing uses, and remove it", group: "Penpot", lang: "js", code: libraryCleanup },
+  { id: "example:responsive-preview", name: "Responsive preview: a board at several widths", group: "Penpot", lang: "js", code: responsivePreview },
+  { id: "example:dark-mode", name: "Dark mode copy of a board", group: "Penpot", lang: "js", code: darkMode },
   { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
   { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
   { id: "example:console", name: "The console", group: "Basics", lang: "js", code: consoleExample },
@@ -4688,6 +5580,8 @@ export const EXAMPLES: Example[] = [
   { id: "example:find-replace", name: "Find and replace in text layers", group: "Misc", lang: "js", code: findReplace },
   { id: "example:contrast", name: "Check text contrast (WCAG)", group: "Misc", lang: "js", code: contrastCheck },
   { id: "example:pseudo-translate", name: "Pseudo-translate texts (test longer languages)", group: "Misc", lang: "js", code: pseudoTranslate },
+  { id: "example:translate-texts", name: "Translations: export the texts, import them back", group: "Misc", lang: "js", code: translateTexts },
+  { id: "example:spell-check", name: "Check the spelling (English, German)", group: "Misc", lang: "js", code: spellCheck },
   { id: "example:placeholder", name: "Lorem ipsum generator", group: "Misc", lang: "js", code: placeholder },
   { id: "example:gradients", name: "Random gradients", group: "Misc", lang: "js", code: gradients },
   { id: "example:truchet", name: "Truchet tiles", group: "Misc", lang: "js", code: truchet },

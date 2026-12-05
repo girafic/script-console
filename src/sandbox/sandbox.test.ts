@@ -59,6 +59,12 @@ describe("serialize", () => {
     expect(serialize(new Proxyish())).toEqual({ t: "ref", cls: "Proxyish", id: "123", name: "Board 1", type: "board" });
   });
 
+  test("a layer brings its page along, so the panel can select it there", () => {
+    const layer = { id: "1", name: "Card", type: "board", $page: { uuid: "p-1" } };
+    expect(serialize(Object.create({ get id() { return layer.id; }, get name() { return layer.name; }, get type() { return layer.type; }, get $page() { return layer.$page; } })))
+      .toMatchObject({ t: "ref", id: "1", type: "board", page: "p-1" });
+  });
+
   test("bytes as base64, like the MCP", () => {
     expect(serialize(new Uint8Array([1, 2, 3]))).toEqual({ t: "bytes", length: 3, base64: "AQID" });
   });

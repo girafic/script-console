@@ -24,6 +24,23 @@ declare const storage: Record<string, any>;
  */
 declare const _: any;
 
+/** The selected layer (the first one), or null. As `$0` in a browser's console. */
+declare const $0: import("@penpot/plugin-types").Shape | null;
+/** The layer selected before `$0` (on this page), or null. */
+declare const $1: import("@penpot/plugin-types").Shape | null;
+/** The layer selected before `$1`, or null. */
+declare const $2: import("@penpot/plugin-types").Shape | null;
+/** The layer selected before `$2`, or null. */
+declare const $3: import("@penpot/plugin-types").Shape | null;
+/** The layer selected before `$3`, or null. */
+declare const $4: import("@penpot/plugin-types").Shape | null;
+
+/**
+ * Puts `value` on the clipboard: text as it is, anything else as JSON
+ * (layers as their summary). Returns `value`. `copy($0.name)`
+ */
+declare function copy<T>(value: T): T;
+
 /** Penpot's management API when the plugin has access to it; otherwise `null`. */
 declare const penpotMgmt: any;
 

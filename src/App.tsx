@@ -279,6 +279,14 @@ export default function App() {
           if (!pending.current || pending.current.runId !== msg.runId) openAfterRunNow.current();
           break;
         }
+        case "copy": {
+          // copy() in a script: text as it is, anything else as JSON.
+          const text = msg.value.t === "prim" && typeof msg.value.v === "string" ? msg.value.v : toJson(msg.value);
+          void copyText(text).then((ok) =>
+            flashRef.current(ok ? "Copied to the clipboard." : "The clipboard refused: copy the result with Copy result."),
+          );
+          break;
+        }
         case "download": {
           // download() in a script: the browser saves it, like any download.
           const file = scriptDownload(msg.name, msg.data, msg.mime);

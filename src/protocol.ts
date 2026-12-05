@@ -21,7 +21,7 @@ export type SNode =
   | { t: "arr"; cls?: string; items: SNode[]; more?: number }
   | { t: "obj"; cls?: string; entries: [string, SNode][]; more?: number }
   /** A Penpot API object (shape, page, component …), shown as its summary. */
-  | { t: "ref"; cls?: string; id?: string; name?: string; type?: string }
+  | { t: "ref"; cls?: string; id?: string; name?: string; type?: string; page?: string }
   /** Bytes, as the MCP sends them: base64. */
   | { t: "bytes"; length: number; base64: string }
   | { t: "circular" }
@@ -198,6 +198,8 @@ export type PluginToUi =
   | { type: "notify"; runId: number; text: string; level: "info" | "warn" }
   /** openInEditor(): code for the editor, as a new unsaved script, once the run ends. */
   | { type: "open-code"; runId: number; code: string; name: string; lang: "js" | "ts" }
+  /** copy(): a value for the clipboard (text as it is, anything else as JSON). */
+  | { type: "copy"; value: SNode }
   /** download(): a file to save; an object of files becomes a zip. */
   | { type: "download"; name: string; data: Uint8Array | string | Record<string, Uint8Array | string>; mime?: string }
   /** slider(): a control in the panel that feeds values to the script. */

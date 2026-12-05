@@ -122,3 +122,30 @@ return "done";`,
     expect(out.error?.message).toContain('use "selection", "page"');
   });
 });
+
+describe("console helpers", () => {
+  test("$0 … $4: the selected layer, then the ones selected before", async () => {
+    const shapes: Record<string, { id: string; name: string }> = {
+      a: { id: "a", name: "A" },
+      b: { id: "b", name: "B" },
+      c: { id: "c", name: "C" },
+    };
+    const g = globalThis as Record<string, any>;
+    g.penpot.currentPage = { getShapeById: (id: string) => shapes[id] ?? null };
+    g.penpot.selection = [shapes.c];
+    const runner = new ScriptRunner((m) => sent.push(m));
+    runner.noteSelection(["a"]);
+    runner.noteSelection(["b", "a"]);
+    runner.noteSelection(["c"]);
+    runner.noteSelection(["gone"]);
+    const out = await runner.run("return [$0?.name, $1?.name, $2?.name, $3, $4];", 1, null);
+    expect(out.ok && out.result).toEqual({ t: "arr", items: [{ t: "prim", v: "C" }, { t: "prim", v: "B" }, { t: "prim", v: "A" }, { t: "prim", v: null }, { t: "prim", v: null }] });
+  });
+
+  test("copy() sends the value to the panel and returns it", async () => {
+    const runner = new ScriptRunner((m) => sent.push(m));
+    const out = await runner.run('return copy("hello");', 1, null);
+    expect(out.ok && out.result).toEqual({ t: "prim", v: "hello" });
+    expect(sent.find((m) => m.type === "copy")).toEqual({ type: "copy", value: { t: "prim", v: "hello" } });
+  });
+});

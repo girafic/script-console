@@ -46,7 +46,8 @@ change that once took an AI session is a script you can keep, rerun and share.
   the return value as a foldable tree. Each logged value also shows **next to
   the line that wrote it** in the editor (×N when a loop wrote it N times;
   hover for the last ones). Switch that off in the ⋯ menu.
-  Penpot objects (shapes, pages, components) show as `board "Name"`. Errors
+  Penpot objects (shapes, pages, components) show as `board "Name"`; click
+  a layer there to select it in Penpot. Errors
   show their message and the line in your script; click it to jump there.
   Syntax errors are marked before anything runs. *Copy result* copies the
   value as JSON.
@@ -58,7 +59,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   what the last run returned. It suggests as the editor does (`penpot.`),
   plus the names earlier lines declared; ↩ on a word typed halfway
   completes it first. ⇧↩ starts a new line; ↑ and ↓ bring back earlier
-  lines (kept in this browser); Esc clears it.
+  lines (kept in this browser); Esc clears it. As in a browser's console,
+  `$0` is the selected layer and `$1` … `$4` the ones selected before it,
+  and `copy(value)` puts a value on the clipboard.
 - **My scripts**: save scripts by name (⌘S), start a new one with **+**.
   A name like `Brand / Swap colours` files the script in a folder *Brand*;
   the comment a script starts with is its description (a tooltip in the
@@ -98,9 +101,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 110 in eight groups:
+- **Examples**, 117 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (36): check the design (colours from no library; colours,
+  - *Penpot* (41): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -109,7 +112,13 @@ change that once took an AI session is a script you can keep, rerun and share.
     accessibility (text contrast against what lies behind it, targets
     smaller than 24, 44 or 48 px, text that is too small); check the
     prototype (interactions that lead to a board that is gone or hidden,
-    flows that start there, boards nobody reaches); where
+    flows that start there, boards nobody reaches); export the design
+    tokens as CSS or SCSS variables, Tailwind (3 or 4) or DTCG JSON, with
+    references kept; make tokens from the colours, radii and spacing a page
+    uses (alike colours merged, names to edit, applied to the layers); list
+    what the library has that nothing in the file uses (colours,
+    typographies, components, tokens) and remove it; a board at several
+    widths side by side; a dark mode copy of a board; where
     each component is used, and swap one for another; fill a template from
     a CSV table (texts, pictures, colours); turn a wireframe into library
     components by layer names; create shapes; rename the selection; list or hide boards
@@ -164,11 +173,14 @@ change that once took an AI session is a script you can keep, rerun and share.
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
     search over layer names.
-  - *Misc* (14): Poisson-disc scatter, sunflower spiral, arrange the
+  - *Misc* (16): Poisson-disc scatter, sunflower spiral, arrange the
     selection in a grid, random colours, sort layers by name, find and
     replace in text layers, check text contrast (WCAG), pseudo-translate
     texts (accents, about 35 % longer, brackets, and back) to see where a
-    translation would break the layout, a Lorem ipsum generator (Latin,
+    translation would break the layout; the texts out as CSV or JSON for a
+    translation and the translations back, into copies of the boards; check
+    the spelling (English or German, in the browser with nspell and
+    Hunspell dictionaries, with suggestions to click); a Lorem ipsum generator (Latin,
     German or English; each text keeps its length, or a new text layer),
     random gradients, Truchet tiles, a maze, shuffle positions, a dot grid.
 
@@ -207,6 +219,8 @@ reference.
 | ---------------------------- | -------------------------------------------------------------------- |
 | `print(...values)`           | Like `console.log`.                                                  |
 | `_`                          | What the last run returned (a script's or a console line's), as in a browser's console. |
+| `$0` … `$4`                  | The selected layer, then the ones selected before it (on this page), or `null`. |
+| `copy(value)`                | Puts a value on the clipboard: text as it is, anything else as JSON. |
 | `selection()`, `selection(i)`| The selected layers; `selection(0)` the first or `null`, `selection(-1)` the last. |
 | `setSelection(shapes)`       | Selects these layers.                                                |
 | `await confirm(question)`    | Asks yes/no in the panel; `true` or `false`.                         |

@@ -4,9 +4,15 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import type { SNode } from "../protocol";
 import { inline, isExpandable, refLabel } from "../ui/snode";
+
+/**
+ * Selects a layer in Penpot (and zooms to it) when a layer in the output is
+ * clicked; the output panel provides it.
+ */
+export const SelectLayer = createContext<((id: string, page?: string) => void) | null>(null);
 
 /** A foldable view of a value from the sandbox. */
 export function JsonTree({
@@ -75,6 +81,7 @@ function summary(node: Extract<SNode, { t: "arr" | "obj" }>): string {
 }
 
 export function Leaf({ node }: { node: SNode }) {
+  const select = useContext(SelectLayer);
   switch (node.t) {
     case "prim":
       if (typeof node.v === "string") return <span className="v-string">{JSON.stringify(node.v)}</span>;
@@ -84,6 +91,23 @@ export function Leaf({ node }: { node: SNode }) {
     case "undef":
       return <span className="v-null">undefined</span>;
     case "ref":
+      // A layer (it has a type): click it to select it in Penpot.
+      if (select && node.id && node.type) {
+        const id = node.id;
+        return (
+          <button
+            type="button"
+            className="v-ref v-ref-link"
+            title="Select it in Penpot"
+            onClick={(e) => {
+              e.stopPropagation();
+              select(id, node.page);
+            }}
+          >
+            {refLabel(node)}
+          </button>
+        );
+      }
       return (
         <span className="v-ref" title={node.id}>
           {refLabel(node)}

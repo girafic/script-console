@@ -137,12 +137,16 @@ function penpotRef(obj: object): SNode | null {
   const name = safe(() => o.name);
   const type = safe(() => o.type);
   if (typeof name !== "string" && typeof type !== "string") return null;
+  // A shape's page, so the panel can select it there: Penpot keeps it as
+  // `$page` (a UUID object; not in the plugin types, so read it carefully).
+  const page = typeof type === "string" ? safe(() => (o.$page as { uuid?: unknown } | undefined)?.uuid) : undefined;
   return {
     t: "ref",
     cls: className(obj) ?? kindOf(o),
     id,
     name: typeof name === "string" ? name : undefined,
     type: typeof type === "string" ? type : undefined,
+    ...(typeof page === "string" ? { page } : {}),
   };
 }
 

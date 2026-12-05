@@ -811,6 +811,23 @@ button.api.active {
   color: var(--accent-primary);
 }
 
+/* A layer in the output: a click selects it in Penpot. */
+.v-ref-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.v-ref-link:hover {
+  color: var(--accent-primary);
+  text-decoration-style: solid;
+}
+
 .v-error {
   color: var(--error);
 }

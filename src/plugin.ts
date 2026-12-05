@@ -38,6 +38,9 @@ penpot.on("themechange", (theme) => {
   send({ type: "theme", content: theme });
 });
 
+// The layers selected lately, for $0 … $4.
+penpot.on("selectionchange", (ids) => runner.noteSelection((ids as string[] | undefined) ?? []));
+
 // One script at a time: a second Run waits for the first to finish.
 let queue: Promise<void> = Promise.resolve();
 

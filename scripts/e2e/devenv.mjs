@@ -532,6 +532,9 @@ return JSON.stringify(1);`,
     "example:find-replace": select("messy"),
     "example:placeholder": select("messy"),
     "example:colour-vision": select("loopFace"),
+    "example:responsive-preview": select("loopBoard"),
+    "example:dark-mode": select("loopBoard"),
+    "example:translate-texts": select("messy"),
     "example:pseudo-translate": `const t = penpot.createText("Save changes"); t.name = "Loop pseudo"; t.x = 2000; t.y = 320;
 penpot.selection = [t];
 return JSON.stringify(1);`,
@@ -545,7 +548,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -1067,6 +1070,216 @@ for (const c of lib.components.filter(c => /^e2e /.test(c.name))) c.remove();
 for (const c of lib.colors.filter(c => c.name === "e2e blue")) c.remove?.();
 for (const t of lib.typographies.filter(t => t.name === "e2e body")) t.remove?.();
 for (const set of lib.tokens.sets.filter(set => set.name === "e2e tokens")) set.remove();
+return JSON.stringify(1);`);
+  }
+
+  // --- console helpers, layers in the output, tokens out and in, library cleanup, translations,
+  // --- spelling, responsive and dark copies ---------------------------------------------------
+  {
+    const settings = frame.getByRole("group", { name: "Script settings" });
+    const closeWindow = () => frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+    const out = (x) => x.output.replace(/\n/g, " | ").slice(0, 200);
+    const windowOf = async (id) => {
+      await u.pick(id);
+      const started = await u.start();
+      await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+      return { started, win: frame.frameLocator(".sc-window-frame").first() };
+    };
+    const box = frame.locator(".console-editor .monaco-editor");
+    const runsNow = async () => Number(await frame.locator(".output").getAttribute("data-runs"));
+    const enter = async (text) => {
+      const before = await runsNow();
+      await box.click();
+      await page.keyboard.insertText(text);
+      await page.waitForTimeout(400);
+      await page.keyboard.press("Enter");
+      await frame.waitForFunction((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before, { timeout: 20_000 });
+    };
+
+    // $0, $1 and copy(), and a layer in the output selects it.
+    await u.json(`const a = Rectangle({ name: "e2e4 First", x: 9000, y: 0, width: 40, height: 40 });
+const b = Rectangle({ name: "e2e4 Second", x: 9060, y: 0, width: 40, height: 40 });
+storage.e4 = { ab: [a.id, b.id] };
+return JSON.stringify(1);`);
+    await u.json(`penpot.selection = [penpot.currentPage.getShapeById(storage.e4.ab[0])]; return JSON.stringify(1);`);
+    await u.json(`penpot.selection = [penpot.currentPage.getShapeById(storage.e4.ab[1])]; return JSON.stringify(1);`);
+    await frame.getByRole("button", { name: "Clear" }).click();
+    await enter("[$0?.name, $1?.name]");
+    await enter("copy($0.name)");
+    const notice = await frame.locator(".notice").innerText().catch(() => "");
+    const recent = (await frame.locator(".output-body").innerText()).replace(/\n/g, " | ");
+    report(/"e2e4 Second" \| 1: "e2e4 First"/.test(recent) && /Copied to the clipboard|clipboard refused/.test(notice),
+      "$0 is the selected layer, $1 the one before; copy() puts a value on the clipboard", { recent: recent.slice(0, 200), notice });
+    await u.json(`penpot.selection = []; return JSON.stringify(1);`);
+    await u.run(`return [penpot.currentPage.getShapeById(storage.e4.ab[0])];`);
+    await frame.locator(".result-tree .v-ref-link").first().click();
+    await page.waitForTimeout(500);
+    const clicked = await u.json(`return JSON.stringify(penpot.selection.map(s => s.name));`);
+    report(clicked.join() === "e2e4 First", "a layer in the output: a click selects it in Penpot", clicked);
+
+    // Tokens out: CSS, DTCG and Tailwind 4, and a download.
+    await u.json(`const set = penpot.library.local.tokens.addSet({ name: "e2e4 Brand", active: true });
+set.addToken({ type: "color", name: "e2e4.blue", value: "#3d5afe" });
+set.addToken({ type: "color", name: "e2e4.primary", value: "{e2e4.blue}" });
+set.addToken({ type: "spacing", name: "e2e4.space.m", value: "16" });
+set.addToken({ type: "borderRadius", name: "e2e4.radius.m", value: "8" });
+return JSON.stringify(1);`);
+    let { started, win } = await windowOf("example:tokens-export");
+    await win.locator("pre").waitFor();
+    const cssText = await win.locator("pre").innerText();
+    await win.locator("select").selectOption("DTCG JSON (W3C)");
+    const json = await win.locator("pre").innerText();
+    await win.locator("select").selectOption("Tailwind 4 (@theme)");
+    const tw4 = await win.locator("pre").innerText();
+    const [tokenFile] = await Promise.all([page.waitForEvent("download"), win.getByRole("button", { name: "Download" }).click()]);
+    const saved = readFileSync(await tokenFile.path(), "utf8");
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    report(
+      r.ok && /--e2e4-primary: var\(--e2e4-blue\);/.test(cssText) && /--e2e4-space-m: 16px;/.test(cssText) && /"\$value": "\{e2e4.blue\}"/.test(json)
+        && /--spacing-m: 16px;|--spacing-e2e4-space-m: 16px;/.test(tw4) && tokenFile.suggestedFilename() === "theme.css" && saved === `${tw4.trim()}\n`,
+      "Export tokens: CSS variables with references, DTCG JSON, Tailwind 4, and the download",
+      { cssText: cssText.slice(0, 200), tw4: tw4.slice(0, 200) },
+    );
+
+    // Tokens in: from what a card uses; alike colours merge, a token of the same name and value is reused.
+    await u.json(`const card = Board({ name: "e2e4 Infer card", x: 9000, y: 200, width: 240, height: 160, fills: [fill("#ffffff")] });
+const flex = card.addFlexLayout(); flex.dir = "column"; flex.rowGap = 16; flex.topPadding = 24; flex.leftPadding = 24; flex.rightPadding = 24; flex.bottomPadding = 24;
+card.appendChild(Rectangle({ name: "A", width: 100, height: 30, fills: [fill("#3d5afe")], borderRadius: 8 }));
+card.appendChild(Rectangle({ name: "B", width: 100, height: 30, fills: [fill("#3e5bfe")] }));
+storage.e4.infer = card.id;
+penpot.selection = [card];
+return JSON.stringify(1);`);
+    await u.pick("example:tokens-infer");
+    await settings.getByLabel("Only the selection").check();
+    ({ started, win } = await windowOf("example:tokens-infer"));
+    await win.locator(".row").first().waitFor();
+    const proposed = (await win.locator(".list").innerText()).replace(/\n/g, " | ");
+    const names = await win.locator(".row input[type=text]").evaluateAll((els) => els.map((e) => e.value));
+    await win.getByRole("button", { name: "Create and apply" }).click();
+    await win.locator(".bottom", { hasText: "new tokens in" }).waitFor({ timeout: 10_000 });
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    const inferred = await u.json(`const card = penpot.currentPage.getShapeById(storage.e4.infer);
+const kids = Object.fromEntries(card.children.map(c => [c.name, { tokens: c.tokens, fill: c.fills[0]?.fillColor }]));
+return JSON.stringify({ card: card.tokens, kids });`);
+    await u.pick("example:tokens-infer");
+    await settings.getByLabel("Only the selection").uncheck();
+    report(
+      r.ok && /also #3e5bfe/.test(proposed) && names.includes("color.blue.600") && inferred.kids.B?.fill === "#3d5afe" && inferred.kids.B?.tokens?.fill === "color.blue.600"
+        && inferred.card?.rowGap === "space.m" && inferred.card?.paddingTop === "space.l" && inferred.kids.A?.tokens?.borderRadiusTopLeft === "radius.m",
+      "Make tokens: alike colours merged, named, made and applied to the layers that use them",
+      { names, inferred },
+    );
+
+    // Library cleanup: what nothing uses, and Remove.
+    await u.json(`const lib = penpot.library.local;
+const used = lib.createColor(); used.name = "e2e4 Used"; used.color = "#123457";
+const unused = lib.createColor(); unused.name = "e2e4 Unused"; unused.color = "#abcdef";
+const r = Rectangle({ name: "e2e4 uses colour", x: 9000, y: 400, width: 20, height: 20 }); r.fills = [used.asFill()];
+const comp = lib.createComponent([Rectangle({ name: "e2e4 Lonely", x: 9100, y: 400, width: 20, height: 20 })]); comp.name = "e2e4 Lonely";
+return JSON.stringify(1);`);
+    ({ started, win } = await windowOf("example:library-cleanup"));
+    await win.locator(".row").first().waitFor();
+    const unusedList = (await win.locator("body").innerText()).replace(/\n/g, " | ");
+    await win.locator(".row", { hasText: "e2e4 Unused" }).getByRole("button", { name: "Remove" }).click();
+    await win.locator("body").filter({ hasNotText: "e2e4 Unused" }).waitFor({ timeout: 10_000 });
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    const colours = await u.json(`return JSON.stringify(penpot.library.local.colors.map(c => c.name).filter(n => n.startsWith("e2e4")));`);
+    report(
+      r.ok && /e2e4 Unused/.test(unusedList) && !/e2e4 Used/.test(unusedList) && /e2e4 Lonely/.test(unusedList) && colours.join() === "e2e4 Used",
+      "Library cleanup: lists colours and components nothing uses; Remove removes one",
+      { colours, list: unusedList.slice(0, 300) },
+    );
+
+    // Translations: the texts out as CSV, back into a copy of the board.
+    await u.json(`const b = Board({ name: "e2e4 Settings", x: 9000, y: 600, width: 240, height: 120, fills: [fill("#ffffff")] },
+  Text("Save changes", { name: "save", x: 9010, y: 610 }), Text("Cancel", { name: "cancel", x: 9010, y: 640 }));
+penpot.selection = [b];
+return JSON.stringify(1);`);
+    await u.pick("example:translate-texts");
+    const [csvFile] = await Promise.all([page.waitForEvent("download"), u.run()]);
+    const csv = readFileSync(await csvFile.path(), "utf8");
+    const filled = csv.replace(/Save changes,\n/, "Save changes,Änderungen speichern\n").replace(/Cancel,\n/, "Cancel,Abbrechen\n");
+    await settings.getByLabel("Do").selectOption("Import translations");
+    ({ started, win } = await windowOf("example:translate-texts"));
+    await win.locator("textarea").fill(filled);
+    await win.getByRole("button", { name: "Import" }).click();
+    r = await u.done(started, 30_000);
+    const translated = await u.json(`const c = penpot.currentPage.root.children.find(s => s.name === "e2e4 Settings · de");
+return JSON.stringify(c ? penpotUtils.findShapes(s => s.type === "text", c).map(t => t.characters).sort() : null);`);
+    await u.pick("example:translate-texts");
+    await settings.getByLabel("Do").selectOption("Export the texts");
+    report(
+      r.ok && /^id,board,layer,source,de\n/.test(csv) && JSON.stringify(translated) === JSON.stringify(["Abbrechen", "Änderungen speichern"]),
+      "Translations: the texts out as CSV, the translations back into a copy of the board",
+      { csv: csv.slice(0, 120), translated },
+    );
+
+    // Spelling: a word it doesn't know, a suggestion, and the fix.
+    await u.json(`const t = Text("This has a mispeled word and an API", { name: "e2e4 Typo", x: 9000, y: 800 });
+storage.e4.typo = t.id;
+penpot.selection = [t];
+return JSON.stringify(1);`);
+    await u.pick("example:spell-check");
+    await settings.getByLabel("Only the selection").check();
+    ({ started, win } = await windowOf("example:spell-check"));
+    await win.locator(".row").first().waitFor({ timeout: 60_000 });
+    const spelling = (await win.locator("body").innerText()).replace(/\n/g, " | ");
+    await win.locator(".row", { hasText: "mispeled" }).getByRole("button", { name: "misspelled" }).click();
+    await win.locator("body", { hasText: "Nothing left" }).waitFor({ timeout: 10_000 });
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    const spelled = await u.json(`return JSON.stringify(penpot.currentPage.getShapeById(storage.e4.typo).characters);`);
+    await u.pick("example:spell-check");
+    await settings.getByLabel("Only the selection").uncheck();
+    report(
+      r.ok && /mispeled/.test(spelling) && !/\bAPI\b/.test(spelling) && spelled === "This has a misspelled word and an API",
+      "Spelling: an unknown word with suggestions; a click puts one in (capitals skipped)",
+      { spelling: spelling.slice(0, 200), spelled },
+    );
+
+    // Responsive copies, replaced on a second run; a dark copy.
+    await u.json(`const b = Board({ name: "e2e4 Row", x: 9000, y: 1000, width: 600, height: 120, fills: [fill("#f8f9fa")] });
+const flex = b.addFlexLayout(); flex.dir = "row"; flex.wrap = "wrap"; flex.columnGap = 10; flex.rowGap = 10;
+for (let i = 0; i < 4; i++) b.appendChild(Rectangle({ name: "Box " + i, width: 140, height: 40, fills: [fill("#3d5afe")] }));
+storage.e4.row = b.id;
+penpot.selection = [b];
+return JSON.stringify(1);`);
+    await u.pick("example:responsive-preview");
+    await u.run();
+    await u.json(`penpot.selection = [penpot.currentPage.getShapeById(storage.e4.row)]; return JSON.stringify(1);`);
+    await u.pick("example:responsive-preview");
+    r = await u.run();
+    const widths = await u.json(`return JSON.stringify(penpot.currentPage.root.children.filter(s => s.getPluginData("responsive-of") === storage.e4.row).map(s => [s.type, Math.round(s.width)]));`);
+    report(
+      r.ok && widths.length === 6 && widths.filter((w) => w[0] === "board").map((w) => w[1]).sort((a, b) => a - b).join() === "375,768,1440",
+      "Responsive preview: a copy at each width with its label; a second run replaces them",
+      widths,
+    );
+    await u.json(`const title = Text("Hello", { name: "Title", x: 9020, y: 1420, fontSize: "20" }); title.fills = [fill("#212529")];
+const button = Rectangle({ name: "Button", x: 9020, y: 1460, width: 120, height: 40, fills: [fill("#3d5afe")] });
+const line = Rectangle({ name: "Line", x: 9020, y: 1520, width: 200, height: 1, fills: [fill("#dee2e6")] });
+const b = Board({ name: "e2e4 Light", x: 9000, y: 1400, width: 260, height: 160, fills: [fill("#ffffff")] }, title, button, line);
+penpot.selection = [b];
+return JSON.stringify(1);`);
+    await u.pick("example:dark-mode");
+    r = await u.run();
+    const darkened = await u.json(`const d = penpot.currentPage.root.children.find(s => s.name === "e2e4 Light · dark");
+return JSON.stringify(d ? { board: d.fills[0].fillColor, kids: Object.fromEntries(d.children.map(c => [c.name, c.fills[0]?.fillColor])) } : null);`);
+    report(
+      r.ok && darkened?.board === "#161616" && darkened.kids.Title === "#dce1e7" && darkened.kids.Line === "#323639" && darkened.kids.Button === "#5175ff",
+      "Dark mode copy: backgrounds dark, text light, borders dark, the brand colour a little lighter",
+      darkened,
+    );
+
+    // Tidy up.
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || /^(375|768|1440) px$/.test(s.name) && s.getPluginData("responsive-of"))) s.remove();
+const lib = penpot.library.local;
+for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
+for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name))) c.remove?.();
+for (const set of lib.tokens.sets.filter(set => /^(e2e4 Brand|Inferred)$/.test(set.name))) set.remove();
 return JSON.stringify(1);`);
   }
 
