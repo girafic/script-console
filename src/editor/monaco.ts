@@ -150,7 +150,14 @@ export function setTheme(theme: string) {
   monaco.editor.setTheme(theme === "dark" ? "penpot-dark" : "penpot-light");
 }
 
-const modelUri = (lang: Lang) => monaco.Uri.parse(`file:///script.${lang}`);
+/**
+ * A new name for each model. The TypeScript service keeps what it compiled
+ * by file name and version, and a new model starts again at version 1: a
+ * model with the name of an earlier one would get the earlier one's output.
+ */
+let modelSeq = 0;
+const freshUri = (name: string, ext: string) => monaco.Uri.parse(`file:///${name}-${++modelSeq}.${ext}`);
+const SCRIPT_MODEL = /^\/script-\d+\.(js|ts)$/;
 
 /**
  * The one script model. A single model keeps top-level names of one script
@@ -158,15 +165,17 @@ const modelUri = (lang: Lang) => monaco.Uri.parse(`file:///script.${lang}`);
  */
 export function replaceModel(lang: Lang, code: string): monaco.editor.ITextModel {
   for (const model of monaco.editor.getModels()) {
-    if (model.uri.path.startsWith("/script.")) model.dispose();
+    if (SCRIPT_MODEL.test(model.uri.path)) model.dispose();
   }
-  return monaco.editor.createModel(code, lang === "ts" ? "typescript" : "javascript", modelUri(lang));
+  return monaco.editor.createModel(code, lang === "ts" ? "typescript" : "javascript", freshUri("script", lang));
 }
 
 export interface Compiled {
   code: string;
   /** Maps a line of `code` back to the editor; null for JavaScript. */
   map: SourceMap | null;
+  /** Set when only part of the script ran (⌘⇧↩): where that part starts in the editor. */
+  start?: { line: number; column: number };
 }
 
 /** JavaScript runs as written; TypeScript goes through Monaco's TS worker first. */
@@ -186,8 +195,34 @@ export async function compile(model: monaco.editor.ITextModel): Promise<Compiled
 
 /** A line in the code that ran → the line in the editor. */
 export function editorLine(compiled: Compiled, line: number, column = 1): { line: number; column: number } {
-  if (!compiled.map) return { line, column };
-  return mapLine(compiled.map, line, column) ?? { line, column };
+  const at = (compiled.map && mapLine(compiled.map, line, column)) || { line, column };
+  const start = compiled.start;
+  if (!start) return at;
+  return { line: at.line + start.line - 1, column: at.line === 1 ? at.column + start.column - 1 : at.column };
+}
+
+/**
+ * Part of the script (the selection, or a line) as a script of its own, in
+ * the script's language: its syntax errors, or what runs. Lines and columns
+ * point into the editor.
+ */
+export async function compilePart(
+  language: string,
+  text: string,
+  start: { line: number; column: number },
+): Promise<{ problems: SyntaxProblem[]; compiled: Compiled | null }> {
+  const part = monaco.editor.createModel(text, language, freshUri("script-part", language === "typescript" ? "ts" : "js"));
+  try {
+    const problems = (await syntaxProblems(part)).map((p) => ({
+      ...p,
+      line: p.line + start.line - 1,
+      column: p.line === 1 ? p.column + start.column - 1 : p.column,
+    }));
+    if (problems.length > 0) return { problems, compiled: null };
+    return { problems, compiled: { ...(await compile(part)), start } };
+  } finally {
+    part.dispose();
+  }
 }
 
 export interface SyntaxProblem {
@@ -221,7 +256,7 @@ export async function syntaxProblems(model: monaco.editor.ITextModel): Promise<S
  * are often TypeScript (`recv<number>()`), which is a syntax error in JS.
  */
 export async function parsesAsTypeScript(code: string): Promise<boolean> {
-  const probe = monaco.editor.createModel(code, "typescript", monaco.Uri.parse("file:///script-console-probe.ts"));
+  const probe = monaco.editor.createModel(code, "typescript", freshUri("script-console-probe", "ts"));
   try {
     return (await syntaxProblems(probe)).length === 0;
   } finally {

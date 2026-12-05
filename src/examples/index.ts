@@ -1581,6 +1581,101 @@ viewport.focus([...boards, ...made]);
 return \`\${made.length} dark \${made.length === 1 ? "copy" : "copies"}, \${changed} layers recoloured\`;
 `;
 
+const handoffSpec = `// Annotates the selected board for handoff: each layer's size and colour,
+// text styles, and the space to its neighbours and the board's edges. The
+// notes go into one group on top of the board, not into it, so the design
+// stays as it is: hide the group or delete it when you're done. Running it
+// again replaces the board's notes. Colours show their token or library
+// colour name when they have one.
+const SIZES = param("Sizes and colours", true);
+const DISTANCES = param("Distances", true);
+const TEXT = param("Text styles", true);
+const DEEP = param("Inside groups and boards too", false);
+const INK = param("Colour of the distances", "#ff3366");
+const KEY = "spec-of";
+
+const boards = selection().filter(s => s.type === "board");
+if (boards.length === 0) return "Select a board.";
+const libraryColours = new Map([penpot.library.local, ...penpot.library.connected].flatMap(l => l.colors.map(c => [c.id, c])));
+const colourName = s => {
+  const f = Array.isArray(s.fills) ? s.fills.find(x => x.fillColor && !x.fillImage) : null;
+  if (!f) return null;
+  const named = s.tokens?.fill ?? (f.fillColorRefId ? libraryColours.get(f.fillColorRefId)?.name : null);
+  return named ? \`\${f.fillColor} \${named}\` : f.fillColor;
+};
+const hidden = s => {
+  for (let p = s; p; p = p.parent) if (p.hidden) return true;
+  return false;
+};
+
+// A label: a small filled pill with white text, centred on (x, y).
+function tag(text, x, y, colour) {
+  const w = Math.ceil(text.length * 5.6 + 10), h = 15;
+  const pill = Rectangle({ name: "tag", x: Math.round(x - w / 2), y: Math.round(y - h / 2), width: w, height: h, fills: [fill(colour)], borderRadius: 3 });
+  const label = Text(text, { name: text, x: Math.round(x - w / 2) + 5, y: Math.round(y - h / 2) + 1, fontSize: "10" });
+  label.fills = [fill("#ffffff")];
+  label.fontWeight = "600";
+  return [pill, label];
+}
+const line = (x, y, width, height) => Rectangle({ name: "line", x, y, width: Math.max(1, width), height: Math.max(1, height), fills: [fill(INK)] });
+const short = v => String(Math.round(v * 10) / 10);
+
+let notes = 0;
+const made = [];
+for (const board of boards) {
+  for (const old of penpotUtils.findShapes(s => s.getPluginData(KEY) === board.id, penpot.currentPage.root)) old.remove();
+  const parts = [...tag(\`\${board.name} · \${short(board.width)} × \${short(board.height)}\`, board.x + 80, board.y - 12, "#1f2933")];
+  const items = (DEEP ? penpotUtils.findShapes(() => true, board) : board.children).filter(s => !hidden(s));
+  // The board the distances of an item are measured in.
+  const boardOf = s => {
+    for (let p = s.parent; p; p = p.parent) if (p.type === "board") return p;
+    return board;
+  };
+  const inside = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+  for (const s of items) {
+    const box = boardOf(s);
+    // Penpot gives a new object for each parent, so layers compare by id.
+    const others = items.filter(o => o.id !== s.id && boardOf(o).id === box.id && !inside(s, o) && !inside(o, s));
+    const top = s.y, left = s.x, right = s.x + s.width, bottom = s.y + s.height;
+    if (SIZES || (TEXT && s.type === "text")) {
+      parts.push(Rectangle({ name: "outline", x: left, y: top, width: Math.max(1, s.width), height: Math.max(1, s.height), fills: [], strokes: [stroke(INK, 1, 0.5)] }));
+      const colour = SIZES ? colourName(s) : null;
+      const text = s.type === "text" && TEXT
+        ? \`\${s.fontFamily} \${s.fontSize}/\${s.fontWeight}\${colour ? \` · \${colour}\` : ""}\`
+        : SIZES ? \`\${short(s.width)} × \${short(s.height)}\${colour && s.type !== "text" ? \` · \${colour}\` : ""}\` : null;
+      if (text) parts.push(...tag(text, left + s.width / 2, bottom + 10, "#1f2933"));
+      notes++;
+    }
+    if (!DISTANCES) continue;
+    const overlapsY = o => o.y < bottom && o.y + o.height > top;
+    const overlapsX = o => o.x < right && o.x + o.width > left;
+    // Vertical distances a quarter in, clear of the size tag in the middle.
+    const midY = top + s.height / 2, midX = left + s.width / 4;
+    // Left and above: to the nearest neighbour, else to the board's edge.
+    const leftOf = others.filter(o => overlapsY(o) && o.x + o.width <= left + 0.5).map(o => o.x + o.width);
+    const fromX = leftOf.length ? Math.max(...leftOf) : box.x;
+    const above = others.filter(o => overlapsX(o) && o.y + o.height <= top + 0.5).map(o => o.y + o.height);
+    const fromY = above.length ? Math.max(...above) : box.y;
+    const gaps = [[fromX, left, "x"], [fromY, top, "y"]];
+    // Right and below only to the board's edge, when nothing is in between.
+    if (!others.some(o => overlapsY(o) && o.x >= right - 0.5)) gaps.push([right, box.x + box.width, "x"]);
+    if (!others.some(o => overlapsX(o) && o.y >= bottom - 0.5)) gaps.push([bottom, box.y + box.height, "y"]);
+    for (const [a, b, axis] of gaps) {
+      const d = b - a;
+      if (d < 0.5) continue;
+      if (axis === "x") parts.push(line(a, Math.round(midY), d, 1), ...tag(short(d), a + d / 2, midY - 9, INK));
+      else parts.push(line(Math.round(midX), a, 1, d), ...tag(short(d), midX + 14, a + d / 2, INK));
+    }
+  }
+  const group = Group({ name: \`\${board.name} · spec\` }, ...parts);
+  group.setPluginData(KEY, board.id);
+  made.push(group);
+}
+penpot.selection = made;
+viewport.focus(boards);
+return \`\${notes} layers annotated on \${boards.length} \${boards.length === 1 ? "board" : "boards"}; the notes are in "\${made.map(g => g.name).join('", "')}"\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -1693,6 +1788,7 @@ How it works
 
 Keyboard shortcuts (Ctrl instead of ⌘ on Windows and Linux)
   Run the script                       ⌘↩
+  Run the selection or the line        ⌘⇧↩
   Stop a running script                ⌘.
   Save the script                      ⌘S
   Run a script by name                 ⌘K
@@ -2615,6 +2711,194 @@ win.onmessage = async ({ data }) => {
 await win;
 w.terminate();
 return { unknown: found.length, fixed };
+`;
+
+const chartFromTable = `// Draws a chart from a table as Penpot layers you can edit: bars, bars on
+// their side, lines, or a donut. Paste the table (or choose a .csv file) in
+// the window: the first column names the categories, each further column is
+// a series ("Month, Sales, Costs"). The donut shows the first series.
+// The colours come from the colour tokens of the active sets, if there are
+// any ("Colours from tokens"), else from a palette. The chart lands in a new
+// board in the middle of the view.
+const KIND = param("Chart", "Bars", { choices: ["Bars", "Bars on their side", "Lines", "Donut"] });
+const WIDTH = param("Width", 520, { min: 200, max: 2000, step: 20 });
+const HEIGHT = param("Height", 320, { min: 160, max: 1400, step: 20 });
+const FROM_TOKENS = param("Colours from tokens", true);
+const VALUES = param("Values on the bars", true);
+
+const SAMPLE = "Month,Sales,Costs\\nJan,120,80\\nFeb,150,95\\nMar,170,90\\nApr,140,110\\nMay,210,120\\nJun,230,130";
+const win = createWindow({ title: "Table for the chart", width: 420, height: 380 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  const area = el("textarea", { style: { width: "100%", height: "200px", boxSizing: "border-box", font: "12px ui-monospace, monospace" } });
+  const input = el("input", { type: "file", accept: ".csv,.tsv,.txt,text/csv", style: { display: "none" } });
+  input.addEventListener("change", async () => { if (input.files[0]) area.value = await input.files[0].text(); });
+  const button = (text, onclick) => el("button", { onclick, style: { padding: "6px 12px" } }, text);
+  w.onmessage = ({ data }) => (area.value = data);
+  w.document.body.append(el("div", { style: { display: "grid", gap: "10px", padding: "14px" } },
+    el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } },
+      button("Choose a .csv file…", () => input.click()), el("span", { style: { opacity: ".7" } }, "or paste the table:")),
+    area, input,
+    button("Make the chart", () => { w.send(area.value); w.close(); })));
+});
+win.send(SAMPLE);
+const source = await win.recv().catch(() => null);
+if (!source || !source.trim()) return "No table.";
+
+// --- the table -----------------------------------------------------------------
+function parseCsv(textIn) {
+  textIn = textIn.replace(/^﻿/, "").trim();
+  const firstLine = textIn.split(/\\r?\\n/, 1)[0];
+  const sep = [",", ";", "\\t"].sort((a, b) => firstLine.split(b).length - firstLine.split(a).length)[0];
+  return textIn.split(/\\r?\\n/).filter(l => l.trim()).map(l => l.split(sep).map(v => v.trim().replace(/^"|"$/g, "")));
+}
+// 1,234.5 · 1.234,5 · 12,5 → numbers
+const toNumber = v => {
+  let s = String(v).replace(/[\\s%€$£]/g, "");
+  if (s.includes(",") && s.includes(".")) s = s.lastIndexOf(",") > s.lastIndexOf(".") ? s.replace(/\\./g, "").replace(",", ".") : s.replace(/,/g, "");
+  else if (/^-?\\d+,\\d{1,2}$/.test(s)) s = s.replace(",", ".");
+  else s = s.replace(/,/g, "");
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+};
+const [head, ...rows] = parseCsv(source);
+if (!head || head.length < 2 || rows.length === 0) return "The table needs a first row with names and a column of values.";
+const categories = rows.map(r => r[0]);
+const series = head.slice(1).map((name, i) => ({ name, values: rows.map(r => toNumber(r[i + 1] ?? "0")) }));
+
+// --- colours -------------------------------------------------------------------
+let palette = ["#3d5afe", "#f59f00", "#2f9e44", "#e03131", "#ae3ec9", "#12b886", "#fd7e14", "#1c7ed6"];
+if (FROM_TOKENS) {
+  try {
+    const fromTokens = penpot.library.local.tokens.sets.filter(s => s.active).flatMap(s => s.tokens)
+      .filter(t => t.type === "color" && /^#[0-9a-f]{6}$/i.test(t.resolvedValue ?? "")).map(t => t.resolvedValue.toLowerCase())
+      .filter(hex => { const n = parseInt(hex.slice(1), 16), l = (0.3 * (n >> 16) + 0.59 * ((n >> 8) & 255) + 0.11 * (n & 255)) / 255; return l > 0.15 && l < 0.85; });
+    const unique = [...new Set(fromTokens)];
+    if (unique.length >= 2) palette = unique;
+  } catch {
+    // No tokens in this Penpot.
+  }
+}
+const colourOf = i => palette[i % palette.length];
+
+// --- drawing -------------------------------------------------------------------
+const center = viewport.center;
+const X = Math.round(center.x - WIDTH / 2), Y = Math.round(center.y - HEIGHT / 2);
+const board = Board({ name: \`Chart · \${head.slice(1).join(", ")}\`, x: X, y: Y, width: WIDTH, height: HEIGHT, fills: [fill("#ffffff")] });
+const parts = [];
+const text = (s, x, y, size = 11, colour = "#868e96", name) => {
+  const t = Text(String(s), { name: name ?? String(s), x: Math.round(x), y: Math.round(y), fontSize: String(size) });
+  t.fills = [fill(colour)];
+  parts.push(t);
+  return t;
+};
+const rect = (name, x, y, w, h, colour, radius = 0) => {
+  const r = Rectangle({ name, x: Math.round(x), y: Math.round(y), width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)), fills: [fill(colour)], borderRadius: radius });
+  parts.push(r);
+  return r;
+};
+const textWidth = (s, size = 11) => String(s).length * size * 0.55;
+const nice = n => {
+  if (n <= 0) return 1;
+  const p = 10 ** Math.floor(Math.log10(n));
+  return [1, 2, 2.5, 5, 10].map(k => k * p).find(k => k >= n);
+};
+const label = n => (Math.abs(n) >= 1000 ? \`\${Math.round(n / 100) / 10}k\` : String(Math.round(n * 100) / 100));
+
+// The legend: series, or for the donut the categories.
+const legend = KIND === "Donut" ? categories : series.map(s => s.name);
+let lx = X + 16;
+legend.forEach((name, i) => {
+  rect(\`Legend · \${name}\`, lx, Y + 16, 10, 10, colourOf(i), 2);
+  text(name, lx + 14, Y + 12, 11, "#495057", \`Legend label · \${name}\`);
+  lx += 14 + textWidth(name) + 18;
+});
+
+const top = Y + 44, bottom = Y + HEIGHT - 28, left = X + 48, right = X + WIDTH - 16;
+if (KIND === "Donut") {
+  const values = series[0].values.map(v => Math.max(0, v));
+  const total = values.reduce((a, b) => a + b, 0) || 1;
+  const R = Math.min(right - left, bottom - top) / 2, r = R * 0.6;
+  const cx = (left + right) / 2, cy = (top + bottom) / 2;
+  let a = -Math.PI / 2;
+  values.forEach((v, i) => {
+    const b = a + (v / total) * Math.PI * 2;
+    const large = b - a > Math.PI ? 1 : 0;
+    const p = (rad, ang) => \`\${(cx + rad * Math.cos(ang)).toFixed(2)} \${(cy + rad * Math.sin(ang)).toFixed(2)}\`;
+    const slice = penpot.createPath();
+    slice.name = \`Slice · \${categories[i]}\`;
+    // A whole circle in one slice needs two arcs.
+    slice.d = v >= total
+      ? \`M \${p(R, 0)} A \${R} \${R} 0 1 1 \${p(R, Math.PI)} A \${R} \${R} 0 1 1 \${p(R, 0)} M \${p(r, 0)} A \${r} \${r} 0 1 0 \${p(r, Math.PI)} A \${r} \${r} 0 1 0 \${p(r, 0)} Z\`
+      : \`M \${p(R, a)} A \${R} \${R} 0 \${large} 1 \${p(R, b)} L \${p(r, b)} A \${r} \${r} 0 \${large} 0 \${p(r, a)} Z\`;
+    slice.fills = [fill(colourOf(i))];
+    slice.strokes = [stroke("#ffffff", 2)];
+    parts.push(slice);
+    if (v / total >= 0.04) {
+      const mid = (a + b) / 2, share = \`\${Math.round((v / total) * 100)} %\`;
+      text(share, cx + (R + 16) * Math.cos(mid) - textWidth(share) / 2, cy + (R + 16) * Math.sin(mid) - 8, 11, "#495057", \`Share · \${categories[i]}\`);
+    }
+    a = b;
+  });
+  text(label(total), cx - textWidth(label(total), 20) / 2, cy - 14, 20, "#212529", "Total");
+} else {
+  const all = series.flatMap(s => s.values);
+  const max = nice(Math.max(0, ...all));
+  const across = KIND === "Bars on their side";
+  // The value axis: 5 steps with grid lines.
+  for (let k = 0; k <= 4; k++) {
+    const v = (max / 4) * k;
+    if (across) {
+      const x = left + 40 + ((right - left - 40) * v) / max;
+      rect(\`Grid · \${label(v)}\`, x, top, 1, bottom - top, "#e9ecef");
+      text(label(v), x - textWidth(label(v)) / 2, bottom + 6);
+    } else {
+      const y = bottom - ((bottom - top) * v) / max;
+      rect(\`Grid · \${label(v)}\`, left, y, right - left, 1, "#e9ecef");
+      text(label(v), left - 8 - textWidth(label(v)), y - 8);
+    }
+  }
+  const n = categories.length, m = series.length;
+  if (KIND === "Lines") {
+    const step = n > 1 ? (right - left - 20) / (n - 1) : 0;
+    const xOf = j => left + 10 + j * step, yOf = v => bottom - ((bottom - top) * v) / max;
+    categories.forEach((c, j) => text(c, xOf(j) - textWidth(c) / 2, bottom + 6));
+    series.forEach((s, i) => {
+      const path = penpot.createPath();
+      path.name = \`Line · \${s.name}\`;
+      path.d = s.values.map((v, j) => \`\${j === 0 ? "M" : "L"} \${xOf(j).toFixed(2)} \${yOf(v).toFixed(2)}\`).join(" ");
+      path.fills = [];
+      path.strokes = [stroke(colourOf(i), 2.5)];
+      parts.push(path);
+      s.values.forEach((v, j) => parts.push(Ellipse({ name: \`Point · \${s.name} · \${categories[j]}\`, x: Math.round(xOf(j) - 4), y: Math.round(yOf(v) - 4), width: 8, height: 8, fills: [fill("#ffffff")], strokes: [stroke(colourOf(i), 2)] })));
+    });
+  } else if (across) {
+    const band = (bottom - top) / n, size = (band * 0.75) / m;
+    categories.forEach((c, j) => {
+      text(c, X + 8, top + j * band + band / 2 - 8, 11, "#495057");
+      series.forEach((s, i) => {
+        const v = s.values[j], w = ((right - left - 40) * Math.max(0, v)) / max;
+        const y = top + j * band + band * 0.125 + i * size;
+        rect(\`Bar · \${c} · \${s.name}\`, left + 40, y, w, size - 2, colourOf(i), 2);
+        if (VALUES) text(label(v), left + 40 + w + 4, y + size / 2 - 8, 10, "#495057", \`Value · \${c} · \${s.name}\`);
+      });
+    });
+  } else {
+    const band = (right - left) / n, size = (band * 0.75) / m;
+    categories.forEach((c, j) => {
+      text(c, left + j * band + band / 2 - textWidth(c) / 2, bottom + 6);
+      series.forEach((s, i) => {
+        const v = s.values[j], h = ((bottom - top) * Math.max(0, v)) / max;
+        const x = left + j * band + band * 0.125 + i * size;
+        rect(\`Bar · \${c} · \${s.name}\`, x, bottom - h, size - 2, h, colourOf(i), 2);
+        if (VALUES) text(label(v), x + (size - 2) / 2 - textWidth(label(v), 10) / 2, bottom - h - 15, 10, "#495057", \`Value · \${c} · \${s.name}\`);
+      });
+    });
+  }
+}
+for (const p of parts) board.appendChild(p);
+penpot.selection = [board];
+viewport.focus(board);
+return \`\${KIND} chart of \${series.length} \${series.length === 1 ? "series" : "series"} × \${categories.length} rows\`;
 `;
 
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
@@ -5514,6 +5798,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:library-cleanup", name: "Library: what nothing uses, and remove it", group: "Penpot", lang: "js", code: libraryCleanup },
   { id: "example:responsive-preview", name: "Responsive preview: a board at several widths", group: "Penpot", lang: "js", code: responsivePreview },
   { id: "example:dark-mode", name: "Dark mode copy of a board", group: "Penpot", lang: "js", code: darkMode },
+  { id: "example:handoff-spec", name: "Annotate a board for handoff: sizes, distances, styles", group: "Penpot", lang: "js", code: handoffSpec },
   { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
   { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
   { id: "example:console", name: "The console", group: "Basics", lang: "js", code: consoleExample },
@@ -5584,6 +5869,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:pseudo-translate", name: "Pseudo-translate texts (test longer languages)", group: "Misc", lang: "js", code: pseudoTranslate },
   { id: "example:translate-texts", name: "Translations: export the texts, import them back", group: "Misc", lang: "js", code: translateTexts },
   { id: "example:spell-check", name: "Check the spelling (English, German)", group: "Misc", lang: "js", code: spellCheck },
+  { id: "example:chart-from-table", name: "Chart from a table: bars, lines, donut", group: "Misc", lang: "js", code: chartFromTable },
   { id: "example:placeholder", name: "Lorem ipsum generator", group: "Misc", lang: "js", code: placeholder },
   { id: "example:gradients", name: "Random gradients", group: "Misc", lang: "js", code: gradients },
   { id: "example:truchet", name: "Truchet tiles", group: "Misc", lang: "js", code: truchet },

@@ -33,6 +33,7 @@ interface Props {
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 export const RUN_KEYS = isMac ? "⌘↩" : "Ctrl+↩";
+export const RUN_PART_KEYS = isMac ? "⌘⇧↩" : "Ctrl+Shift+↩";
 export const STOP_KEYS = isMac ? "⌘." : "Ctrl+.";
 
 export function Toolbar(p: Props) {
@@ -150,7 +151,7 @@ export function Toolbar(p: Props) {
             data-appearance="primary"
             className="compact run"
             onClick={p.onRun}
-            title={`Run (${RUN_KEYS})`}
+            title={`Run (${RUN_KEYS}); only the selection or the cursor's line: ${RUN_PART_KEYS}`}
           >
             Run <kbd>{RUN_KEYS}</kbd>
           </button>

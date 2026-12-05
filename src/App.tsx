@@ -15,12 +15,13 @@ import { HistoryDialog, timeOf, type HistoryEntry } from "./components/HistoryDi
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
-import { CodeEditor, type CodeEditorHandle, type InlineValue } from "./editor/CodeEditor";
+import { CodeEditor, type CodeEditorHandle, type CodePart, type InlineValue } from "./editor/CodeEditor";
 import { instrument, originalColumn, timeLimitMs, type Insertion } from "./editor/instrument";
 import { findParams, valuesForRun, type ParamSpec, type ParamValue } from "./editor/params";
 import { lineScript } from "./editor/repl";
 import {
   compile,
+  compilePart,
   editorLine,
   onOpenDefinition,
   parsesAsTypeScript,
@@ -221,7 +222,8 @@ export default function App() {
   // ⌘-click / F12 on a name from the typings opens it in the reference.
   useEffect(() => {
     onOpenDefinition((uri, at) => {
-      if (uri.startsWith("file:///script.")) return false;
+      // A name in the script itself (or the console line): Monaco goes there.
+      if (/^file:\/\/\/(script-\d+|script-part-\d+|console-line)\./.test(uri)) return false;
       openReference(uri, at);
       return true;
     });
@@ -518,11 +520,30 @@ export default function App() {
   }, [menuOpen, connected]);
 
   // --- actions -------------------------------------------------------------
-  const runScript = useCallback(async () => {
+  const runScript = useCallback(async (only?: CodePart) => {
     let model = editor.current?.model();
     if (!model || pending.current) return;
     editor.current?.clearErrors();
-    let problems = await syntaxProblems(model);
+    // ⌘⇧↩: the selection or a line, as a script of its own.
+    let partCompiled: Compiled | null = null;
+    if (only) {
+      let out;
+      try {
+        out = await compilePart(model.getLanguageId(), only.text, only.start);
+      } catch (e) {
+        setRun({ ok: false, log: [], ms: 0, warnings: [], error: { name: "Error", problems: [{ message: String(e) }] } });
+        return;
+      }
+      if (out.problems.length > 0) {
+        const first = out.problems[0];
+        editor.current?.markError(first.line, first.column, first.message);
+        setRun({ ok: false, log: [], ms: 0, warnings: [], error: { name: "SyntaxError", problems: out.problems } });
+        setRuns((n) => n + 1);
+        return;
+      }
+      partCompiled = out.compiled;
+    }
+    let problems = partCompiled ? [] : await syntaxProblems(model);
     // JavaScript that does not parse but is fine TypeScript: switch to TS.
     if (problems.length > 0 && model.getLanguageId() === "javascript" && (await parsesAsTypeScript(model.getValue()))) {
       const next = { ...docRef.current, lang: "ts" as const };
@@ -542,14 +563,15 @@ export default function App() {
     }
     let compiled: Compiled;
     try {
-      compiled = await compile(model);
+      compiled = partCompiled ?? (await compile(model));
     } catch (e) {
       setRun({ ok: false, log: [], ms: 0, warnings: [], error: { name: "Error", problems: [{ message: String(e) }] } });
       return;
     }
     const runId = ++runSeq.current;
     const specs = findParams(compiled.code);
-    setParamSpecs(specs);
+    // A part keeps the settings bar of the whole script.
+    if (!only) setParamSpecs(specs);
     const params = valuesForRun(specs, paramValuesRef.current[docRef.current.sourceId ?? ""] ?? {});
     const { code, insertions } = instrument(compiled.code);
     const d = docRef.current;
@@ -559,10 +581,10 @@ export default function App() {
       insertions,
       live: [],
       source: {
-        name: d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled",
+        name: `${d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled"}${only ? ` (${only.label})` : ""}`,
         sourceId: d.sourceId,
         lang: d.lang,
-        code: model.getValue(),
+        code: only ? only.text : model.getValue(),
       },
     };
     setPast(null);
@@ -578,8 +600,13 @@ export default function App() {
     setStopping(false);
     setStartedAt(Date.now());
     setCopied(false);
-    send({ type: "run", runId, code, limitMs: timeLimitMs(model.getValue()), params, changes: settingsRef.current.reportChanges });
+    send({ type: "run", runId, code, limitMs: timeLimitMs(only ? only.text : model.getValue()), params, changes: settingsRef.current.reportChanges });
   }, []);
+
+  const runPart = useCallback(() => {
+    const part = editor.current?.part();
+    if (part) void runScript(part);
+  }, [runScript]);
 
   /** A line typed in the console under the output: runs without the editor. */
   const runLine = useCallback(
@@ -1187,6 +1214,7 @@ export default function App() {
             running={running}
             onChange={(code) => setDoc((d) => ({ ...d, code }))}
             onRun={() => void runScript()}
+            onRunPart={runPart}
             onStop={stopScript}
             onSave={save}
             onQuickRun={openQuickRun}

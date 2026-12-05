@@ -18,7 +18,17 @@ export interface InlineValue {
   level: LogLevel;
 }
 
+/** Part of the script to run on its own: the selection, or the cursor's line. */
+export interface CodePart {
+  text: string;
+  start: { line: number; column: number };
+  /** "selection" or "line 12", for the history. */
+  label: string;
+}
+
 export interface CodeEditorHandle {
+  /** The selection, or else the cursor's line when it has code; null otherwise. */
+  part(): CodePart | null;
   showValues(values: InlineValue[]): void;
   clearValues(): void;
   /** Replaces the script in the editor (new model, empty undo history). */
@@ -38,6 +48,8 @@ interface Props {
   running: boolean;
   onChange: (code: string) => void;
   onRun: () => void;
+  /** ⌘⇧↩: runs the selection, or the cursor's line. */
+  onRunPart?: () => void;
   onStop: () => void;
   onSave: () => void;
   /** ⌘K / ⌘P: find and run a script by name. */
@@ -47,15 +59,15 @@ interface Props {
 const RUN_MARKERS = "script-console-run";
 
 export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEditor(
-  { theme, options, modelOptions, running, onChange, onRun, onStop, onSave, onQuickRun },
+  { theme, options, modelOptions, running, onChange, onRun, onRunPart, onStop, onSave, onQuickRun },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const model = useRef<monaco.editor.ITextModel | null>(null);
   // Monaco keeps the callbacks it was given; read the latest through a ref.
-  const callbacks = useRef({ onChange, onRun, onStop, onSave, onQuickRun });
-  callbacks.current = { onChange, onRun, onStop, onSave, onQuickRun };
+  const callbacks = useRef({ onChange, onRun, onRunPart, onStop, onSave, onQuickRun });
+  callbacks.current = { onChange, onRun, onRunPart, onStop, onSave, onQuickRun };
   const runningKey = useRef<monaco.editor.IContextKey<boolean> | null>(null);
   const values = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
 
@@ -85,6 +97,15 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
     });
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => callbacks.current.onRun());
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => callbacks.current.onSave());
+    // Also in the editor's context menu.
+    ed.addAction({
+      id: "script-console.run-part",
+      label: "Run the Selection (or This Line)",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter],
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 0,
+      run: () => callbacks.current.onRunPart?.(),
+    });
     // ⌘K is Monaco's chord key (⌘K ⌘C …); here it opens Run a script, as ⌘P does.
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => callbacks.current.onQuickRun?.());
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => callbacks.current.onQuickRun?.());
@@ -127,6 +148,19 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
         editor.current?.setModel(model.current);
       },
       model: () => model.current,
+      part() {
+        const ed = editor.current;
+        const m = model.current;
+        if (!ed || !m) return null;
+        const sel = ed.getSelection();
+        if (sel && !sel.isEmpty()) {
+          const text = m.getValueInRange(sel);
+          if (text.trim()) return { text, start: { line: sel.startLineNumber, column: sel.startColumn }, label: "selection" };
+        }
+        const line = ed.getPosition()?.lineNumber ?? 1;
+        const text = m.getLineContent(line);
+        return text.trim() ? { text, start: { line, column: 1 }, label: `line ${line}` } : null;
+      },
       showValues(list) {
         const m = model.current;
         const ed = editor.current;

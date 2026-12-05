@@ -323,6 +323,17 @@ a.name = "changed";`);
   await u.pick("example:count-by-type");
   r = await u.run();
   report(r.ok && /"board"/.test(r.output), "the TypeScript example runs", r.output.replace(/\n/g, " ").slice(0, 160));
+  // Another TS script, loaded without an edit, runs its own code: the
+  // TypeScript service once gave the earlier script's output for it.
+  await u.pick("example:ts-types");
+  const other = await u.run();
+  await u.pick("example:count-by-type");
+  const again = await u.run();
+  report(
+    other.ok && !/"board"/.test(other.output) && again.ok && /"board"/.test(again.output),
+    "switching between TypeScript scripts runs each one's own code",
+    { other: other.output.replace(/\n/g, " ").slice(0, 80), again: again.output.replace(/\n/g, " ").slice(0, 80) },
+  );
 
   await u.setCode(`interface Box { w: number }
 const boxes: Box[] = [];
@@ -400,6 +411,49 @@ return penpot.currentPage;`);
         && (await frame.locator(".script-editor .view-lines").innerText()) === editorBefore,
       "console line: names stay for the next lines, the last expression is the result, _ the one before, ⇧↩ for two lines, ↩ completes a half word, Esc, ↑; the editor stays as it was",
       { body: body.slice(0, 400), completed, ranAnyway, cleared, up1, up2 },
+    );
+  }
+
+  // --- ⌘⇧↩: the cursor's line, or the selection, runs on its own ----------------
+  {
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    const runsNow = async () => Number(await frame.locator(".output").getAttribute("data-runs"));
+    const waitRun = (before) => frame.waitForFunction((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before, { timeout: 30_000 });
+    await u.setCode('print("one");\nprint("two");\nnope();\nreturn "whole";');
+    // To a line by keys: Monaco's line elements are not in line order.
+    const toLine = async (n) => {
+      await frame.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
+      await page.keyboard.press(`${mod}+${process.platform === "darwin" ? "ArrowUp" : "Home"}`);
+      await page.keyboard.press("Home");
+      for (let i = 1; i < n; i++) await page.keyboard.press("ArrowDown");
+    };
+    await toLine(2);
+    let before = await runsNow();
+    await page.keyboard.press(`${mod}+Shift+Enter`);
+    await waitRun(before);
+    const lineTwo = (await frame.locator(".output-body").innerText()).replace(/\n/g, " | ");
+    const inline = await frame.locator(".script-editor .sc-inline").allInnerTexts();
+    await toLine(1);
+    await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press("Shift+ArrowDown");
+    before = await runsNow();
+    await page.keyboard.press(`${mod}+Shift+Enter`);
+    await waitRun(before);
+    const firstTwo = (await frame.locator(".output-body").innerText()).replace(/\n/g, " | ");
+    // Fresh code, so nothing of the selection is left.
+    await u.setCode('print("one");\nprint("two");\nnope();\nreturn "whole";');
+    await toLine(3);
+    before = await runsNow();
+    await page.keyboard.press(`${mod}+Shift+Enter`);
+    await waitRun(before);
+    const failed = (await frame.locator(".output-body").innerText()).replace(/\n/g, " | ");
+    const marked = await frame.locator(".script-editor .squiggly-error").count();
+    if (process.env.FAILSHOTS && !/nope is not/.test(failed)) await page.screenshot({ path: `${process.env.FAILSHOTS}/run-part.png` }).catch(() => {});
+    report(
+      /two/.test(lineTwo) && !/one \|/.test(lineTwo) && !/whole/.test(lineTwo) && inline.some((t) => /two/.test(t))
+        && /one \| two/.test(firstTwo) && !/whole/.test(firstTwo) && /nope is not/.test(failed) && /line 3/.test(failed) && marked > 0,
+      "⌘⇧↩ runs the cursor's line or the selection; its values and errors point at the editor's lines",
+      { lineTwo: lineTwo.slice(0, 100), firstTwo: firstTwo.slice(0, 100), failed: failed.slice(0, 160), inline },
     );
   }
 
@@ -534,6 +588,7 @@ return JSON.stringify(1);`,
     "example:colour-vision": select("loopFace"),
     "example:responsive-preview": select("loopBoard"),
     "example:dark-mode": select("loopBoard"),
+    "example:handoff-spec": select("loopBoard"),
     "example:translate-texts": select("messy"),
     "example:pseudo-translate": `const t = penpot.createText("Save changes"); t.name = "Loop pseudo"; t.x = 2000; t.y = 320;
 penpot.selection = [t];
@@ -1272,6 +1327,52 @@ return JSON.stringify(d ? { board: d.fills[0].fillColor, kids: Object.fromEntrie
       r.ok && darkened?.board === "#161616" && darkened.kids.Title === "#dce1e7" && darkened.kids.Line === "#323639" && darkened.kids.Button === "#5175ff",
       "Dark mode copy: backgrounds dark, text light, borders dark, the brand colour a little lighter",
       darkened,
+    );
+
+    // Handoff notes on a board, replaced on a second run.
+    await u.json(`const card = Board({ name: "e2e4 Card", x: 9000, y: 1700, width: 320, height: 200, fills: [fill("#ffffff")] },
+  Text("Title", { name: "Title", x: 9024, y: 1724, fontSize: "20" }),
+  Rectangle({ name: "Button", x: 9024, y: 1836, width: 120, height: 40, fills: [fill("#3d5afe")] }),
+  Rectangle({ name: "Cancel", x: 9160, y: 1836, width: 100, height: 40, fills: [fill("#e9ecef")] }));
+storage.e4.card = card.id;
+penpot.selection = [card];
+return JSON.stringify(1);`);
+    await u.pick("example:handoff-spec");
+    await u.run();
+    await u.json(`penpot.selection = [penpot.currentPage.getShapeById(storage.e4.card)]; return JSON.stringify(1);`);
+    await u.pick("example:handoff-spec");
+    r = await u.run();
+    const spec = await u.json(`const groups = penpot.currentPage.root.children.filter(s => s.getPluginData("spec-of") === storage.e4.card);
+return JSON.stringify({ groups: groups.length, texts: groups[0] ? penpotUtils.findShapes(s => s.type === "text", groups[0]).map(t => t.characters) : [] });`);
+    report(
+      r.ok && spec.groups === 1 && spec.texts.includes("120 × 40 · #3d5afe") && spec.texts.includes("16") && !spec.texts.includes("160")
+        && spec.texts.some((t) => /^sourcesanspro 20\/400/.test(t)) && spec.texts.includes("e2e4 Card · 320 × 200"),
+      "Handoff notes: sizes and colours, distances to neighbours and edges, text styles; a second run replaces them",
+      spec,
+    );
+
+    // Charts from the sample table: bars, lines, a donut.
+    const chart = async (kind) => {
+      await u.pick("example:chart-from-table");
+      await settings.getByLabel("Chart").selectOption(kind);
+      ({ started, win } = await windowOf("example:chart-from-table"));
+      await win.getByRole("button", { name: "Make the chart" }).click();
+      const done = await u.done(started, 30_000);
+      const shapes = await u.json(`const b = penpot.selection[0];
+const all = b ? penpotUtils.findShapes(() => true, b) : [];
+return JSON.stringify({ board: b?.name, bars: all.filter(s => /^Bar · /.test(s.name)).length, lines: all.filter(s => s.type === "path" && /^Line · /.test(s.name)).length, slices: all.filter(s => s.type === "path" && /^Slice · /.test(s.name)).length });`);
+      await u.json(`for (const s of penpot.selection) s.name = "e2e4 " + s.name; return JSON.stringify(1);`);
+      return { ok: done.ok, ...shapes };
+    };
+    const bars = await chart("Bars");
+    const lines = await chart("Lines");
+    const donut = await chart("Donut");
+    await u.pick("example:chart-from-table");
+    await settings.getByLabel("Chart").selectOption("Bars");
+    report(
+      bars.ok && bars.bars === 12 && lines.lines === 2 && donut.slices === 6 && bars.board === "Chart · Sales, Costs",
+      "Chart from a table: 12 bars, 2 lines, a donut of 6 slices",
+      { bars, lines, donut },
     );
 
     // Tidy up.

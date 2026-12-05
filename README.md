@@ -29,6 +29,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   loop is checked: a script that runs **10 s without a pause** is stopped,
   and the error points at the loop. Change the limit per script with a line
   `// @timeout 60` (seconds) or `// @timeout off`.
+- **Run a part (⌘⇧↩)**: runs only the selected code, or the line with the
+  cursor, on its own (also in the editor's context menu). Its output,
+  values and errors point at the right lines of the script.
 - **One run, one undo step**: ⌘Z in Penpot takes back everything a run
   changed, on every page it touched, also when the script failed or was
   stopped half-way. (Penpot closes such a step after 20 s, so a longer run
@@ -101,9 +104,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 117 in eight groups:
+- **Examples**, 119 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (41): check the design (colours from no library; colours,
+  - *Penpot* (42): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -118,7 +121,9 @@ change that once took an AI session is a script you can keep, rerun and share.
     uses (alike colours merged, names to edit, applied to the layers); list
     what the library has that nothing in the file uses (colours,
     typographies, components, tokens) and remove it; a board at several
-    widths side by side; a dark mode copy of a board; where
+    widths side by side; a dark mode copy of a board; notes for handoff on
+    a board (sizes, colours with their token or library name, distances to
+    neighbours and edges, text styles) in a group you can hide; where
     each component is used, and swap one for another; fill a template from
     a CSV table (texts, pictures, colours); turn a wireframe into library
     components by layer names; create shapes; rename the selection; list or hide boards
@@ -173,14 +178,16 @@ change that once took an AI session is a script you can keep, rerun and share.
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
     search over layer names.
-  - *Misc* (16): Poisson-disc scatter, sunflower spiral, arrange the
+  - *Misc* (17): Poisson-disc scatter, sunflower spiral, arrange the
     selection in a grid, random colours, sort layers by name, find and
     replace in text layers, check text contrast (WCAG), pseudo-translate
     texts (accents, about 35 % longer, brackets, and back) to see where a
     translation would break the layout; the texts out as CSV or JSON for a
     translation and the translations back, into copies of the boards; check
     the spelling (English or German, in the browser with nspell and
-    Hunspell dictionaries, with suggestions to click); a Lorem ipsum generator (Latin,
+    Hunspell dictionaries, with suggestions to click); a chart from a table
+    (bars, bars on their side, lines or a donut, as layers you can edit, in
+    the colours of the tokens); a Lorem ipsum generator (Latin,
     German or English; each text keeps its length, or a new text layer),
     random gradients, Truchet tiles, a maze, shuffle positions, a dot grid.
 
