@@ -22,7 +22,7 @@ try {
   await openWorkspace(page, file);
   const frame = await loadPlugin(page);
   const u = ui(page, frame);
-  await frame.locator(".monaco-editor").waitFor();
+  await frame.locator(".script-editor .monaco-editor").waitFor();
 
   // The panel at its default size, in light.
   const theme = (name) => frame.evaluate((t) => window.postMessage({ type: "theme", content: t }, "*"), name);

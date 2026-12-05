@@ -52,7 +52,7 @@ const stamp = Date.now();
 async function open(file) {
   await openWorkspace(page, file);
   const frame = await loadPlugin(page);
-  await frame.locator(".monaco-editor").waitFor({ timeout: 30_000 });
+  await frame.locator(".script-editor .monaco-editor").waitFor({ timeout: 30_000 });
   await frame.locator(".output").waitFor();
   return { frame, u: ui(page, frame) };
 }
@@ -350,26 +350,56 @@ return penpot.currentPage;`);
 
   // --- the console line under the output ---------------------------------------
   {
-    const line = frame.getByRole("textbox", { name: "Console line" });
+    const box = frame.locator(".console-editor .monaco-editor");
+    const value = async () => (await frame.locator(".console-editor .view-lines").innerText()).replace(/ /g, " ");
+    const runsNow = async () => Number(await frame.locator(".output").getAttribute("data-runs"));
     const enter = async (text) => {
-      const before = Number(await frame.locator(".output").getAttribute("data-runs"));
-      await line.fill(text);
-      await line.press("Enter");
+      const before = await runsNow();
+      await box.click();
+      await page.keyboard.insertText(text);
+      await page.waitForTimeout(400);
+      await page.keyboard.press("Enter");
       await frame.waitForFunction((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before, { timeout: 20_000 });
     };
     const editorBefore = await frame.locator(".script-editor .view-lines").innerText();
-    await enter("const n = 6; n * 7");
+    await enter("const n = 6");
+    await enter("n * 7");
     await enter("_ + 1");
     await enter("1 +");
+    // ⇧↩: a second line, and ↩ runs both.
+    const before = await runsNow();
+    await box.click();
+    await page.keyboard.insertText("const m = 2;");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.insertText("m * n");
+    await page.waitForTimeout(400);
+    await page.keyboard.press("Enter");
+    await frame.waitForFunction((b) => Number(document.querySelector(".output")?.dataset.runs) > b, before, { timeout: 20_000 });
     const body = (await frame.locator(".output-body").innerText()).replace(/\n/g, " | ");
-    await line.press("ArrowUp");
-    const up = await line.inputValue();
-    await line.press("Escape");
+    // Suggestions from the typings: ↩ on a word typed halfway completes it.
+    await page.keyboard.type("penpot.currentP");
+    await frame.locator(".suggest-widget.visible").waitFor({ timeout: 5000 }).catch(() => {});
+    const runsBefore = await runsNow();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    const completed = await value();
+    const ranAnyway = (await runsNow()) !== runsBefore;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    const cleared = await value();
+    // ↑ brings back the two lines (the cursor at their end), ↑ ↑ the line before.
+    await page.keyboard.press("ArrowUp");
+    const up1 = await value();
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    const up2 = await value();
+    await page.keyboard.press("Escape");
     report(
-      /careful/.test(body) && /const n = 6; n \* 7 \| 42/.test(body) && /_ \+ 1 \| 43/.test(body) && /SyntaxError/.test(body)
-        && up === "1 +" && (await frame.locator(".script-editor .view-lines").innerText()) === editorBefore,
-      "console line: its last expression is the result, _ the one before, under the script's output; ↑ brings a line back; the editor stays as it was",
-      body.slice(0, 300),
+      /careful/.test(body) && /n \* 7 \| 42/.test(body) && /_ \+ 1 \| 43/.test(body) && /SyntaxError/.test(body) && /m \* n \| 12/.test(body)
+        && completed === "penpot.currentPage" && !ranAnyway && cleared.trim() === "" && up1 === "const m = 2;\nm * n" && up2 === "1 +"
+        && (await frame.locator(".script-editor .view-lines").innerText()) === editorBefore,
+      "console line: names stay for the next lines, the last expression is the result, _ the one before, ⇧↩ for two lines, ↩ completes a half word, Esc, ↑; the editor stays as it was",
+      { body: body.slice(0, 400), completed, ranAnyway, cleared, up1, up2 },
     );
   }
 
@@ -886,6 +916,76 @@ return JSON.stringify({ sel: penpot.selection.map(x => x.name), ref: !!s.fills[0
         && /colours: 0/.test(r.output) && /tokens: 0/.test(r.output) && /grid: 0/.test(r.output),
       "Design check: colours, tokens, grid, text styles, default names; a click selects; Fix links and applies the token; Snap moves onto the grid",
       { found: found.slice(0, 300), linked, out: out(r) },
+    );
+
+    // Spacing tokens on a flex layout, and the nearest typography by a line's own button.
+    await u.json(`const set = penpot.library.local.tokens.sets.find(s => s.name === "e2e tokens");
+set.addToken({ type: "spacing", name: "e2e.space.s", value: "8" });
+set.addToken({ type: "spacing", name: "e2e.space.m", value: "16" });
+const card = Board({ name: "e2e Flex card", x: 6000, y: 600, width: 240, height: 160, fills: [fill("#ffffff")] });
+const flex = card.addFlexLayout();
+flex.dir = "column";
+flex.rowGap = 8; flex.columnGap = 13;
+flex.topPadding = 16; flex.rightPadding = 16; flex.bottomPadding = 16; flex.leftPadding = 16;
+const t = Text("Hello there", { fontSize: "15" }); t.name = "greeting";
+card.appendChild(t);
+storage.ds.flexCard = card.id;
+penpot.selection = [card];
+return JSON.stringify(1);`);
+    await u.pick("example:design-check");
+    await settings.getByLabel("Only the selection").check();
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 20_000 });
+    win = frame.frameLocator(".sc-window-frame").first();
+    await win.locator(".row").first().waitFor();
+    const spacing = (await win.locator(".list").innerText()).replace(/\n/g, " | ");
+    await win.locator(".row", { hasText: "nearest" }).getByRole("button").click();
+    await win.locator(".list").filter({ hasNotText: "nearest" }).waitFor({ timeout: 10_000 });
+    await win.getByRole("button", { name: /^Fix 2$/ }).click();
+    await win.locator(".list").filter({ hasNotText: "is the token" }).waitFor({ timeout: 10_000 });
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    const flexState = await u.json(`const card = penpot.currentPage.getShapeById(storage.ds.flexCard);
+return JSON.stringify({ tokens: card.tokens, size: penpotUtils.findShapes(s => s.type === "text", card)[0].fontSize });`);
+    report(
+      r.ok && /row gap 8 is the token "e2e.space.s"/.test(spacing) && /top padding, right padding, bottom padding, left padding 16 is the token "e2e.space.m"/.test(spacing)
+        && /column gap 13: no spacing token/.test(spacing) && /15\/400 matches no typography; nearest: "e2e body"/.test(spacing)
+        && flexState.size === "16" && flexState.tokens?.rowGap === "e2e.space.s" && flexState.tokens?.paddingLeft === "e2e.space.m",
+      "Design check: gaps and paddings that match spacing tokens; a text's own button applies the nearest typography",
+      { spacing: spacing.slice(0, 300), flexState },
+    );
+
+    // The accessibility check: contrast against what lies behind, targets, text size.
+    await u.json(`const other = Board({ name: "e2e Other", x: 7400, y: 600, width: 100, height: 100 });
+const icon = Rectangle({ name: "Info", x: 7020, y: 720, width: 16, height: 16, fills: [fill("#3d5afe")] });
+const back = Rectangle({ x: 7020, y: 660, width: 80, height: 20, fills: [fill("#3d5afe")] });
+const label = Text("Sign in", { name: "Sign in", x: 7026, y: 662, fontSize: "14" }); label.fills = [fill("#ffffff")];
+const button = Group({ name: "Button" }, back, label);
+const grey = Text("Light grey hint", { name: "Light grey hint", x: 7020, y: 620, fontSize: "14" }); grey.fills = [fill("#aaaaaa")];
+const tiny = Text("Tiny print", { name: "Tiny print", x: 7020, y: 760, fontSize: "10" }); tiny.fills = [fill("#000000")];
+const screen = Board({ name: "e2e A11y screen", x: 7000, y: 600, width: 300, height: 200, fills: [fill("#ffffff")] }, grey, button, icon, tiny);
+icon.addInteraction("click", { type: "navigate-to", destination: other });
+storage.ds.a11y = screen.id;
+penpot.selection = [screen];
+return JSON.stringify(1);`);
+    await u.pick("example:a11y-check");
+    await settings.getByLabel("Only the selection").check();
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 20_000 });
+    win = frame.frameLocator(".sc-window-frame").first();
+    await win.locator(".row").first().waitFor();
+    const a11y = (await win.locator("body").innerText()).replace(/\n/g, " | ");
+    await win.getByRole("button", { name: /^Select all/ }).click();
+    await page.waitForTimeout(400);
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    const a11ySel = await u.json(`return JSON.stringify(penpot.selection.map(s => s.name).sort());`);
+    report(
+      r.ok && /Light grey hint \| #aaaaaa on #ffffff: 2.32:1, needs 4.5:1/.test(a11y) && !/Sign in \| #ffffff/.test(a11y)
+        && /Button \| 80 × 20, smaller than 24 × 24/.test(a11y) && /Info \| 16 × 16, smaller than 24 × 24 \(has an interaction\)/.test(a11y)
+        && /Tiny print \| 10 px, smaller than 12 px/.test(a11y) && a11ySel.join() === "Button,Info,Light grey hint,Tiny print",
+      "Accessibility check: contrast against what lies behind the text, small targets, small text; Select all",
+      { a11y: a11y.slice(0, 400), a11ySel },
     );
 
     // The wireframe swap, on the selected wireframe, with a pair in "Map".

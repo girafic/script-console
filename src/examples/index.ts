@@ -73,14 +73,18 @@ async function openPage(page) {
 const designCheck = `// Checks the open page, or the selected layers, the way a design system
 // would, and lists what it finds in a window. Click a line to select that
 // layer and zoom to it. It looks for:
-// - colours from no library (fills and strokes), and colours and corner
-//   radii that match a design token of an active set but don't use it;
+// - colours from no library (fills and strokes), and colours, corner radii,
+//   gaps and paddings that match a design token of an active set but don't
+//   use it;
 // - positions and sizes off the grid, measured from the board they are in
 //   ("Grid" 1: not on whole pixels);
-// - text whose font, size and weight match no typography of a library;
+// - text whose font, size and weight match no typography of a library,
+//   with the nearest one;
 // - layers that still have a name Penpot gave them, like "Rectangle 12".
 // "Fix" links the colours that match a library colour and applies the
-// tokens that match; "Snap" moves and sizes the layers onto the grid.
+// tokens that match; "Snap" moves and sizes the layers onto the grid. Each
+// line has its own button too; the nearest typography is only given that
+// way, one text at a time, since it changes how the text looks.
 // Layers inside component copies are left out: their main is checked.
 // It changes nothing unless you click one of those buttons.
 const GRID = param("Grid (px)", 8, { min: 1, max: 32, step: 1 });
@@ -99,8 +103,19 @@ for (const library of libraries) {
   for (const c of library.colors) if (c.color) libraryColours.set(colourKey(c.color, c.opacity), c);
 }
 const typographies = libraries.flatMap(library => library.typographies);
+const typographiesById = new Map(typographies.map(t => [t.id, t]));
+// The library typography closest to a text: the same font first, then the
+// nearest size, then the nearest weight.
+const nearestTypography = (family, size, weight) => {
+  let best = null, score = Infinity;
+  for (const t of typographies) {
+    const d = (t.fontFamily === family ? 0 : 1000) + Math.abs(Number(t.fontSize) - Number(size)) * 10 + Math.abs(Number(t.fontWeight) - Number(weight)) / 100;
+    if (d < score) [best, score] = [t, d];
+  }
+  return best;
+};
 const named = c => (c.path ? \`\${c.path} / \${c.name}\` : c.name);
-// The tokens of the active sets: colours by value, radii by number.
+// The tokens of the active sets: colours by value, radii and spacing by number.
 const tokens = (() => {
   try {
     return penpot.library.local.tokens.sets.filter(set => set.active).flatMap(set => set.tokens);
@@ -110,10 +125,12 @@ const tokens = (() => {
 })();
 const colourTokens = new Map();
 const radiusTokens = new Map();
+const spacingTokens = new Map();
 for (const t of tokens) {
   const v = t.resolvedValue;
   if (t.type === "color" && typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v)) colourTokens.set(v.toLowerCase(), t);
   if (t.type === "borderRadius" && typeof v === "number") radiusTokens.set(v, t);
+  if (t.type === "spacing" && typeof v === "number") spacingTokens.set(v, t);
 }
 const tokensById = new Map(tokens.map(t => [t.id, t]));
 const DEFAULT_NAME = /^(rectangle|ellipse|board|group|path|image|text|union|difference|intersection|exclude|flatten|line|arrow|curve|polygon|star|svg)(\\s*\\d+)?$/i;
@@ -140,6 +157,13 @@ const plain = hex => IGNORE_BW && /^#(000000|ffffff|000|fff)$/i.test(hex ?? "");
 const onGrid = v => (GRID <= 1 ? Math.round(v) : Math.round(v / GRID) * GRID);
 const offGrid = v => Math.abs(v - onGrid(v)) > (GRID <= 1 ? 0.01 : 0.001);
 const short = v => String(Math.round(v * 100) / 100);
+
+// A layout's spacing, the token property for it, and its name here.
+const SPACING = [
+  ["rowGap", "rowGap", "row gap"], ["columnGap", "columnGap", "column gap"],
+  ["topPadding", "paddingTop", "top padding"], ["rightPadding", "paddingRight", "right padding"],
+  ["bottomPadding", "paddingBottom", "bottom padding"], ["leftPadding", "paddingLeft", "left padding"],
+];
 
 function check() {
   const findings = [];
@@ -169,6 +193,23 @@ function check() {
       add("token", s, token ? \`radius \${s.borderRadius} is the token "\${token.name}", but doesn't use it\` : \`radius \${s.borderRadius} matches no token\`,
         token ? { token: token.id, props: ["borderRadiusTopLeft", "borderRadiusTopRight", "borderRadiusBottomRight", "borderRadiusBottomLeft"] } : null);
     }
+    // Gaps and paddings of a flex or grid layout.
+    const layout = s.type === "board" ? (s.flex ?? s.grid) : null;
+    if (CHECK_TOKENS && spacingTokens.size > 0 && layout) {
+      const byToken = new Map();
+      const loose = [];
+      for (const [key, prop, label] of SPACING) {
+        const v = layout[key];
+        if (!(v > 0) || applied[prop]) continue;
+        const token = spacingTokens.get(v);
+        if (!token) loose.push(\`\${label} \${v}\`);
+        else byToken.set(token, [...(byToken.get(token) ?? []), [prop, label, v]]);
+      }
+      for (const [token, list] of byToken) {
+        add("token", s, \`\${list.map(([, label]) => label).join(", ")} \${list[0][2]} is the token "\${token.name}", but doesn't use it\`, { token: token.id, props: list.map(([prop]) => prop) });
+      }
+      if (loose.length > 0) add("token", s, \`\${loose.join(", ")}: no spacing token has \${loose.length === 1 ? "this value" : "these values"}\`);
+    }
     if (CHECK_GRID && s.type !== "group" && s.type !== "path" && s.rotation % 90 === 0) {
       const board = boardOf(s);
       const ox = board?.x ?? 0, oy = board?.y ?? 0;
@@ -186,7 +227,9 @@ function check() {
       if ([fontFamily, fontSize, fontWeight].includes("mixed")) {
         add("text", s, "several styles in one text");
       } else if (!typographies.some(t => t.fontFamily === fontFamily && String(t.fontSize) === String(fontSize) && String(t.fontWeight) === String(fontWeight))) {
-        add("text", s, \`\${fontFamily} \${fontSize}/\${fontWeight} matches no typography\`);
+        const near = nearestTypography(fontFamily, fontSize, fontWeight);
+        add("text", s, \`\${fontFamily} \${fontSize}/\${fontWeight} matches no typography\${near ? \`; nearest: "\${named(near)}", \${near.fontFamily} \${near.fontSize}/\${near.fontWeight}\` : ""}\`,
+          near ? { typography: near.id, one: true } : null);
       }
     }
     if (CHECK_NAMES && DEFAULT_NAME.test(s.name.trim())) add("name", s, \`still named "\${s.name}"\`);
@@ -201,7 +244,12 @@ function fix(findings) {
   for (const f of findings) {
     const shape = f.fix && penpot.currentPage.getShapeById(f.id);
     if (!shape) continue;
-    if (f.fix.token) {
+    if (f.fix.typography) {
+      const typography = typographiesById.get(f.fix.typography);
+      if (!typography) continue;
+      typography.applyToText(shape);
+      fixed++;
+    } else if (f.fix.token) {
       const token = tokensById.get(f.fix.token);
       if (!token) continue;
       token.applyToShapes([shape], f.fix.props);
@@ -263,13 +311,15 @@ const win = createWindow({ title: \`Design check · \${findings.length} found\`,
     .row small { display: block; opacity: .7; }
     .note { padding: 8px 12px; opacity: .7; }
     button { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    .row button { float: right; margin-left: 8px; padding: 2px 8px; font-size: 11px; background: transparent; color: inherit; border-color: #8f9da388; }
+    .row button:hover { border-color: #6911d4; }
   \`));
   const TITLES = { colour: "Colours", token: "Tokens", grid: "Grid", text: "Text styles", name: "Default names" };
   const top = el("div", { class: "top" });
   const list = el("div", { class: "list" });
   w.document.body.append(top, list);
   const show = ({ findings, notes }) => {
-    const fixable = findings.filter(f => f.fix && !f.fix.snap).length;
+    const fixable = findings.filter(f => f.fix && !f.fix.snap && !f.fix.one).length;
     const snappable = findings.filter(f => f.fix?.snap).length;
     top.replaceChildren(el("span", null, findings.length === 0 ? "Nothing left." : \`\${findings.length} found. Click one to select it.\`));
     if (fixable > 0) top.append(el("button", { onclick: () => w.send({ fix: true }) }, \`Fix \${fixable}\`));
@@ -279,12 +329,17 @@ const win = createWindow({ title: \`Design check · \${findings.length} found\`,
       const some = findings.filter(f => f.kind === kind);
       if (some.length === 0) continue;
       list.append(el("h3", null, \`\${TITLES[kind]} (\${some.length})\`),
-        ...some.map(f => el("div", { class: "row", onclick: () => w.send({ select: f.id }) }, el("b", null, f.name), el("small", null, f.detail))));
+        ...some.map(f => {
+          const own = !f.fix ? [] : [el("button", { onclick: e => { e.stopPropagation(); w.send({ one: f.i }); } },
+            f.fix.snap ? "Snap" : f.fix.typography ? "Use it" : f.fix.token ? "Use the token" : "Link")];
+          return el("div", { class: "row", onclick: () => w.send({ select: f.id }) }, ...own, el("b", null, f.name), el("small", null, f.detail));
+        }));
     }
   };
   w.onmessage = ({ data }) => show(data);
 });
-win.send({ findings, notes });
+const refresh = () => win.send({ findings: findings.map((f, i) => ({ ...f, i })), notes });
+refresh();
 win.onmessage = ({ data }) => {
   if (data.select) {
     const shape = penpot.currentPage.getShapeById(data.select);
@@ -293,11 +348,21 @@ win.onmessage = ({ data }) => {
       viewport.focus(shape);
     }
   }
+  if (data.one !== undefined) {
+    const f = findings[data.one];
+    if (f?.fix) {
+      if (f.fix.snap) snap([f]);
+      else fix([f]);
+      print(\`\${f.name}: \${f.fix.snap ? "snapped to the grid" : f.fix.typography ? \`"\${named(typographiesById.get(f.fix.typography))}" applied\` : f.fix.token ? "token applied" : "colour linked"}\`);
+    }
+    findings = check();
+    refresh();
+  }
   if (data.fix || data.snap) {
-    const done = data.fix ? fix(findings) : snap(findings);
+    const done = data.fix ? fix(findings.filter(f => !f.fix?.one)) : snap(findings);
     print(data.fix ? \`Fixed \${done}: library colours linked, tokens applied.\` : \`Snapped \${done} to the grid.\`);
     findings = check();
-    win.send({ findings, notes });
+    refresh();
   }
 };
 await win;
@@ -757,6 +822,152 @@ await win;
 return { interactions: count("link"), flows: count("flow"), unreachable: count("orphan") };
 `;
 
+const a11yCheck = `// Checks the open page, or the selected layers, for three things people
+// often trip over, and lists them in a window (click one to select it):
+// - text contrast against what is behind it (WCAG 1.4.3: 4.5:1, or 3:1 for
+//   large text: 24 px, or 18.66 px bold);
+// - targets smaller than the size you choose: layers with a prototype
+//   interaction, and layers named like controls (button, link, checkbox,
+//   toggle, tab, input …). WCAG 2.2 asks for 24 × 24 px at least (2.5.8),
+//   44 × 44 px is the stricter level (2.5.5) and Apple's guideline;
+// - text smaller than the size you choose.
+// It changes nothing.
+const ONLY_SELECTION = param("Only the selection", false);
+const TARGET = param("Smallest target", "24 px (WCAG AA)", { choices: ["24 px (WCAG AA)", "44 px (WCAG AAA, Apple)", "48 px (Material)"] });
+const MIN_TEXT = param("Smallest text (px)", 12, { min: 8, max: 20, step: 1 });
+const CHECK_CONTRAST = param("Contrast", true);
+const CHECK_TARGETS = param("Targets", true);
+const CHECK_TEXT = param("Text size", true);
+const MIN_TARGET = parseInt(TARGET, 10);
+const CONTROL = /\\b(button|btn|link|icon[ -]?button|checkbox|check box|radio|switch|toggle|tab|chip|input|field|text ?field|select|dropdown|menu ?item|close|nav ?item)\\b/i;
+
+const root = penpot.currentPage.root;
+const scope = ONLY_SELECTION ? selection() : [root];
+if (scope.length === 0) return "Select the layers to check, or switch \\"Only the selection\\" off.";
+const layers = [...new Map(scope.flatMap(s => [s, ...penpotUtils.findShapes(() => true, s)]).map(s => [s.id, s])).values()]
+  .filter(s => s.id !== root.id && !hiddenUp(s));
+
+const problems = [];
+const add = (kind, s, detail) => problems.push({ kind, id: s.id, name: s.name, detail });
+
+if (CHECK_CONTRAST || CHECK_TEXT) {
+  for (const t of layers.filter(s => s.type === "text")) {
+    const size = parseFloat(t.fontSize);
+    if (CHECK_TEXT && size < MIN_TEXT) add("text", t, \`\${size} px, smaller than \${MIN_TEXT} px\`);
+    if (!CHECK_CONTRAST) continue;
+    const colour = solid(t.fills);
+    if (!colour) continue;
+    const behind = background(t);
+    const ratio = contrast(colour, behind);
+    const large = (size || 14) >= 24 || ((size || 14) >= 18.66 && Number(t.fontWeight) >= 700);
+    const need = large ? 3 : 4.5;
+    if (ratio < need) add("contrast", t, \`\${colour} on \${behind}: \${ratio.toFixed(2)}:1, \${large ? "large text " : ""}needs \${need}:1\`);
+  }
+}
+
+if (CHECK_TARGETS) {
+  const isTarget = s => (s.interactions?.length ?? 0) > 0 || (s.type !== "text" && CONTROL.test(s.name));
+  for (const s of layers) {
+    if (!isTarget(s)) continue;
+    // A target inside another target counts as part of it.
+    let inner = false;
+    for (let p = s.parent; p && p.id !== root.id; p = p.parent) if (isTarget(p)) inner = true;
+    if (inner) continue;
+    const w = Math.round(s.width), h = Math.round(s.height);
+    if (w < MIN_TARGET || h < MIN_TARGET) {
+      add("target", s, \`\${w} × \${h}, smaller than \${MIN_TARGET} × \${MIN_TARGET}\${(s.interactions?.length ?? 0) > 0 ? " (has an interaction)" : ""}\`);
+    }
+  }
+}
+
+const count = kind => problems.filter(p => p.kind === kind).length;
+print(\`Contrast \${count("contrast")}, targets \${count("target")}, text size \${count("text")}\`);
+if (problems.length === 0) return "Nothing found.";
+
+const win = createWindow({ title: \`Accessibility check · \${problems.length} found\`, width: 460, height: 540 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; overflow: auto; padding: 0 6px 12px; }
+    .top { display: flex; gap: 8px; align-items: center; padding: 10px 8px 2px; }
+    .top span { flex: 1; opacity: .75; }
+    button { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 14px 8px 4px; }
+    .row { padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+    .row:hover { background: #8f9da333; }
+    .row b { font-weight: 600; }
+    .row small { display: block; opacity: .7; }
+  \`));
+  w.onmessage = ({ data: problems }) => {
+    const TITLES = { contrast: "Contrast", target: "Targets", text: "Text size" };
+    w.document.body.append(el("div", { class: "top" },
+      el("span", null, "Click one to select it."),
+      el("button", { onclick: () => w.send({ all: true }) }, \`Select all \${problems.length}\`)));
+    for (const kind of Object.keys(TITLES)) {
+      const some = problems.filter(p => p.kind === kind);
+      if (some.length === 0) continue;
+      w.document.body.append(el("h3", null, \`\${TITLES[kind]} (\${some.length})\`),
+        ...some.map(p => el("div", { class: "row", onclick: () => w.send({ select: p.id }) }, el("b", null, p.name), el("small", null, p.detail))));
+    }
+  };
+});
+win.send(problems);
+win.onmessage = ({ data }) => {
+  const shapes = (data.all ? problems.map(p => p.id) : [data.select]).map(id => penpot.currentPage.getShapeById(id)).filter(Boolean);
+  if (shapes.length === 0) return;
+  penpot.selection = shapes;
+  viewport.focus(shapes);
+};
+await win;
+return { contrast: count("contrast"), targets: count("target"), textSize: count("text") };
+
+function hiddenUp(s) {
+  for (let p = s; p && p.id !== root.id; p = p.parent) if (p.hidden) return true;
+  return false;
+}
+
+function solid(fills) {
+  if (!Array.isArray(fills)) return null;
+  const fill = fills.find(f => f.fillColor && !f.fillImage && (f.fillOpacity ?? 1) > 0.5);
+  return fill ? fill.fillColor.toLowerCase() : null;
+}
+
+// What is behind the text: the closest layer below it (in the same parent,
+// then further up) that covers its middle and has a solid fill.
+function background(shape) {
+  const mx = shape.x + shape.width / 2, my = shape.y + shape.height / 2;
+  const covers = k => !k.hidden && k.x <= mx && mx <= k.x + k.width && k.y <= my && my <= k.y + k.height;
+  let node = shape;
+  for (let p = shape.parent; p; node = p, p = p.parent) {
+    const kids = p.children ?? [];
+    for (let i = kids.findIndex(k => k.id === node.id) - 1; i >= 0; i--) {
+      const k = kids[i];
+      if (k.type === "text" || !covers(k)) continue;
+      const colour = k.type === "group" ? null : solid(k.fills);
+      if (colour) return colour;
+    }
+    if (p.id === root.id) break;
+    const own = p.type === "group" ? null : solid(p.fills);
+    if (own) return own;
+  }
+  return "#ffffff";
+}
+
+function contrast(a, b) {
+  const la = luminance(a);
+  const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function luminance(hex) {
+  const n = parseInt(hex.slice(1, 7), 16);
+  const [r, g, b] = [n >> 16, (n >> 8) & 255, n & 255].map(v => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -852,9 +1063,10 @@ How it works
 • print() and console.log() show their values below, and next to
   the line that wrote them.
 • \`return\` a value to see it below as a tree.
-• The console line under the output runs one line on its own, e.g.
-  selection().map(s => s.name); ↑ brings back earlier lines, and _ is
-  what the last run returned.
+• The console line under the output runs a line on its own, e.g.
+  selection().map(s => s.name). What it declares stays for the next line,
+  _ is what the last run returned, ↑ brings back earlier lines and ⇧↩
+  starts a new one.
 • \`await\` works at the top level. Ask with await confirm("…") or
   await prompt("…").
 • Code templates: type forsel, forpages, forfind, param, confirm, onsel,
@@ -4407,6 +4619,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:csv-merge", name: "Fill a template from a CSV table", group: "Penpot", lang: "js", code: csvMerge },
   { id: "example:wireframe-swap", name: "Turn a wireframe into library components", group: "Penpot", lang: "js", code: wireframeSwap },
   { id: "example:prototype-check", name: "Check the prototype: links that go nowhere", group: "Penpot", lang: "js", code: prototypeCheck },
+  { id: "example:a11y-check", name: "Check accessibility: contrast, target and text size", group: "Penpot", lang: "js", code: a11yCheck },
   { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
   { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
   { id: "example:console", name: "The console", group: "Basics", lang: "js", code: consoleExample },

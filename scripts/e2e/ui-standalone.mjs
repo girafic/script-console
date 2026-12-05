@@ -48,7 +48,7 @@ async function answer(fields) {
 
 try {
   await page.goto(`${PLUGIN_URL}/?theme=dark`);
-  await page.locator(".monaco-editor").waitFor({ timeout: 20_000 });
+  await page.locator(".script-editor .monaco-editor").waitFor({ timeout: 20_000 });
   await page.locator(".offline").waitFor({ timeout: 5_000 });
   report(true, "the editor loads and says it is not connected outside Penpot");
   report(
@@ -107,7 +107,7 @@ try {
   await page.getByRole("radio", { name: "TS" }).click();
   await setCode("interface P { n: number }\nconst p: P = { n: 2 };\nawait 0;\nreturn p.n as number;");
   await page.waitForTimeout(800);
-  const markers = await page.locator(".monaco-editor .squiggly-error").count();
+  const markers = await page.locator(".script-editor .squiggly-error").count();
   report(markers === 0, "top-level return and await are not flagged in TS", markers);
   await page.getByRole("button", { name: /^Run/ }).click();
   await page.waitForTimeout(800);
@@ -262,7 +262,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 109,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 110,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
@@ -563,7 +563,7 @@ return [keep, all, n, c, s];`);
     { before: Math.round(widthBefore), dragged: Math.round(dragged), keyed: Math.round(keyed) },
   );
   await page.reload();
-  await page.locator(".monaco-editor").waitFor({ timeout: 20_000 });
+  await page.locator(".script-editor .monaco-editor").waitFor({ timeout: 20_000 });
   await side.waitFor({ timeout: 5_000 });
   report(Math.abs((await side.boundingBox()).width - keyed) <= 1, "the width is kept for next time", Math.round((await side.boundingBox()).width));
   await page.getByRole("button", { name: /^Menu/ }).click();
@@ -611,7 +611,7 @@ return [keep, all, n, c, s];`);
   report(link.startsWith(`${PLUGIN_URL}/#s=`), "Copy share link puts a link with the script in it on the clipboard", link.slice(0, 60));
   const viewer = await context.newPage();
   await viewer.goto(link);
-  await viewer.locator(".monaco-editor").waitFor({ timeout: 20_000 });
+  await viewer.locator(".script-editor .monaco-editor").waitFor({ timeout: 20_000 });
   await viewer.locator(".notice").waitFor({ timeout: 5_000 });
   const opened = [
     await viewer.locator("#script-name").inputValue(),

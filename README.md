@@ -50,12 +50,15 @@ change that once took an AI session is a script you can keep, rerun and share.
   show their message and the line in your script; click it to jump there.
   Syntax errors are marked before anything runs. *Copy result* copies the
   value as JSON.
-- **Console line** (under the output): type one line of JavaScript and
+- **Console line** (under the output): type a line of JavaScript and
   press ↩. It runs on its own, the editor stays as it is, and its last
   expression is the result (`selection().map(s => s.name)`), shown under
-  what ran before, as in a browser's console. ↑ and ↓ bring back earlier
-  lines (kept in this browser); `_` is what the last run returned, so
-  `selection()` and then `_.length` work.
+  what ran before, as in a browser's console. What a line declares stays
+  for the next ones (`const s = selection()`, then `s.length`), and `_` is
+  what the last run returned. It suggests as the editor does (`penpot.`),
+  plus the names earlier lines declared; ↩ on a word typed halfway
+  completes it first. ⇧↩ starts a new line; ↑ and ↓ bring back earlier
+  lines (kept in this browser); Esc clears it.
 - **My scripts**: save scripts by name (⌘S), start a new one with **+**.
   A name like `Brand / Swap colours` files the script in a folder *Brand*;
   the comment a script starts with is its description (a tooltip in the
@@ -95,15 +98,18 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 109 in eight groups:
+- **Examples**, 110 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (35): check the design (colours from no library, colours and
-    radii that match a design token but don't use it, off-grid values, text
-    without a library typography, default layer names) in a window that
-    selects what it found, links matching colours, applies the tokens and
-    snaps layers onto the grid; check the prototype (interactions that lead
-    to a board that is gone or hidden, flows that start there, boards
-    nobody reaches); where
+  - *Penpot* (36): check the design (colours from no library; colours,
+    radii, gaps and paddings that match a design token but don't use it;
+    off-grid values; text without a library typography, with the nearest
+    one; default layer names) in a window that selects what it found, links
+    matching colours, applies the tokens and the nearest typography, and
+    snaps layers onto the grid, all at once or one by one; check
+    accessibility (text contrast against what lies behind it, targets
+    smaller than 24, 44 or 48 px, text that is too small); check the
+    prototype (interactions that lead to a board that is gone or hidden,
+    flows that start there, boards nobody reaches); where
     each component is used, and swap one for another; fill a template from
     a CSV table (texts, pictures, colours); turn a wireframe into library
     components by layer names; create shapes; rename the selection; list or hide boards

@@ -5,14 +5,26 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { addLine, lineScript } from "./repl";
+import { readFileSync } from "node:fs";
+import { addLine, lineScript, VARS } from "./repl";
 
-const run = async (line: string, globals: Record<string, unknown> = {}) => {
-  const out = lineScript(line);
-  if ("error" in out) throw new Error(out.error);
-  const fn = new Function(...Object.keys(globals), `return (async () => {\n${out.code}\n})();`);
-  return fn(...Object.values(globals));
-};
+/** A console session: the names and the object they live in, as in the panel and sandbox. */
+function session(globals: Record<string, unknown> = {}) {
+  const vars: Record<string, unknown> = {};
+  let known: string[] = [];
+  return {
+    vars,
+    async run(line: string) {
+      const out = lineScript(line, known);
+      if ("error" in out) throw new Error(out.error);
+      known = [...new Set([...known, ...out.names])];
+      const all = { ...globals, [VARS]: vars };
+      const fn = new Function(...Object.keys(all), `"use strict"; return (async () => {\n${out.code}\n})();`);
+      return fn(...Object.values(all));
+    },
+  };
+}
+const run = (line: string, globals?: Record<string, unknown>) => session(globals).run(line);
 
 describe("lineScript", () => {
   it("returns the value of an expression", async () => {
@@ -49,6 +61,46 @@ describe("lineScript", () => {
 
   it("says why a line does not parse", () => {
     expect(lineScript("1 +")).toEqual({ error: expect.stringMatching(/^Unexpected token$/) });
+  });
+
+  it("keeps what a line declares for the next lines", async () => {
+    const s = session();
+    await s.run("const n = 6");
+    expect(await s.run("n * 7")).toBe(42);
+    await s.run("let { a, b: [c], ...rest } = { a: 1, b: [2], d: 3 }");
+    expect(await s.run("[a, c, rest]")).toEqual([1, 2, { d: 3 }]);
+    await s.run("function twice(x) { return 2 * x }");
+    expect(await s.run("twice(n)")).toBe(12);
+    await s.run("class Box { constructor(v) { this.v = v } }");
+    expect(await s.run("new Box(n).v")).toBe(6);
+  });
+
+  it("lets a later line change or declare a name again", async () => {
+    const s = session();
+    await s.run("const n = 1");
+    await s.run("n = n + 1");
+    expect(await s.run("n")).toBe(2);
+    await s.run("const n = 10");
+    expect(await s.run("n")).toBe(10);
+    await s.run("let n");
+    expect(await s.run("n")).toBeUndefined();
+  });
+
+  it("keeps a name set before a line failed", async () => {
+    const s = session();
+    await expect(s.run("const a = 1; throw new Error('no')")).rejects.toThrow("no");
+    expect(await s.run("a")).toBe(1);
+  });
+
+  it("names declarations, not names inside blocks", () => {
+    const out = lineScript("const a = 1; { const inner = 2 } for (let i = 0; i < 1; i++) {} var [b, , c = 3] = []");
+    expect("names" in out && out.names).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("the sandbox", () => {
+  it("keeps the console's names under the same name", () => {
+    expect(readFileSync(new URL("../sandbox/runner.ts", import.meta.url), "utf8")).toContain(`${VARS}: this.consoleVars`);
   });
 });
 

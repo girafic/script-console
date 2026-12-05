@@ -130,6 +130,8 @@ export class ScriptRunner {
   private askSeq = 0;
   /** What the last run returned (not undefined): `_` in the next run. */
   private lastValue: unknown = undefined;
+  /** What console lines declared, for the next lines (editor/repl.ts). */
+  private readonly consoleVars: Record<string, unknown> = {};
   private readonly workers: WorkerBroker | null;
 
   /**
@@ -272,6 +274,8 @@ export class ScriptRunner {
       ...state.live.globals(),
       // The last result, as in a browser's console (for the console line).
       _: this.lastValue,
+      // What console lines declared (VARS in editor/repl.ts, the same name).
+      __consoleVars: this.consoleVars,
       [TICK]: () => this.check(state),
     };
   }

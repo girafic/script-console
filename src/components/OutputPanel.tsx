@@ -6,7 +6,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Ask, ChangeReport, LogEntry, SNode } from "../protocol";
-import { addLine, loadLines } from "../editor/repl";
+import type { monaco } from "../editor/monaco";
+import { ConsoleLine } from "./ConsoleLine";
 
 /** A slider a running script reads (slider()). */
 export interface SliderInput {
@@ -82,6 +83,10 @@ interface Props {
   runningLine: string | null;
   /** Runs a console line; false when it could not start. */
   onLine: (line: string) => boolean;
+  /** The editor's font size and suggestion settings, for the console line. */
+  lineOptions: monaco.editor.IEditorOptions;
+  /** The names console lines declared, for its suggestions. */
+  lineNames: () => string[];
 }
 
 export function OutputPanel({
@@ -107,6 +112,8 @@ export function OutputPanel({
   earlier,
   runningLine,
   onLine,
+  lineOptions,
+  lineNames,
 }: Props) {
   const body = useRef<HTMLDivElement>(null);
   // Keep the newest live line and a question in view, and a console line's
@@ -176,7 +183,7 @@ export function OutputPanel({
         )}
         {run && !running && <RunBody run={run} onJump={onJump} onSelect={onSelect} />}
       </div>
-      <ConsoleLine running={running} onLine={onLine} />
+      <ConsoleLine running={running} onLine={onLine} options={lineOptions} names={lineNames} />
     </section>
   );
 }
@@ -221,69 +228,6 @@ function LineEcho({ line }: { line: string }) {
         ›
       </span>
       <span className="log-text">{line}</span>
-    </div>
-  );
-}
-
-/**
- * One line of JavaScript under the output, run with ↩ without touching the
- * editor. ↑ and ↓ go through the lines typed before (kept in this browser).
- */
-function ConsoleLine({ running, onLine }: { running: boolean; onLine: Props["onLine"] }) {
-  const [text, setText] = useState("");
-  const lines = useRef<string[]>(loadLines());
-  /** Where ↑/↓ are in `lines`; lines.length is the line being typed. */
-  const at = useRef(lines.current.length);
-  /** What was typed before ↑, to come back to with ↓. */
-  const draft = useRef("");
-  const go = (to: number) => {
-    if (to < 0 || to > lines.current.length) return;
-    if (at.current === lines.current.length) draft.current = text;
-    at.current = to;
-    setText(to === lines.current.length ? draft.current : lines.current[to]);
-  };
-  return (
-    <div className={running ? "console-line running" : "console-line"}>
-      <span className="console-prompt" aria-hidden="true">
-        ›
-      </span>
-      <input
-        type="text"
-        className="console-input"
-        aria-label="Console line"
-        placeholder="One line of JavaScript · ↩ runs it · ↑ earlier lines · _ is the last result"
-        spellCheck={false}
-        autoComplete="off"
-        autoCapitalize="off"
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          at.current = lines.current.length;
-        }}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
-          if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-            e.preventDefault();
-            const line = text.trim();
-            if (!line || !onLine(line)) return;
-            lines.current = addLine(lines.current, line);
-            at.current = lines.current.length;
-            draft.current = "";
-            setText("");
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            go(at.current - 1);
-          } else if (e.key === "ArrowDown") {
-            e.preventDefault();
-            go(at.current + 1);
-          } else if (e.key === "Escape" && text) {
-            e.preventDefault();
-            e.stopPropagation();
-            setText("");
-            at.current = lines.current.length;
-          }
-        }}
-      />
     </div>
   );
 }

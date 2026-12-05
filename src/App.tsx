@@ -182,6 +182,9 @@ export default function App() {
   /** Runs above the last one: what ran before the console lines. */
   const [earlier, setEarlier] = useState<RunView[]>([]);
   const [runningLine, setRunningLine] = useState<string | null>(null);
+  /** The names console lines declared: each line gets them back (editor/repl.ts). */
+  const consoleNames = useRef<string[]>([]);
+  const lineNames = useCallback(() => consoleNames.current, []);
   /** Code a script asked to open (openInEditor), waiting for its run to end. */
   const openAfterRun = useRef<{ name: string; lang: Lang; code: string } | null>(null);
   const openAfterRunNow = useRef<() => void>(() => {});
@@ -574,7 +577,7 @@ export default function App() {
   const runLine = useCallback(
     (line: string): boolean => {
       if (pending.current || !connected) return false;
-      const out = lineScript(line);
+      const out = lineScript(line, consoleNames.current);
       // What ran before stays above, the new line goes under it.
       const before = past ? null : run;
       if (before) setEarlier((list) => [...list, before].slice(-30));
@@ -584,6 +587,7 @@ export default function App() {
         setRuns((n) => n + 1);
         return true;
       }
+      consoleNames.current = [...new Set([...consoleNames.current, ...out.names])];
       const runId = ++runSeq.current;
       const compiled: Compiled = { code: out.code, map: null };
       const { code, insertions } = instrument(out.code);
@@ -1228,6 +1232,8 @@ export default function App() {
             earlier={past ? [] : earlier}
             runningLine={runningLine}
             onLine={runLine}
+            lineOptions={viewOptions}
+            lineNames={lineNames}
           />
         }
       />

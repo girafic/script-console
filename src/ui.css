@@ -723,7 +723,7 @@ button.api.active {
 
 .console-line {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   padding: 0 8px;
   border-top: 1px solid var(--line);
@@ -734,6 +734,8 @@ button.api.active {
 .console-prompt {
   flex: 0 0 10px;
   font-weight: 700;
+  line-height: 18px;
+  padding-top: 5px;
   color: var(--accent-primary);
 }
 
@@ -741,20 +743,11 @@ button.api.active {
   opacity: 0.4;
 }
 
-.console-input {
+/* A small Monaco editor (components/ConsoleLine.tsx); its height follows its lines. */
+.console-editor {
   flex: 1;
   min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--foreground-primary);
-  font: inherit;
-  padding: 6px 0;
-}
-
-.console-input::placeholder {
-  color: var(--foreground-secondary);
-  opacity: 0.7;
+  height: 28px;
 }
 
 /* --- value tree ------------------------------------------------------------ */
