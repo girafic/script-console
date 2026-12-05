@@ -455,6 +455,9 @@ return JSON.stringify(penpot.selection.length);`;
     "example:export-layers": select("loopFace"),
     "example:svgo": select("loopFace"),
     "example:vectorize": select("loopFace"),
+    // A harmless selection: the wireframe swap must not replace the test file's layers.
+    "example:wireframe-swap": select("loopFace"),
+    "example:csv-merge": select("loopFace"),
     "example:voronoi": select(),
     "example:gradients": select("loopA", "loopC"),
     "example:shuffle": select("loopA", "loopB", "loopC"),
@@ -794,6 +797,135 @@ return JSON.stringify({ removeDimensions: s?.plugins?.removeDimensions, outline:
       "SVGO window: Text as paths leaves no <text> in the SVG",
       svgoMarkup.slice(0, 120),
     );
+  }
+
+  // --- design system tools: design check, wireframe swap, component usage, CSV merge -------
+  {
+    const settings = frame.getByRole("group", { name: "Script settings" });
+    const closeWindow = () => frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+    const out = (x) => x.output.replace(/\n/g, " | ").slice(0, 200);
+    await u.json(`const lib = penpot.library.local;
+const blue = lib.createColor(); blue.name = "e2e blue"; blue.color = "#1971c3"; blue.opacity = 1;
+const body = lib.createTypography(); body.name = "e2e body"; body.fontId = "sourcesanspro"; body.fontFamily = "sourcesanspro";
+body.fontVariantId = "regular"; body.fontSize = "16"; body.fontWeight = "400";
+const button = lib.createComponent([Board({ name: "e2e Button", x: 7000, y: 1000, width: 120, height: 40 }, Text("Button", { x: 7010, y: 1010, fontSize: "16" }))]);
+button.name = "e2e Button";
+const card = lib.createComponent([Rectangle({ name: "e2e Card", x: 7200, y: 1000, width: 160, height: 100 })]); card.name = "e2e Card";
+const c1 = button.instance(); c1.x = 7000; c1.y = 1100;
+const screen = Board({ name: "e2e Screen", x: 6000, y: 0, width: 400, height: 304, fills: [fill("#ffffff")] },
+  Rectangle({ name: "Rectangle 12", x: 6013, y: 16, width: 120, height: 40, fills: [fill("#1971c3")] }),
+  Ellipse({ name: "Dot", x: 6200, y: 16, width: 40, height: 40, fills: [fill("#123456")] }),
+  Text("Hello", { x: 6016, y: 80, fontSize: "15" }));
+const wfButton = Group({ name: "e2e Button" }, Rectangle({ x: 6510, y: 110, width: 140, height: 44 }), Text("Sign in", { x: 6520, y: 120, fontSize: "14" }));
+const wf = Board({ name: "e2e Wireframe", x: 6500, y: 0, width: 300, height: 300 }, wfButton, Rectangle({ name: "field", x: 6510, y: 20, width: 200, height: 60 }));
+const tName = Text("Name", { x: 6910, y: 410, fontSize: "16" }); tName.name = "name";
+const tRole = Text("Role: {{role}}", { x: 6910, y: 440, fontSize: "14" });
+const person = Board({ name: "e2e Person", x: 6900, y: 400, width: 200, height: 80 }, tName, tRole,
+  Rectangle({ name: "colour", x: 7060, y: 410, width: 30, height: 30, fills: [fill("#cccccc")] }));
+storage.ds = { screen: screen.id, wf: wf.id, person: person.id, button: button.id, card: card.id, blue: blue.id, body: body.id };
+return JSON.stringify(1);`);
+    const selectDs = (key) => u.json(`penpot.selection = [penpot.currentPage.getShapeById(storage.ds.${key})]; return JSON.stringify(1);`);
+
+    // The design check, on the selected screen.
+    await selectDs("screen");
+    await u.pick("example:design-check");
+    await settings.getByLabel("Only the selection").check();
+    let started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 20_000 });
+    let win = frame.frameLocator(".sc-window-frame").first();
+    await win.locator(".row").first().waitFor();
+    const found = (await win.locator(".list").innerText()).replace(/\n/g, " | ");
+    await win.locator(".row", { hasText: "Rectangle 12" }).first().click();
+    await win.getByRole("button", { name: /^Link 1 to the library$/ }).click();
+    await win.locator(".list").filter({ hasNotText: "but not linked" }).waitFor({ timeout: 10_000 });
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    const linked = await u.json(`const s = penpotUtils.findShapes(x => x.name === "Rectangle 12", penpot.currentPage.getShapeById(storage.ds.screen))[0];
+return JSON.stringify({ sel: penpot.selection.map(x => x.name), ref: !!s.fills[0].fillColorRefId });`);
+    report(
+      r.ok && /#1971c3 is "e2e blue", but not linked/.test(found) && /#123456 is in no library/.test(found) && /x 13 off the 8 px grid/.test(found)
+        && /15\/400 matches no typography/.test(found) && /still named "Rectangle 12"/.test(found) && !/#ffffff/.test(found)
+        && linked.ref && linked.sel.join() === "Rectangle 12" && /colours: 1/.test(r.output),
+      "Design check: colours, grid, text styles, default names; a click selects; Link uses the library colour",
+      { found: found.slice(0, 240), linked, out: out(r) },
+    );
+
+    // The wireframe swap, on the selected wireframe, with a pair in "Map".
+    await selectDs("wf");
+    await u.pick("example:wireframe-swap");
+    await settings.getByLabel("Map").fill("field = e2e Card");
+    started = await u.start();
+    const asked = await u.question();
+    await u.reply("Yes");
+    r = await u.done(started, 30_000);
+    await settings.getByLabel("Map").fill("");
+    const swapped = await u.json(`const wf = penpot.currentPage.getShapeById(storage.ds.wf);
+return JSON.stringify({ copies: wf.children.filter(c => c.isComponentCopyInstance()).map(c => ({ comp: c.component()?.name, w: Math.round(c.width),
+  text: penpotUtils.findShapes(s => s.type === "text", c)[0]?.characters ?? null })),
+  hidden: wf.children.filter(c => !c.isComponentCopyInstance()).every(c => c.hidden) });`);
+    const swappedButton = swapped.copies.find((c) => c.comp === "e2e Button");
+    report(
+      r.ok && /Replace 2 wireframe parts/.test(asked) && swappedButton?.text === "Sign in" && swappedButton.w === 140
+        && swapped.copies.some((c) => c.comp === "e2e Card" && c.w === 200) && swapped.hidden,
+      "Wireframe: the parts become copies of the components, sized like them, with their text; the wireframe is hidden",
+      { asked, swapped },
+    );
+
+    // Where components are used, and a swap on this page.
+    await u.pick("example:components-usage");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 20_000 });
+    win = frame.frameLocator(".sc-window-frame").first();
+    await win.locator(".row").first().waitFor();
+    await win.locator("input[type=search]").fill("e2e");
+    const row = win.locator(".row", { hasText: "e2e Button" }).first();
+    const usage = (await row.innerText()).replace(/\n/g, " | ");
+    await row.getByRole("button", { name: "Swap…" }).click();
+    await row.locator("select").selectOption({ label: "e2e Card (This file)" });
+    await row.getByRole("button", { name: "Swap on this page" }).click();
+    await win.locator(".flash", { hasText: "swapped" }).waitFor({ timeout: 10_000 });
+    const afterSwap = (await win.locator(".list").innerText()).replace(/\n/g, " | ");
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    report(
+      r.ok && /2 copies/.test(usage) && /e2e Button \| unused/.test(afterSwap) && /e2e Card \| 3 copies/.test(afterSwap),
+      "Components: copies counted with their pages; Swap puts another component in their place",
+      { usage, afterSwap: afterSwap.slice(0, 200) },
+    );
+
+    // A CSV table into copies of the template.
+    await selectDs("person");
+    await u.pick("example:csv-merge");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 20_000 });
+    win = frame.frameLocator(".sc-window-frame").first();
+    await win.locator("textarea").fill('name;role;colour\nAda;Engineer;#e03131\n"Linus T.";"Kernel; maintainer";#2f9e44');
+    await win.getByRole("button", { name: "Use this table" }).click();
+    const merge = await u.question();
+    await u.reply("Yes");
+    r = await u.done(started, 30_000);
+    const people = await u.json(`return JSON.stringify(penpotUtils.findShapes(s => s.name.startsWith("e2e Person – "), penpot.currentPage.root).map(b => ({
+  name: b.name, texts: penpotUtils.findShapes(s => s.type === "text", b).map(t => t.characters).sort(),
+  colour: penpotUtils.findShapes(s => s.name === "colour", b)[0]?.fills[0]?.fillColor })));`);
+    const linus = people.find((p) => p.name === "e2e Person – Linus T.");
+    report(
+      r.ok && /Make 2 copies/.test(merge) && people.length === 2 && linus?.colour === "#2f9e44"
+        && JSON.stringify(linus.texts) === JSON.stringify(["Linus T.", "Role: Kernel; maintainer"]),
+      "CSV: a copy per row, texts by layer name and {{column}}, colours filled in",
+      people,
+    );
+
+    // Tidy up: the layers and the library items.
+    await u.json(`for (const s of penpotUtils.findShapes(s => /^e2e |^Rectangle 12$|^Dot$/.test(s.name) && s.parent?.id === penpot.currentPage.root.id, penpot.currentPage.root)) s.remove();
+// component() throws for copies of the library the forum case unlinked.
+const componentName = s => { try { return s.component()?.name ?? ""; } catch { return ""; } };
+for (const s of penpotUtils.findShapes(s => s.isComponentCopyInstance() && s.componentHead()?.id === s.id && /^e2e /.test(componentName(s)), penpot.currentPage.root)) s.remove();
+const lib = penpot.library.local;
+for (const c of lib.components.filter(c => /^e2e /.test(c.name))) c.remove();
+// Colours and typographies have no remove() in the plugin types; the test file goes at the end anyway.
+for (const c of lib.colors.filter(c => c.name === "e2e blue")) c.remove?.();
+for (const t of lib.typographies.filter(t => t.name === "e2e body")) t.remove?.();
+return JSON.stringify(1);`);
   }
 
   // --- workers: what the examples made, logs, errors, Stop, fetch errors -------------------

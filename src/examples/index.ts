@@ -70,6 +70,540 @@ async function openPage(page) {
 }
 `;
 
+const designCheck = `// Checks the open page, or the selected layers, the way a design system
+// would, and lists what it finds in a window. Click a line to select that
+// layer and zoom to it. It looks for:
+// - colours from no library (fills and strokes); those that match a
+//   library colour exactly can be linked to it with one click ("Ignore
+//   black and white" skips plain #000000 and #ffffff);
+// - positions and sizes off the grid, measured from the board they are in
+//   ("Grid" 1: not on whole pixels);
+// - text whose font, size and weight match no typography of a library;
+// - layers that still have a name Penpot gave them, like "Rectangle 12".
+// Layers inside component copies are left out: their main is checked.
+// It changes nothing unless you click "Link".
+const GRID = param("Grid (px)", 8, { min: 1, max: 32, step: 1 });
+const ONLY_SELECTION = param("Only the selection", false);
+const CHECK_COLOURS = param("Colours", true);
+const IGNORE_BW = param("Ignore black and white", true);
+const CHECK_GRID = param("Grid", true);
+const CHECK_TEXT = param("Text styles", true);
+const CHECK_NAMES = param("Default names", true);
+
+const libraries = [penpot.library.local, ...penpot.library.connected];
+const colourKey = (hex, opacity) => \`\${(hex ?? "").toLowerCase()}/\${Math.round((opacity ?? 1) * 100)}\`;
+const libraryColours = new Map();
+for (const library of libraries) {
+  for (const c of library.colors) if (c.color) libraryColours.set(colourKey(c.color, c.opacity), c);
+}
+const typographies = libraries.flatMap(library => library.typographies);
+const named = c => (c.path ? \`\${c.path} / \${c.name}\` : c.name);
+const DEFAULT_NAME = /^(rectangle|ellipse|board|group|path|image|text|union|difference|intersection|exclude|flatten|line|arrow|curve|polygon|star|svg)(\\s*\\d+)?$/i;
+const root = penpot.currentPage.root;
+
+// The selection as it was at the start: clicking a finding selects that layer.
+const scope = ONLY_SELECTION ? selection().map(s => s.id) : null;
+const layersToCheck = () => {
+  if (!scope) return find(() => true);
+  const seen = new Map();
+  for (const id of scope) {
+    const s = penpot.currentPage.getShapeById(id);
+    if (s) for (const x of [s, ...penpotUtils.findShapes(() => true, s)]) seen.set(x.id, x);
+  }
+  return [...seen.values()];
+};
+// Inside a component copy, but not its top: what the main says.
+const insideCopy = s => s.isComponentCopyInstance() && s.componentHead()?.id !== s.id;
+const boardOf = s => {
+  for (let p = s.parent; p && p.id !== root.id; p = p.parent) if (p.type === "board") return p;
+  return null;
+};
+const plain = hex => IGNORE_BW && /^#(000000|ffffff|000|fff)$/i.test(hex ?? "");
+const offGrid = v => GRID <= 1 ? Math.abs(v - Math.round(v)) > 0.01 : Math.abs(v / GRID - Math.round(v / GRID)) > 0.001;
+const short = v => String(Math.round(v * 100) / 100);
+
+function check() {
+  const findings = [];
+  const add = (kind, s, detail, fix = null) => findings.push({ kind, id: s.id, name: s.name, detail, fix });
+  for (const s of layersToCheck()) {
+    if (insideCopy(s)) continue;
+    if (CHECK_COLOURS) {
+      (Array.isArray(s.fills) ? s.fills : []).forEach((f, index) => {
+        if (!f.fillColor || f.fillColorRefId || plain(f.fillColor)) return;
+        const match = libraryColours.get(colourKey(f.fillColor, f.fillOpacity));
+        add("colour", s, match ? \`fill \${f.fillColor} is "\${named(match)}", but not linked\` : \`fill \${f.fillColor} is in no library\`,
+          match ? { what: "fills", index, colour: match.id } : null);
+      });
+      (Array.isArray(s.strokes) ? s.strokes : []).forEach((f, index) => {
+        if (!f.strokeColor || f.strokeColorRefId || plain(f.strokeColor)) return;
+        const match = libraryColours.get(colourKey(f.strokeColor, f.strokeOpacity));
+        add("colour", s, match ? \`stroke \${f.strokeColor} is "\${named(match)}", but not linked\` : \`stroke \${f.strokeColor} is in no library\`,
+          match ? { what: "strokes", index, colour: match.id } : null);
+      });
+    }
+    if (CHECK_GRID && s.type !== "group" && s.type !== "path" && s.rotation % 90 === 0) {
+      const board = boardOf(s);
+      const values = { x: s.x - (board?.x ?? 0), y: s.y - (board?.y ?? 0) };
+      if (["board", "rectangle", "ellipse", "image"].includes(s.type)) Object.assign(values, { width: s.width, height: s.height });
+      const off = Object.entries(values).filter(([, v]) => offGrid(v)).map(([k, v]) => \`\${k} \${short(v)}\`);
+      if (off.length > 0) add("grid", s, \`\${off.join(", ")} \${GRID <= 1 ? "not on whole pixels" : \`off the \${GRID} px grid\`}\`);
+    }
+    if (CHECK_TEXT && s.type === "text" && typographies.length > 0) {
+      const { fontFamily, fontSize, fontWeight } = s;
+      if ([fontFamily, fontSize, fontWeight].includes("mixed")) {
+        add("text", s, "several styles in one text");
+      } else if (!typographies.some(t => t.fontFamily === fontFamily && String(t.fontSize) === String(fontSize) && String(t.fontWeight) === String(fontWeight))) {
+        add("text", s, \`\${fontFamily} \${fontSize}/\${fontWeight} matches no typography\`);
+      }
+    }
+    if (CHECK_NAMES && DEFAULT_NAME.test(s.name.trim())) add("name", s, \`still named "\${s.name}"\`);
+  }
+  return findings;
+}
+
+// Links the colours that match a library colour, keeping the rest of each fill or stroke.
+function linkColours(findings) {
+  const byId = new Map(libraries.flatMap(library => library.colors.map(c => [c.id, c])));
+  let linked = 0;
+  for (const f of findings) {
+    if (!f.fix) continue;
+    const shape = penpot.currentPage.getShapeById(f.id);
+    const colour = byId.get(f.fix.colour);
+    if (!shape || !colour) continue;
+    const list = [...shape[f.fix.what]];
+    if (f.fix.what === "fills") {
+      const { fillColor, fillOpacity, fillColorRefId, fillColorRefFile } = colour.asFill();
+      list[f.fix.index] = { ...list[f.fix.index], fillColor, fillOpacity, fillColorRefId, fillColorRefFile };
+    } else {
+      const { strokeColor, strokeOpacity, strokeColorRefId, strokeColorRefFile } = colour.asStroke();
+      list[f.fix.index] = { ...list[f.fix.index], strokeColor, strokeOpacity, strokeColorRefId, strokeColorRefFile };
+    }
+    shape[f.fix.what] = list;
+    linked++;
+  }
+  return linked;
+}
+
+if (scope && scope.length === 0) return "Select the layers to check, or switch \\"Only the selection\\" off.";
+let findings = check();
+const notes = [];
+if (CHECK_TEXT && typographies.length === 0) notes.push("No typographies in the libraries, so text styles were not checked.");
+const count = kind => findings.filter(f => f.kind === kind).length;
+print(\`Colours \${count("colour")}, grid \${count("grid")}, text styles \${count("text")}, default names \${count("name")}\`);
+if (findings.length === 0) return notes.length > 0 ? \`Nothing found. \${notes.join(" ")}\` : "Nothing found.";
+
+const win = createWindow({ title: \`Design check · \${findings.length} found\`, width: 460, height: 560 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .top { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #8f9da355; }
+    .top span { flex: 1; opacity: .75; }
+    .list { overflow: auto; flex: 1; padding: 0 6px 12px; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 14px 8px 4px; }
+    .row { padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+    .row:hover { background: #8f9da333; }
+    .row b { font-weight: 600; }
+    .row small { display: block; opacity: .7; }
+    .note { padding: 8px 12px; opacity: .7; }
+    button { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+  \`));
+  const TITLES = { colour: "Colours", grid: "Grid", text: "Text styles", name: "Default names" };
+  const top = el("div", { class: "top" });
+  const list = el("div", { class: "list" });
+  w.document.body.append(top, list);
+  const show = ({ findings, notes }) => {
+    const fixable = findings.filter(f => f.fix).length;
+    top.replaceChildren(el("span", null, findings.length === 0 ? "Nothing left." : \`\${findings.length} found. Click one to select it.\`));
+    if (fixable > 0) top.append(el("button", { onclick: () => w.send({ link: true }) }, \`Link \${fixable} to the library\`));
+    list.replaceChildren(...notes.map(n => el("div", { class: "note" }, n)));
+    for (const kind of Object.keys(TITLES)) {
+      const some = findings.filter(f => f.kind === kind);
+      if (some.length === 0) continue;
+      list.append(el("h3", null, \`\${TITLES[kind]} (\${some.length})\`),
+        ...some.map(f => el("div", { class: "row", onclick: () => w.send({ select: f.id }) }, el("b", null, f.name), el("small", null, f.detail))));
+    }
+  };
+  w.onmessage = ({ data }) => show(data);
+});
+win.send({ findings, notes });
+win.onmessage = ({ data }) => {
+  if (data.select) {
+    const shape = penpot.currentPage.getShapeById(data.select);
+    if (shape) {
+      penpot.selection = [shape];
+      viewport.focus(shape);
+    }
+  }
+  if (data.link) {
+    const linked = linkColours(findings);
+    print(\`Linked \${linked} colours to the library.\`);
+    findings = check();
+    win.send({ findings, notes });
+  }
+};
+await win;
+return { colours: count("colour"), grid: count("grid"), textStyles: count("text"), defaultNames: count("name") };
+`;
+
+const componentsUsage = `// Where each component is used: the components of this file's library and
+// of the connected ones, with how many copies each has in this file and on
+// which pages; "unused" ones have none. Click a component to select its
+// copies on this page (or its main, if that is here). "Swap" puts another
+// component in place of all its copies on this page; Penpot keeps where
+// they are. It reads every page, but changes only the open one.
+const libraries = [penpot.library.local, ...penpot.library.connected];
+const components = new Map();
+for (const library of libraries) {
+  for (const c of library.components) {
+    components.set(c.id, { c, library: library.id === penpot.library.local.id ? "This file" : library.name });
+  }
+}
+if (components.size === 0) return "There are no components in this file's library or the connected ones.";
+const label = c => (c.path ? \`\${c.path} / \${c.name}\` : c.name);
+
+// The top layer of each copy, with the component it comes from.
+function copiesOn(page) {
+  const found = [];
+  for (const s of penpotUtils.findShapes(s => s.isComponentCopyInstance() && s.componentHead()?.id === s.id, page.root)) {
+    let id = null;
+    try {
+      id = s.component()?.id ?? null;
+    } catch {
+      // A copy from a library that is no longer connected.
+    }
+    if (id) found.push({ shape: s, id });
+  }
+  return found;
+}
+
+function survey() {
+  const uses = new Map([...components.keys()].map(id => [id, { total: 0, pages: new Map() }]));
+  for (const { id } of penpotUtils.getPages()) {
+    const page = penpotUtils.getPageById(id);
+    for (const copy of copiesOn(page)) {
+      const use = uses.get(copy.id);
+      if (!use) continue;
+      use.total++;
+      use.pages.set(page.name, (use.pages.get(page.name) ?? 0) + 1);
+    }
+  }
+  return [...components.values()]
+    .map(({ c, library }) => {
+      const use = uses.get(c.id);
+      return {
+        id: c.id,
+        label: label(c),
+        library,
+        copies: use.total,
+        pages: [...use.pages].map(([name, n]) => \`\${name} \${n}\`).join(", "),
+      };
+    })
+    .sort((a, b) => (a.copies === 0) - (b.copies === 0) || a.library.localeCompare(b.library) || a.label.localeCompare(b.label));
+}
+
+let rows = survey();
+const unused = rows.filter(r => r.copies === 0).length;
+print(\`\${rows.length} components, \${unused} without copies in this file\`);
+
+const win = createWindow({ title: "Components", width: 480, height: 580 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .top { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #8f9da355; }
+    .top input[type=search] { flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid #8f9da3; font: inherit; }
+    .list { overflow: auto; flex: 1; padding: 6px; }
+    .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+    .row:hover { background: #8f9da333; }
+    .row small { grid-column: 1; opacity: .7; }
+    .count { font-variant-numeric: tabular-nums; }
+    .unused .count { color: #e03131; }
+    .swap { grid-column: 1 / -1; display: flex; gap: 6px; margin-top: 4px; }
+    select { flex: 1; font: inherit; }
+    button { font: inherit; padding: 3px 9px; border-radius: 6px; border: 1px solid #8f9da3; background: none; color: inherit; cursor: pointer; }
+    .flash { padding: 8px 12px; opacity: .75; }
+  \`));
+  let rows = [];
+  let openSwap = null;
+  const search = el("input", { type: "search", placeholder: "Filter by name…" });
+  const onlyUnused = el("input", { type: "checkbox" });
+  const flash = el("div", { class: "flash" });
+  const list = el("div", { class: "list" });
+  const render = () => {
+    const q = search.value.toLowerCase();
+    const shown = rows.filter(r => (!onlyUnused.checked || r.copies === 0) && r.label.toLowerCase().includes(q));
+    list.replaceChildren(...shown.map(r => {
+      const row = el("div", { class: r.copies === 0 ? "row unused" : "row", onclick: () => w.send({ select: r.id }) },
+        el("span", null, r.label),
+        el("span", { class: "count" }, r.copies === 0 ? "unused" : \`\${r.copies} \${r.copies === 1 ? "copy" : "copies"}\`),
+        el("small", null, \`\${r.library}\${r.pages ? \` · \${r.pages}\` : ""}\`));
+      if (r.copies > 0) {
+        const swap = el("button", { onclick: e => { e.stopPropagation(); openSwap = openSwap === r.id ? null : r.id; render(); } }, "Swap…");
+        row.append(swap);
+        if (openSwap === r.id) {
+          const choice = el("select", { onclick: e => e.stopPropagation() },
+            ...rows.filter(o => o.id !== r.id).map(o => el("option", { value: o.id }, \`\${o.label} (\${o.library})\`)));
+          row.append(el("div", { class: "swap" }, choice,
+            el("button", { onclick: e => { e.stopPropagation(); w.send({ swap: { from: r.id, to: choice.value } }); } }, "Swap on this page")));
+        }
+      }
+      return row;
+    }));
+  };
+  search.addEventListener("input", render);
+  onlyUnused.addEventListener("change", render);
+  w.document.body.append(el("div", { class: "top" }, search, el("label", null, onlyUnused, " Unused only")), flash, list);
+  w.onmessage = ({ data }) => {
+    if (data.rows) { rows = data.rows; openSwap = null; render(); }
+    if (data.say !== undefined) flash.textContent = data.say;
+  };
+});
+win.send({ rows, say: \`\${rows.length} components, \${unused} unused. Click one to select its copies on this page.\` });
+win.onmessage = ({ data }) => {
+  if (data.select) {
+    const here = copiesOn(penpot.currentPage).filter(c => c.id === data.select).map(c => c.shape);
+    let main = null;
+    try {
+      main = components.get(data.select)?.c.mainInstance() ?? null;
+    } catch {}
+    const onThisPage = main && penpot.currentPage.getShapeById(main.id);
+    const pick = here.length > 0 ? here : onThisPage ? [onThisPage] : [];
+    if (pick.length > 0) {
+      penpot.selection = pick;
+      viewport.focus(pick);
+    }
+    win.send({ say: here.length > 0 ? \`\${here.length} selected on this page.\` : onThisPage ? "No copies here: its main is selected." : "Nothing of it on this page." });
+  }
+  if (data.swap) {
+    const to = components.get(data.swap.to)?.c;
+    const copies = copiesOn(penpot.currentPage).filter(c => c.id === data.swap.from);
+    for (const { shape } of copies) shape.swapComponent(to);
+    print(\`Swapped \${copies.length} copies of \${label(components.get(data.swap.from).c)} for \${label(to)}.\`);
+    rows = survey();
+    win.send({ rows, say: \`\${copies.length} swapped on this page.\` });
+  }
+};
+await win;
+return { components: rows.length, unused: rows.filter(r => r.copies === 0).length };
+`;
+
+const csvMerge = `// Fills a template from a table: one copy of the selected layer (a board,
+// group or component) for each row of a CSV file, in a grid below it.
+// In each copy:
+// - a text layer named like a column gets that column's value;
+// - "{{column}}" in any text is replaced by the value;
+// - a layer named like a column whose value is a web address gets that
+//   picture as its fill, one with a colour (#rrggbb) that colour.
+// Choose a .csv file or paste the table; commas, semicolons and tabs work,
+// and the first row names the columns. It asks before it makes the copies.
+const PER_ROW = param("Copies per row", 4, { min: 1, max: 20, step: 1 });
+const GAP = param("Gap", 40, { min: 0, max: 400, step: 4 });
+const template = selection(0);
+if (!template) return "Select the template first: a board or group with text layers named like the columns.";
+
+const win = createWindow({ title: "Table for the template", width: 420, height: 360 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  const area = el("textarea", { placeholder: "name,role,photo\\nAda,Engineer,https://…", style: {
+    width: "100%", height: "180px", boxSizing: "border-box", font: "12px ui-monospace, monospace" } });
+  const input = el("input", { type: "file", accept: ".csv,.tsv,.txt,text/csv", style: { display: "none" } });
+  input.addEventListener("change", async () => { if (input.files[0]) area.value = await input.files[0].text(); });
+  const button = (text, onclick) => el("button", { onclick, style: { padding: "6px 12px" } }, text);
+  w.document.body.append(el("div", { style: { display: "grid", gap: "10px", padding: "14px" } },
+    el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } },
+      button("Choose a .csv file…", () => input.click()), el("span", { style: { opacity: ".7" } }, "or paste the table:")),
+    area, input,
+    button("Use this table", () => { w.send(area.value); w.close(); })));
+});
+const text = await win.recv().catch(() => null);
+if (!text || !text.trim()) return "No table.";
+
+// CSV with quotes ("a ""b""", line breaks inside quotes); the separator is
+// the one the first line has most of.
+function parseCsv(source) {
+  const textIn = source.replace(/^﻿/, "");
+  const firstLine = textIn.split(/\\r?\\n/, 1)[0];
+  const sep = [",", ";", "\\t"].sort((a, b) => firstLine.split(b).length - firstLine.split(a).length)[0];
+  const rows = [[]];
+  let field = "", quoted = false;
+  for (let i = 0; i < textIn.length; i++) {
+    const ch = textIn[i];
+    if (quoted) {
+      if (ch === '"' && textIn[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"' && field === "") quoted = true;
+    else if (ch === sep) { rows[rows.length - 1].push(field); field = ""; }
+    else if (ch === "\\n" || ch === "\\r") {
+      if (ch === "\\r" && textIn[i + 1] === "\\n") i++;
+      rows[rows.length - 1].push(field); field = ""; rows.push([]);
+    } else field += ch;
+  }
+  rows[rows.length - 1].push(field);
+  const [head, ...body] = rows.filter(r => r.some(v => v.trim() !== ""));
+  const columns = (head ?? []).map(c => c.trim());
+  return { columns, rows: body.map(r => Object.fromEntries(columns.map((c, i) => [c, (r[i] ?? "").trim()]))) };
+}
+
+const { columns, rows } = parseCsv(text);
+if (columns.length === 0 || rows.length === 0) return "The table needs a first row with the column names and at least one more row.";
+const norm = s => s.trim().toLowerCase().replace(/^\\{\\{\\s*|\\s*\\}\\}$/g, "");
+const columnOf = new Map(columns.map(c => [norm(c), c]));
+print(\`\${rows.length} rows, columns: \${columns.join(", ")}\`);
+
+// Which columns the template uses, by layer names and {{placeholders}}.
+const parts = [template, ...penpotUtils.findShapes(() => true, template)];
+const used = new Set();
+for (const s of parts) {
+  if (columnOf.has(norm(s.name))) used.add(columnOf.get(norm(s.name)));
+  if (s.type === "text") for (const m of s.characters.matchAll(/\\{\\{\\s*([^}]+?)\\s*\\}\\}/g)) if (columnOf.has(norm(m[1]))) used.add(columnOf.get(norm(m[1])));
+}
+if (used.size === 0) {
+  return \`No layer of the template is named like a column (\${columns.join(", ")}), and no text has {{column}} in it.\`;
+}
+const unusedColumns = columns.filter(c => !used.has(c));
+if (unusedColumns.length > 0) print(\`Not in the template: \${unusedColumns.join(", ")}\`);
+if (!(await confirm(\`Make \${rows.length} \${rows.length === 1 ? "copy" : "copies"} of "\${template.name}", filled from \${[...used].join(", ")}?\`))) {
+  return "Nothing made.";
+}
+
+// A main component makes copies of itself; anything else is duplicated.
+const makeOne = () => {
+  if (!template.isComponentMainInstance()) return template.clone();
+  const copy = template.component().instance();
+  // Penpot before 2.20 puts a new copy into the board at 0,0 (#12086): next to the template instead.
+  (template.parent ?? penpot.currentPage.root).appendChild(copy);
+  return copy;
+};
+const COLOUR = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const pictures = new Map();
+const made = [];
+const failed = [];
+for (const [i, row] of rows.entries()) {
+  const copy = makeOne();
+  copy.x = template.x + (i % PER_ROW) * (template.width + GAP);
+  copy.y = template.y + template.height + GAP + Math.floor(i / PER_ROW) * (template.height + GAP);
+  copy.name = \`\${template.name} – \${row[columns[0]] || i + 1}\`;
+  for (const s of [copy, ...penpotUtils.findShapes(() => true, copy)]) {
+    const column = columnOf.get(norm(s.name));
+    if (s.type === "text") {
+      if (column) s.characters = row[column] || " ";
+      else if (/\\{\\{/.test(s.characters)) {
+        s.characters = s.characters.replace(/\\{\\{\\s*([^}]+?)\\s*\\}\\}/g, (all, key) => (columnOf.has(norm(key)) ? row[columnOf.get(norm(key))] : all)) || " ";
+      }
+    } else if (column && s !== copy) {
+      const value = row[column];
+      if (COLOUR.test(value)) s.fills = [fill(value)];
+      else if (/^https?:\\/\\//i.test(value)) {
+        try {
+          if (!pictures.has(value)) pictures.set(value, await penpot.uploadMediaUrl(column, value));
+          s.fills = [{ fillOpacity: 1, fillImage: pictures.get(value) }];
+        } catch (e) {
+          failed.push(\`\${value} (\${e.message})\`);
+        }
+      }
+    }
+  }
+  made.push(copy);
+  if ((i + 1) % 10 === 0) print(\`\${i + 1} of \${rows.length}…\`);
+}
+if (failed.length > 0) print(\`Pictures that could not be loaded:\\n\${failed.join("\\n")}\`);
+penpot.selection = made;
+viewport.focus(made);
+return \`\${made.length} copies of "\${template.name}"\`;
+`;
+
+const wireframeSwap = `// Turns a wireframe into your design system: each layer whose name matches
+// a component (of this file's library or a connected one) is replaced by a
+// copy of it, in the same place and, if you like, the same size. A layer
+// "Button" matches the component "Button", also "Buttons / Button"; a
+// number after the name ("Button 2") is fine. "Map" pairs other names,
+// e.g. "btn = Buttons / Primary, field = Form / Input". The text of the
+// wireframe part goes into the copy's first text. It works on the selected
+// boards (or the open page), lists what it found and asks first. The
+// wireframe parts stay, hidden, unless "Keep the wireframe" is off.
+const MAP = param("Map", "");
+const SAME_SIZE = param("Same size as the wireframe", true);
+const KEEP_WIREFRAME = param("Keep the wireframe (hidden)", true);
+
+const libraries = [penpot.library.local, ...penpot.library.connected];
+const all = libraries.flatMap(library => library.components);
+if (all.length === 0) return "There are no components in this file's library or the connected ones.";
+const norm = s => s.toLowerCase().replace(/\\s+/g, " ").replace(/\\s*\\/\\s*/g, " / ").trim();
+const full = c => norm(c.path ? \`\${c.path} / \${c.name}\` : c.name);
+// Names to components: the full path first, then the name alone (the first one found wins).
+const byName = new Map();
+for (const c of all) if (!byName.has(full(c))) byName.set(full(c), c);
+for (const c of all) if (!byName.has(norm(c.name))) byName.set(norm(c.name), c);
+const mapped = new Map();
+for (const pair of MAP.split(",")) {
+  const [from, to] = pair.split("=").map(s => s && norm(s));
+  if (!from || !to) continue;
+  const c = byName.get(to);
+  if (c) mapped.set(from, c);
+  else print(\`Map: no component "\${to}"\`);
+}
+const componentFor = layer => {
+  const name = norm(layer.name);
+  const bare = name.replace(/\\s+\\d+$/, "");
+  return mapped.get(name) ?? mapped.get(bare) ?? byName.get(name) ?? byName.get(bare) ?? null;
+};
+
+// The parts: layers that match, not looking inside a match; components
+// themselves (mains and copies) are left alone.
+const scopes = selection().length > 0 ? selection() : penpot.currentPage.root.children;
+const parts = [];
+const walk = layer => {
+  if (layer.isComponentMainInstance() || layer.isComponentCopyInstance()) return;
+  const c = componentFor(layer);
+  if (c) parts.push({ layer, component: c });
+  else for (const child of layer.children ?? []) walk(child);
+};
+for (const scope of scopes) {
+  // A selected board is the wireframe: look at what is in it.
+  if (selection().length > 0 && (scope.type === "board" || scope.type === "group") && !componentFor(scope)) {
+    for (const child of scope.children) walk(child);
+  } else walk(scope);
+}
+if (parts.length === 0) {
+  return "No layer is named like a component. Rename the wireframe parts, or pair names with \\"Map\\".";
+}
+const label = c => (c.path ? \`\${c.path} / \${c.name}\` : c.name);
+const summary = new Map();
+for (const { layer, component } of parts) {
+  const key = \`\${layer.name.replace(/\\s+\\d+$/, "")} → \${label(component)}\`;
+  summary.set(key, (summary.get(key) ?? 0) + 1);
+}
+print([...summary].map(([k, n]) => \`\${k}\${n > 1 ? \` (\${n})\` : ""}\`).join("\\n"));
+if (!(await confirm(\`Replace \${parts.length} wireframe \${parts.length === 1 ? "part" : "parts"} with components?\`))) {
+  return "Nothing changed.";
+}
+
+const made = [];
+for (const { layer, component } of parts) {
+  const copy = component.instance();
+  // Into the same board or group, just above the wireframe part.
+  const parent = layer.parent;
+  const index = parent?.children?.findIndex(c => c.id === layer.id) ?? -1;
+  try {
+    if (parent && index >= 0 && typeof parent.insertChild === "function") parent.insertChild(index + 1, copy);
+    else parent?.appendChild?.(copy);
+  } catch {
+    parent?.appendChild?.(copy);
+  }
+  copy.x = layer.x;
+  copy.y = layer.y;
+  if (SAME_SIZE) copy.resize(layer.width, layer.height);
+  // The wireframe's words go into the copy's first text.
+  const words = layer.type === "text" ? layer : penpotUtils.findShapes(s => s.type === "text", layer)[0];
+  const target = penpotUtils.findShapes(s => s.type === "text", copy)[0];
+  if (words && target && words.characters.trim()) target.characters = words.characters;
+  if (KEEP_WIREFRAME) layer.hidden = true;
+  else layer.remove();
+  made.push(copy);
+}
+penpot.selection = made;
+return \`\${made.length} wireframe parts replaced\${KEEP_WIREFRAME ? " (the wireframe is hidden, not deleted)" : ""}\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -3485,6 +4019,10 @@ export const EXAMPLES: Example[] = [
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
   { id: "example:comment-selection", name: "Comment on the selected layers", group: "Penpot", lang: "js", code: commentSelection },
+  { id: "example:design-check", name: "Check the design: colours, grid, text styles, names", group: "Penpot", lang: "js", code: designCheck },
+  { id: "example:components-usage", name: "Where components are used, and swap them", group: "Penpot", lang: "js", code: componentsUsage },
+  { id: "example:csv-merge", name: "Fill a template from a CSV table", group: "Penpot", lang: "js", code: csvMerge },
+  { id: "example:wireframe-swap", name: "Turn a wireframe into library components", group: "Penpot", lang: "js", code: wireframeSwap },
   { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
   { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
   { id: "example:console", name: "The console", group: "Basics", lang: "js", code: consoleExample },
