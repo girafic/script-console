@@ -4345,6 +4345,346 @@ if (REMOVE) return \`Taken off \${boards.length} \${boards.length === 1 ? "board
 return made.length ? \`Safe areas on \${made.join(", ")}\` : "No board of a known device size: select boards, or choose a device for other sizes.";
 `;
 
+const fontReplace = `// Replaces one font with another in the whole file: every text, every
+// word in that font inside other texts, and the library's typographies.
+// A window lists the fonts the file uses, with how many texts on which
+// pages; pick the one to replace and the new font, and each weight goes to
+// the new font's nearest one (change any pair there). Penpot changes only
+// the page that is open, so the pages are opened one by one; you end on
+// the page you started on. Copies of components follow their main
+// component and are not changed themselves.
+const LONGEST = 3000;
+
+const fonts = penpot.fonts;
+const byId = new Map(fonts.all.map(f => [f.fontId, f]));
+const nameOf = (id, family) => byId.get(id)?.name ?? family;
+const inCopy = s => s.isComponentCopyInstance();
+
+// Where each font is: whole texts, and runs of characters in mixed texts.
+const uses = new Map(); // fontId → { name, pages: Map(pageId → [use]), weights: Map("400 normal" → n) }
+const note = (fontId, family, pageId, use, weight, style) => {
+  if (!fontId || fontId === "mixed") return;
+  const u = uses.get(fontId) ?? { id: fontId, name: nameOf(fontId, family), pages: new Map(), weights: new Map(), texts: 0 };
+  u.pages.set(pageId, [...(u.pages.get(pageId) ?? []), use]);
+  const key = \`\${weight} \${style || "normal"}\`;
+  u.weights.set(key, (u.weights.get(key) ?? 0) + 1);
+  u.texts++;
+  uses.set(fontId, u);
+};
+const pages = penpotUtils.getPages();
+let long = 0, copies = 0, rested = Date.now();
+// A pause now and then, so a big file does not hit the time limit.
+const breathe = async () => {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+};
+for (const p of pages) {
+  const page = penpotUtils.getPageById(p.id);
+  if (!page) continue;
+  for (const t of penpotUtils.findShapes(s => s.type === "text", page.root)) {
+    await breathe();
+    if (inCopy(t)) {
+      copies++;
+      continue;
+    }
+    if (t.fontId !== "mixed" && t.fontWeight !== "mixed" && t.fontStyle !== "mixed") {
+      note(t.fontId, t.fontFamily, p.id, { id: t.id }, t.fontWeight, t.fontStyle);
+      continue;
+    }
+    if (t.characters.length > LONGEST) {
+      long++;
+      continue;
+    }
+    let start = 0, last = null;
+    for (let i = 0; i <= t.characters.length; i++) {
+      const r = i < t.characters.length ? t.getRange(i, i + 1) : null;
+      const here = r ? \`\${r.fontId}|\${r.fontWeight}|\${r.fontStyle}|\${r.fontFamily}\` : null;
+      if (here !== last) {
+        if (last) {
+          const [id, weight, style, family] = last.split("|");
+          note(id, family, p.id, { id: t.id, start, end: i }, weight, style);
+        }
+        start = i;
+        last = here;
+      }
+    }
+  }
+}
+const typographies = penpot.library.local.typographies;
+for (const y of typographies) note(y.fontId, y.fontFamily, "library", { typography: y.id }, y.fontWeight, y.fontStyle);
+if (uses.size === 0) return "No texts in this file.";
+const pageName = id => (id === "library" ? "Library typographies" : pages.find(p => p.id === id)?.name ?? id);
+if (long) print(\`\${long} long texts with mixed fonts left out.\`);
+if (copies) print(\`\${copies} texts in copies of components left out: they follow their main component.\`);
+
+const win = createWindow({ title: "Replace a font", width: 560, height: 600 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 10px; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 14px 2px 6px; }
+    .font { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; padding: 6px 2px; border-bottom: 1px solid #8f9da322; cursor: pointer; }
+    .font small { grid-column: 2; opacity: .7; }
+    .pair { display: grid; grid-template-columns: 1fr 24px 1fr; gap: 8px; align-items: center; margin: 4px 0; }
+    input, select { font: inherit; padding: 4px 6px; border: 1px solid #8f9da366; border-radius: 4px; background: transparent; color: inherit; min-width: 0; }
+    .target { display: flex; gap: 8px; align-items: center; } .target input { flex: 1; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+  \`));
+  const list = el("div", { class: "list" });
+  const status = el("span");
+  const go = el("button", { disabled: true }, "Replace");
+  let data = null, from = null, variants = [];
+  const pairs = el("div");
+  const target = el("input", { list: "all-fonts", placeholder: "New font", "aria-label": "New font" });
+  const showPairs = () => {
+    pairs.replaceChildren();
+    if (!from || !variants.length) return;
+    for (const [key, n] of from.weights) {
+      const [weight, style] = key.split(" ");
+      const pick = el("select", { "aria-label": \`New weight for \${key}\` }, ...variants.map(v => el("option", { value: v.id }, \`\${v.weight} \${v.style}\`)));
+      // The nearest weight, in the same style if there is one.
+      const best = variants.slice().sort((a, b) => (a.style !== style) - (b.style !== style) || Math.abs(a.weight - weight) - Math.abs(b.weight - weight))[0];
+      pick.value = best.id;
+      pick.dataset.key = key;
+      pairs.append(el("div", { class: "pair" }, el("span", null, \`\${from.name} \${weight} \${style} · \${n}\`), el("span", null, "→"), pick));
+    }
+    go.disabled = false;
+    const onPages = from.pages.filter(n => n !== "Library typographies").length;
+    const where = [onPages ? \`on \${onPages} \${onPages === 1 ? "page" : "pages"}\` : "", onPages < from.pages.length ? "in the library" : ""].filter(Boolean).join(" and ");
+    status.textContent = \`\${from.texts} \${from.texts === 1 ? "use" : "uses"} \${where}\`;
+  };
+  target.onchange = () => w.send({ variantsOf: target.value });
+  w.onmessage = ({ data: msg }) => {
+    if (msg.variants) {
+      variants = msg.variants;
+      if (!variants.length) status.textContent = \`Penpot has no font called "\${target.value}".\`;
+      showPairs();
+      return;
+    }
+    if (msg.done) {
+      status.textContent = msg.done;
+      go.disabled = true;
+      return;
+    }
+    data = msg;
+    list.append(el("datalist", { id: "all-fonts" }, ...data.all.map(n => el("option", { value: n }))));
+    list.append(el("h3", null, "Fonts in this file"));
+    for (const f of data.fonts) {
+      const on = el("input", { type: "radio", name: "from", "aria-label": \`Replace \${f.name}\` });
+      const row = el("label", { class: "font" }, on, el("b", null, f.name), el("small", null, \`\${f.texts} \${f.texts === 1 ? "use" : "uses"} · \${f.pages.join(", ")}\`));
+      on.onchange = () => { from = f; showPairs(); };
+      list.append(row);
+    }
+    list.append(el("h3", null, "Replace it with"), el("div", { class: "target" }, target), pairs);
+    status.textContent = "Pick the font to replace and the new one.";
+  };
+  go.onclick = () => w.send({ replace: { from: from.id, to: target.value, pairs: [...pairs.querySelectorAll("select")].map(s => [s.dataset.key, s.value]) } });
+  w.document.body.append(list, el("div", { class: "bottom" }, status, go));
+});
+win.send({
+  all: [...new Set(fonts.all.map(f => f.name))].sort((a, b) => a.localeCompare(b)),
+  fonts: [...uses.values()].sort((a, b) => b.texts - a.texts).map(u => ({ id: u.id, name: u.name, texts: u.texts, pages: [...u.pages.keys()].map(pageName), weights: [...u.weights] })),
+});
+win.onmessage = async ({ data }) => {
+  if (data.variantsOf !== undefined) {
+    const f = fonts.all.find(x => x.name === data.variantsOf);
+    win.send({ variants: f ? f.variants.map(v => ({ id: v.fontVariantId, weight: Number(v.fontWeight), style: v.fontStyle })) : [] });
+    return;
+  }
+  if (!data.replace) return;
+  const target = fonts.all.find(x => x.name === data.replace.to);
+  const source = uses.get(data.replace.from);
+  if (!target || !source) return;
+  const variantFor = new Map(data.replace.pairs.map(([key, id]) => [key, target.variants.find(v => v.fontVariantId === id)]));
+  const keyOf = (weight, style) => \`\${weight} \${style || "normal"}\`;
+  const back = penpot.currentPage;
+  let texts = 0, runs = 0, typos = 0;
+  // Penpot sets a text again in the new font once the font has loaded, and
+  // only on the open page: leave a page before that and its texts keep
+  // showing the old font. So wait on each page until the texts have changed
+  // size (a fixed-size text cannot tell, so a short while for those), and
+  // do the page you are on last.
+  const settle = async sized => {
+    const until = Date.now() + (sized.length ? 8000 : 1500);
+    await sleep(300);
+    while (Date.now() < until && sized.some(([t, w, h]) => t.width === w && t.height === h)) await sleep(150);
+  };
+  const order = [...source.pages].sort(([a], [b]) => (a === back.id) - (b === back.id));
+  for (const [pageId, list] of order) {
+    if (pageId === "library") {
+      for (const u of list) {
+        const y = typographies.find(x => x.id === u.typography);
+        if (!y) continue;
+        y.setFont(target, variantFor.get(keyOf(y.fontWeight, y.fontStyle)));
+        typos++;
+      }
+      continue;
+    }
+    // Penpot changes the open page only.
+    const page = penpotUtils.getPageById(pageId);
+    if (penpot.currentPage.id !== pageId) {
+      await penpot.openPage(page);
+      for (let i = 0; i < 40 && penpot.currentPage.id !== pageId; i++) await sleep(100);
+    }
+    print(\`\${page.name}…\`);
+    const changed = new Map();
+    for (const u of list) {
+      await breathe();
+      const t = penpot.currentPage.getShapeById(u.id);
+      if (!t) continue;
+      if (!changed.has(t.id)) changed.set(t.id, [t, t.width, t.height]);
+      if (u.start === undefined) {
+        target.applyToText(t, variantFor.get(keyOf(t.fontWeight, t.fontStyle)));
+        texts++;
+      } else {
+        const range = t.getRange(u.start, u.end);
+        target.applyToRange(range, variantFor.get(keyOf(range.fontWeight, range.fontStyle)));
+        runs++;
+      }
+    }
+    await settle([...changed.values()].filter(([t]) => t.growType !== "fixed"));
+  }
+  if (penpot.currentPage.id !== back.id) await penpot.openPage(back);
+  const count = (n, one, more) => \`\${n} \${n === 1 ? one : more}\`;
+  const done = \`\${source.name} → \${target.name}: \${count(texts, "text", "texts")}\${runs ? \`, \${count(runs, "run", "runs")} in mixed texts\` : ""}\${typos ? \`, \${count(typos, "typography", "typographies")}\` : ""}.\`;
+  print(done);
+  win.send({ done });
+};
+await win;
+return \`\${uses.size} \${uses.size === 1 ? "font" : "fonts"} in this file\`;
+`;
+
+const commentReport = `// Writes the comments of this page down as a report, for tickets or a
+// review: each thread with its number, its board, who wrote what and when,
+// and a picture of the spot (the board around the pin, the pin marked).
+// You get a zip: report.md with its pictures in images/, and report.html
+// with everything in one file to open or send.
+const RESOLVED = param("Resolved threads too", false);
+const AROUND = param("Picture of the area around the pin (px)", 480, { min: 160, max: 2000, step: 20 });
+
+const page = penpot.currentPage;
+const threads = (await page.findCommentThreads({ onlyYours: false, showResolved: RESOLVED })).sort((a, b) => a.seqNumber - b.seqNumber);
+if (threads.length === 0) return RESOLVED ? "No comments on this page." : "No open comments on this page.";
+
+// The board each pin is in: the thread's own, else the top board under it.
+// A pin outside every board names the page's root, which is no board here.
+const boards = page.root.children.filter(s => s.type === "board");
+const boardAt = p => boards.find(b => p.x >= b.x && p.y >= b.y && p.x <= b.x + b.width && p.y <= b.y + b.height) ?? null;
+const boardOf = t => (t.board && t.board.id !== page.root.id ? t.board : boardAt(t.position));
+const pictures = new Map();
+const pictureOf = async board => {
+  if (!pictures.has(board.id)) {
+    const scale = Math.min(2, 3000 / Math.max(board.width, board.height));
+    let png;
+    for (let tries = 0; !png; tries++) {
+      try {
+        png = await board.export({ type: "png", scale });
+      } catch (e) {
+        if (tries >= 4) throw e;
+        await sleep(1500);
+      }
+    }
+    pictures.set(board.id, { png, scale });
+  }
+  return pictures.get(board.id);
+};
+
+// A worker cuts the area around each pin and marks it.
+const w = createWorker(w => {
+  w.onrequest = async ({ data: o }) => {
+    const bitmap = await createImageBitmap(new Blob([o.png], { type: "image/png" }));
+    const size = Math.min(o.around * o.scale, bitmap.width, bitmap.height);
+    const px = o.x * o.scale, py = o.y * o.scale;
+    const sx = Math.max(0, Math.min(bitmap.width - size, px - size / 2)), sy = Math.max(0, Math.min(bitmap.height - size, py - size / 2));
+    const out = Math.round(Math.min(size, 960));
+    const c = new OffscreenCanvas(out, out), g = c.getContext("2d");
+    g.drawImage(bitmap, sx, sy, size, size, 0, 0, out, out);
+    // The pin: a dot on the spot and the number beside it, up and to the
+    // right (or wherever it fits), so what it points at stays visible.
+    const k = out / size, mx = (px - sx) * k, my = (py - sy) * k, r = Math.max(14, Math.round(out / 36));
+    const dx = mx + 2.4 * r < out ? 1 : -1, dy = my - 2.4 * r > 0 ? -1 : 1;
+    const cx = mx + dx * 1.5 * r, cy = my + dy * 1.5 * r;
+    g.shadowColor = "rgba(0, 0, 0, 0.4)";
+    g.shadowBlur = r / 2;
+    g.strokeStyle = "#6911d4";
+    g.lineWidth = Math.max(2, r / 7);
+    g.beginPath();
+    g.moveTo(mx, my);
+    g.lineTo(cx, cy);
+    g.stroke();
+    g.fillStyle = "#6911d4";
+    g.beginPath();
+    g.arc(mx, my, r / 4, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fill();
+    g.shadowColor = "transparent";
+    g.strokeStyle = "#ffffff";
+    g.lineWidth = Math.max(2, r / 6);
+    g.stroke();
+    g.fillStyle = "#ffffff";
+    g.font = \`bold \${Math.round(r * 0.95)}px system-ui, sans-serif\`;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(String(o.number), cx, cy + 1);
+    const bytes = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { bytes, base64: btoa(binary) };
+  };
+});
+
+const pad = n => String(n).padStart(2, "0");
+const when = d => {
+  const t = d instanceof Date ? d : new Date(d);
+  return \`\${t.getFullYear()}-\${pad(t.getMonth() + 1)}-\${pad(t.getDate())} \${pad(t.getHours())}:\${pad(t.getMinutes())}\`;
+};
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const files = {};
+const md = [], html = [];
+let open = 0;
+for (const t of threads) {
+  print(\`#\${t.seqNumber}…\`);
+  const comments = await t.findComments();
+  const board = boardOf(t);
+  if (!t.resolved) open++;
+  const state = t.resolved ? "resolved" : "open";
+  md.push(\`## #\${t.seqNumber} · \${board?.name ?? "on the page"} · \${state}\\n\`);
+  html.push(\`<section><h2>#\${t.seqNumber} <small>\${esc(board?.name ?? "on the page")} · \${state}</small></h2>\`);
+  if (board) {
+    const pic = await pictureOf(board);
+    const cut = await w.request({ png: pic.png, scale: pic.scale, x: t.position.x - board.x, y: t.position.y - board.y, around: AROUND, number: t.seqNumber });
+    files[\`images/comment-\${t.seqNumber}.png\`] = cut.bytes;
+    md.push(\`![#\${t.seqNumber}](images/comment-\${t.seqNumber}.png)\\n\`);
+    html.push(\`<img src="data:image/png;base64,\${cut.base64}" alt="#\${t.seqNumber}">\`);
+  }
+  for (const c of comments) {
+    md.push(\`**\${c.user?.name ?? "?"}** · \${when(c.date)}\\n\\n\${c.content.split("\\n").map(l => \`> \${l}\`).join("\\n")}\\n\`);
+    html.push(\`<p class="who"><b>\${esc(c.user?.name ?? "?")}</b> · \${when(c.date)}</p><blockquote>\${esc(c.content).replace(/\\n/g, "<br>")}</blockquote>\`);
+  }
+  html.push("</section>");
+}
+w.terminate();
+const title = \`Comments · \${page.name}\`;
+const summary = \`\${open} open\${RESOLVED ? \`, \${threads.length - open} resolved\` : ""} · \${when(new Date())}\`;
+files["report.md"] = \`# \${title}\\n\\n\${summary}\\n\\n\${md.join("\\n")}\`;
+files["report.html"] = \`<!doctype html>\\n<meta charset="utf-8">\\n<title>\${esc(title)}</title>\\n<style>
+  body { font: 15px/1.5 system-ui, sans-serif; color: #212529; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+  section { border-top: 1px solid #dee2e6; padding: 1rem 0 1.5rem; }
+  h2 { font-size: 18px; margin: 0 0 .6rem; } h2 small { font-weight: 400; color: #868e96; }
+  img { width: 480px; max-width: 100%; border: 1px solid #dee2e6; border-radius: 8px; }
+  .who { margin: .8rem 0 .2rem; color: #495057; } blockquote { margin: 0; padding-left: .8rem; border-left: 3px solid #ced4da; }
+</style>\\n<h1>\${esc(title)}</h1>\\n<p>\${esc(summary)}</p>\\n\${html.join("\\n")}\\n\`;
+download(\`\${title.replace(/[\\\\/:*?"<>|]+/g, "-")}.zip\`, files);
+return \`\${threads.length} \${threads.length === 1 ? "thread" : "threads"} in the report (\${summary})\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -7678,6 +8018,145 @@ penpot.selection = [copy];
 return copy;
 `;
 
+const calendar = `// Lays out a calendar: a month or a whole year, in German or English,
+// weeks from Monday or Sunday, with the week numbers if you like, the
+// weekends tinted and your dates marked ("2027-12-24 Christmas Eve" or
+// "24.12. Heiligabend", comma-separated or one a line). Each month is a
+// board to restyle; the days are texts, so it stays editable.
+const YEAR = param("Year", 2027, { min: 1900, max: 2200, step: 1 });
+const MONTH = param("Month", "Whole year", {
+  choices: ["Whole year", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+});
+const LANGUAGE = param("Language", "Deutsch", { choices: ["Deutsch", "English"] });
+const START = param("Weeks start on", "Monday", { choices: ["Monday", "Sunday"] });
+const WEEKS = param("Week numbers", true);
+const DATES = param("Marked dates", "01.01. Neujahr, 01.05. Tag der Arbeit, 03.10. Tag der Deutschen Einheit, 24.12. Heiligabend");
+const ACCENT = param("Accent colour", "#6911d4");
+const CELL = param("Day size (px)", 40, { min: 20, max: 120, step: 2 });
+
+const de = LANGUAGE === "Deutsch";
+const MONTHS = de ? ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
+  : ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAYS = de ? ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] : ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+const monday = START === "Monday";
+const header = monday ? DAYS : [DAYS[6], ...DAYS.slice(0, 6)];
+
+// Marked dates: "2027-12-24 Label", "24.12.2027 Label" or "24.12. Label" (this year).
+const marks = new Map();
+for (const raw of DATES.split(/[,\\n]/)) {
+  const entry = raw.trim();
+  let m = /^(\\d{4})-(\\d{1,2})-(\\d{1,2})\\s*(.*)$/.exec(entry), y, mo, d, label;
+  if (m) [, y, mo, d, label] = m;
+  else if ((m = /^(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})?\\s*(.*)$/.exec(entry))) [, d, mo, y, label] = m;
+  else continue;
+  const key = \`\${Number(y || YEAR)}-\${Number(mo)}-\${Number(d)}\`;
+  marks.set(key, [...(marks.get(key) ?? []), label.trim()].filter(Boolean));
+}
+// ISO 8601 week number.
+const isoWeek = date => {
+  const t = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  return Math.ceil(((t - yearStart) / 86400000 + 1) / 7);
+};
+const now = new Date();
+const todayKey = \`\${now.getFullYear()}-\${now.getMonth() + 1}-\${now.getDate()}\`;
+
+// Rows of months a bit further apart: Penpot writes each board's name above it.
+const PAD = Math.round(CELL * 0.5), GAP = Math.round(CELL * 0.75), ROW_GAP = Math.round(CELL * 1.5);
+const cols = 7 + (WEEKS ? 1 : 0);
+const monthWidth = cols * CELL + 2 * PAD;
+const monthHeight = PAD + CELL * 1.2 + CELL * 0.8 + 6 * CELL + PAD;
+const size = v => String(Math.round(v));
+const text = (chars, x, y, fontSize, { weight = "400", colour = "#212529", name } = {}) => {
+  const t = Text(chars, { name: name ?? chars, x: Math.round(x), y: Math.round(y), fontSize: size(fontSize), fontWeight: weight });
+  t.fills = [fill(colour)];
+  return t;
+};
+// A text centred in its cell: as wide as the cell, aligned to the middle.
+const centred = (chars, cx, cy, fontSize, opts) => {
+  const t = text(chars, cx - CELL / 2, cy - fontSize * 0.7, fontSize, opts);
+  t.growType = "fixed";
+  t.resize(CELL, Math.round(fontSize * 1.4));
+  t.align = "center";
+  return t;
+};
+
+// A pause now and then: on a busy page each new layer takes Penpot longer.
+let rested = Date.now();
+const breathe = async () => {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+};
+
+async function month(index, X, Y) {
+  const board = Board({ name: \`\${MONTHS[index]} \${YEAR}\`, x: X, y: Y, width: monthWidth, height: Math.round(monthHeight), fills: [fill("#ffffff")] });
+  board.borderRadius = Math.round(CELL * 0.3);
+  board.strokes = [stroke("#e9ecef", 1)];
+  const put = s => (board.appendChild(s), s);
+  put(text(\`\${MONTHS[index]} \${YEAR}\`, X + PAD, Y + PAD, CELL * 0.45, { weight: "700", name: "title" }));
+  const top = Y + PAD + CELL * 1.2;
+  const left = X + PAD + (WEEKS ? CELL : 0);
+  if (WEEKS) put(centred(de ? "KW" : "Wk", X + PAD + CELL / 2, top + CELL * 0.4, CELL * 0.26, { colour: "#adb5bd", name: "week" }));
+  header.forEach((d, i) => put(centred(d, left + i * CELL + CELL / 2, top + CELL * 0.4, CELL * 0.28, { weight: "600", colour: "#868e96", name: d })));
+  const first = new Date(YEAR, index, 1);
+  const offset = (first.getDay() + (monday ? 6 : 0)) % 7;
+  const days = new Date(YEAR, index + 1, 0).getDate();
+  const notes = [];
+  for (let day = 1; day <= days; day++) {
+    await breathe();
+    const cellIndex = offset + day - 1, row = Math.floor(cellIndex / 7), col = cellIndex % 7;
+    const cx = left + col * CELL + CELL / 2, cy = top + CELL * 0.8 + row * CELL + CELL / 2;
+    const date = new Date(YEAR, index, day);
+    const weekend = date.getDay() === 0 || date.getDay() === 6;
+    const key = \`\${YEAR}-\${index + 1}-\${day}\`;
+    const marked = marks.get(key);
+    // The week of the row's Monday (with weeks from Sunday, the day after it).
+    if (WEEKS && (col === 0 || day === 1)) put(centred(String(isoWeek(new Date(YEAR, index, day - col + (monday ? 0 : 1)))), X + PAD + CELL / 2, cy, CELL * 0.24, { colour: "#adb5bd", name: "week" }));
+    if (marked) {
+      const dot = put(Ellipse({ name: \`mark · \${day}\`, x: Math.round(cx - CELL * 0.4), y: Math.round(cy - CELL * 0.4), width: Math.round(CELL * 0.8), height: Math.round(CELL * 0.8), fills: [fill(ACCENT)] }));
+      dot.name = \`mark · \${marked.join(", ") || day}\`;
+      if (marked.length) notes.push(\`\${day}. \${marked.join(", ")}\`);
+    } else if (key === todayKey) {
+      const ring = put(Ellipse({ name: "today", x: Math.round(cx - CELL * 0.4), y: Math.round(cy - CELL * 0.4), width: Math.round(CELL * 0.8), height: Math.round(CELL * 0.8), fills: [] }));
+      ring.strokes = [stroke(ACCENT, 1.5)];
+    }
+    put(centred(String(day), cx, cy, CELL * 0.32, { weight: marked ? "700" : "400", colour: marked ? "#ffffff" : weekend ? "#e03131" : "#212529", name: String(day) }));
+  }
+  // The marked days, written under the month.
+  if (notes.length) {
+    const list = text(notes.join("\\n"), X + PAD, Y + monthHeight - PAD * 0.4, CELL * 0.26, { colour: "#495057", name: "marked days" });
+    board.resize(monthWidth, Math.round(monthHeight + notes.length * CELL * 0.26 * 1.3 + PAD * 0.4));
+    board.appendChild(list);
+  }
+  return board;
+}
+
+const onPage = penpot.currentPage.root.children;
+const X = onPage.length ? Math.round(Math.max(...onPage.map(s => s.x + s.width)) + 200) : 0;
+const Y = onPage.length ? Math.round(Math.min(...onPage.map(s => s.y))) : 0;
+const EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const which = MONTH === "Whole year" ? [...Array(12).keys()] : [EN.indexOf(MONTH)];
+// Four months a row, each row below the tallest month above it.
+const made = [];
+let rowTop = Y, rowHeight = 0;
+for (const [i, m] of which.entries()) {
+  if (i > 0 && i % 4 === 0) {
+    rowTop += rowHeight + ROW_GAP;
+    rowHeight = 0;
+  }
+  const board = await month(m, X + (i % 4) * (monthWidth + GAP), Math.round(rowTop));
+  rowHeight = Math.max(rowHeight, board.height);
+  made.push(board);
+}
+viewport.focus(made);
+const markedHere = [...marks.keys()].filter(k => k.startsWith(\`\${YEAR}-\`) && which.includes(Number(k.split("-")[1]) - 1)).length;
+return \`\${made.length === 12 ? \`The year \${YEAR}\` : \`\${MONTH} \${YEAR}\`}: \${made.length} \${made.length === 1 ? "month" : "months"}\${markedHere ? \`, \${markedHere} marked \${markedHere === 1 ? "day" : "days"}\` : ""}\`;
+`;
+
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
 const find = await prompt("Find", "");
 if (!find) return "Nothing to find.";
@@ -10549,6 +11028,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:align", name: "Align and distribute the selection", group: "Penpot", lang: "js", code: alignDistribute },
   { id: "example:swap-colour", name: "Swap a colour on the page", group: "Penpot", lang: "js", code: swapColour },
   { id: "example:fonts", name: "Fonts used on this page", group: "Penpot", lang: "js", code: fontsUsed },
+  { id: "example:font-replace", name: "Replace a font in the whole file", group: "Penpot", lang: "js", code: fontReplace },
   { id: "example:flex", name: "Flex layout for the selected boards", group: "Penpot", lang: "js", code: flexLayout },
   { id: "example:export-preview", name: "Export preview of the selection", group: "Penpot", lang: "js", code: exportPreview },
   { id: "example:remove-hidden", name: "Delete hidden layers", group: "Penpot", lang: "js", code: removeHidden },
@@ -10566,6 +11046,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
   { id: "example:comment-selection", name: "Comment on the selected layers", group: "Penpot", lang: "js", code: commentSelection },
+  { id: "example:comment-report", name: "Comment report with pictures (Markdown, HTML)", group: "Penpot", lang: "js", code: commentReport },
   { id: "example:design-check", name: "Check the design: colours, tokens, grid, text styles, names", group: "Penpot", lang: "js", code: designCheck },
   { id: "example:components-usage", name: "Where components are used, and swap them", group: "Penpot", lang: "js", code: componentsUsage },
   { id: "example:csv-merge", name: "Fill a template from a CSV table", group: "Penpot", lang: "js", code: csvMerge },
@@ -10679,6 +11160,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:spell-check", name: "Check the spelling (English, German)", group: "Misc", lang: "js", code: spellCheck },
   { id: "example:chart-from-table", name: "Chart from a table: bars, lines, donut", group: "Misc", lang: "js", code: chartFromTable },
   { id: "example:sticky-notes", name: "Sticky notes from a list", group: "Misc", lang: "js", code: stickyNotes },
+  { id: "example:calendar", name: "Calendar: a month or a year", group: "Misc", lang: "js", code: calendar },
   { id: "example:placeholder", name: "Lorem ipsum generator", group: "Misc", lang: "js", code: placeholder },
   { id: "example:gradients", name: "Random gradients", group: "Misc", lang: "js", code: gradients },
   { id: "example:truchet", name: "Truchet tiles", group: "Misc", lang: "js", code: truchet },

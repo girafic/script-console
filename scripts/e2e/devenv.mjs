@@ -667,6 +667,10 @@ return JSON.stringify(1);`,
       report(true, `example ${id}: checked below (it draws on a page of its own and goes there)`);
       continue;
     }
+    if (id === "example:calendar") {
+      report(true, `example ${id}: checked below, with one month (a whole year is twelve boards of 40 texts)`);
+      continue;
+    }
     if (id === "example:contents-board") {
       report(true, `example ${id}: checked below, on its own (it exports every board of the page)`);
       continue;
@@ -2091,6 +2095,91 @@ return JSON.stringify(c ? penpotUtils.findShapes(s => s.type === "text", c).map(
     await setting("Effect", "Blur the background");
     const depthMap = await u.json(`const d = penpot.currentPage.root.children.find(s => s.name === "e2e4 depth photo (depth)"); return JSON.stringify(d ? [Math.round(d.width), !!d.fills[0]?.fillImage] : null);`);
     report(r.ok && JSON.stringify(depthMap) === "[240,true]", "Depth in the browser: the depth map as a picture next to the layer", { depthMap, out: r.output.replace(/\n/g, " | ").slice(-160) });
+
+    // --- a calendar, a comment report, a font replaced in the whole file ---------------
+    await u.pick("example:calendar");
+    await setting("Year", 2028);
+    await setting("Month", "March");
+    await setting("Language", "English");
+    r = await u.run();
+    const march = await u.json(`const b = penpot.currentPage.root.children.find(s => s.name === "March 2028");
+const result = b ? { days: b.children.filter(s => s.type === "text" && /^\\d+$/.test(s.characters) && s.name !== "week").length, marks: b.children.filter(s => /^mark ·/.test(s.name)).length,
+  weeks: b.children.filter(s => s.name === "week").sort((a, c) => a.y - c.y).map(s => s.characters).join() } : null;
+b?.remove();
+return JSON.stringify(result);`);
+    await u.pick("example:calendar");
+    await setting("Year", 2027);
+    await setting("Month", "Whole year");
+    await setting("Language", "Deutsch");
+    // March 2028 begins on a Wednesday: ISO weeks 9 to 13, no date marked (they are 2027's).
+    report(r.ok && march?.days === 31 && march.marks === 0 && march.weeks === "Wk,9,10,11,12,13", "Calendar: March 2028 in English, 31 days, ISO week numbers", { march, out: r.output.replace(/\n/g, " | ").slice(0, 160) });
+
+    const review = await u.json(`const b = Board({ name: "e2e4 Review", x: 12000, y: 9600, width: 320, height: 240, fills: [fill("#fff9db")] },
+  Rectangle({ name: "e2e4 Review button", x: 12040, y: 9760, width: 240, height: 44, fills: [fill("#e8590c")] }));
+const t = await penpot.currentPage.addCommentThread("e2e4 Make the button bigger", { x: 12160, y: 9782 });
+return JSON.stringify(t.seqNumber);`);
+    await page.waitForTimeout(1500);
+    await u.pick("example:comment-report");
+    const [reportZip, reportRun] = await Promise.all([page.waitForEvent("download", { timeout: 180_000 }), u.done(await u.start(), 180_000)]);
+    const reportFiles = unzipSync(new Uint8Array(readFileSync(await reportZip.path())));
+    const reportMd = new TextDecoder().decode(reportFiles["report.md"] ?? new Uint8Array());
+    const reportHtml = new TextDecoder().decode(reportFiles["report.html"] ?? new Uint8Array());
+    const reportPng = reportFiles[`images/comment-${review}.png`];
+    await u.json(`const t = (await penpot.currentPage.findCommentThreads({ onlyYours: false, showResolved: true })).find(t => t.seqNumber === ${review});
+if (t) await penpot.currentPage.removeCommentThread(t);
+return JSON.stringify(1);`);
+    report(
+      reportRun.ok && new RegExp(`## #${review} · e2e4 Review · open\\n\\n!\\[#${review}\\]\\(images/comment-${review}\\.png\\)`).test(reportMd) && /> e2e4 Make the button bigger/.test(reportMd)
+        && reportPng && String.fromCharCode(...reportPng.slice(1, 4)) === "PNG" && /<img src="data:image\/png;base64,/.test(reportHtml),
+      "Comment report: the thread in report.md with its picture, report.html with the pictures inside",
+      { file: reportZip.suggestedFilename(), md: reportMd.slice(0, 200), out: reportRun.output.replace(/\n/g, " | ").slice(-160) },
+    );
+
+    // A font nobody else here uses, on this page and on a page of its own.
+    const fontPages = await u.json(`const mono = penpot.fonts.all.find(f => f.name === "Space Mono");
+const home = penpot.currentPage;
+const a = Text("e2e4 regular", { name: "e2e4 mono", x: 12400, y: 9600, fontSize: "20" });
+mono.applyToText(a, mono.variants.find(v => v.fontWeight === "400" && v.fontStyle === "normal"));
+const b = Text("e2e4 bold", { name: "e2e4 mono bold", x: 12400, y: 9640, fontSize: "20" });
+mono.applyToText(b, mono.variants.find(v => v.fontWeight === "700" && v.fontStyle === "normal"));
+const other = penpot.createPage();
+other.name = "e2e4 fonts";
+await penpot.openPage(other);
+for (let i = 0; i < 40 && penpot.currentPage.id !== other.id; i++) await sleep(100);
+const there = Text("e2e4 elsewhere", { name: "e2e4 mono there", x: 0, y: 0, fontSize: "20" });
+mono.applyToText(there);
+await sleep(2000);
+const thereWidth = Math.round(there.width);
+await penpot.openPage(home);
+for (let i = 0; i < 40 && penpot.currentPage.id !== home.id; i++) await sleep(100);
+return JSON.stringify({ home: home.id, other: other.id, thereWidth });`);
+    await page.waitForTimeout(1500);
+    await u.pick("example:font-replace");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 60_000 });
+    await scWin().getByLabel("Replace Space Mono").check();
+    await scWin().getByLabel("New font").fill("Roboto Mono");
+    await scWin().getByLabel("New font").dispatchEvent("change");
+    await scWin().getByLabel("New weight for 700 normal").waitFor({ timeout: 10_000 });
+    const fontRows = await scWin().locator(".font", { hasText: "Space Mono" }).innerText();
+    await scWin().getByRole("button", { name: "Replace" }).click();
+    await scWin().getByText(/Space Mono → Roboto Mono/).waitFor({ timeout: 120_000 });
+    const fontStatus = await scWin().locator(".bottom span").innerText();
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    const fontSwap = await u.json(`const mine = penpotUtils.findShapes(s => /^e2e4 mono/.test(s.name), penpot.currentPage.root).map(t => [t.name, t.fontFamily, t.fontWeight]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+const other = penpotUtils.getPageById(${JSON.stringify(fontPages.other)});
+const thereText = penpotUtils.findShapes(s => s.type === "text", other.root);
+const there = thereText.map(t => t.fontFamily), thereWidth = Math.round(thereText[0]?.width ?? 0);
+const back = penpot.currentPage.id === ${JSON.stringify(fontPages.home)};
+penpot.currentFile.pages.find(p => p.id === ${JSON.stringify(fontPages.other)})?.remove();
+return JSON.stringify({ mine, there, thereWidth, back });`);
+    report(
+      r.ok && fontSwap.back && JSON.stringify(fontSwap.mine) === JSON.stringify([["e2e4 mono", "Roboto Mono", "400"], ["e2e4 mono bold", "Roboto Mono", "700"]]) && fontSwap.there.join() === "Roboto Mono"
+        && /3 uses · .*e2e4 fonts/.test(fontRows) && /3 texts\.$/.test(fontStatus) && fontSwap.thereWidth !== fontPages.thereWidth,
+      "Replace a font: Space Mono → Roboto Mono on two pages (set again in it there too), the bold one to 700, back on the page it started on",
+      { fontSwap, fontPages, fontRows, fontStatus },
+    );
 
     // Tidy up.
     await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || s.getPluginData("isometric-of") || /^(Diff · e2e4 |Markdown · e2e4 )/.test(s.name))) s.remove();

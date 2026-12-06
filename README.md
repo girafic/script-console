@@ -104,9 +104,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 151 in eight groups:
+- **Examples**, 154 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (58): check the design (colours from no library; colours,
+  - *Penpot* (60): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -129,6 +129,8 @@ change that once took an AI session is a script you can keep, rerun and share.
     edit, applied to the layers); make library
     typographies from the text styles in use (named Heading, Body, Small…,
     applied to the texts); try font pairs on your own words and apply one;
+    replace a font in the whole file (every page, words in mixed texts, the
+    library's typographies; each weight to the nearest one of the new font);
     list what the library has that nothing in the file uses (colours,
     typographies, components, tokens) and remove it; clean up layers
     (groups with one layer, empty boards, masks that cut nothing, layers
@@ -157,7 +159,9 @@ change that once took an AI session is a script you can keep, rerun and share.
     show and unlock everything; remove empty boards and groups; round to
     whole pixels; save the page's colours to the library; repeat a layer in
     a grid; a file overview (versions, libraries, who is here); save a
-    version; list the comments on a page; comment on the selected layers;
+    version; list the comments on a page; the comments as a report for a
+    ticket or a review (Markdown and HTML, a picture of each spot with its
+    pin); comment on the selected layers;
     watch the selection live; keep icon components in step with a folder
     of SVG files (new ones become components, changed ones get the new
     artwork and their copies follow; a fingerprint per icon tells what
@@ -226,7 +230,7 @@ change that once took an AI session is a script you can keep, rerun and share.
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
     search over layer names.
-  - *Misc* (21): Poisson-disc scatter, sunflower spiral, arrange the
+  - *Misc* (22): Poisson-disc scatter, sunflower spiral, arrange the
     selection in a grid, random colours, sort layers by name, find and
     replace in text layers, check text contrast (WCAG), pseudo-translate
     texts (accents, about 35 % longer, brackets, and back) to see where a
@@ -243,7 +247,9 @@ change that once took an AI session is a script you can keep, rerun and share.
     text on a circle as outlines (the font's own glyphs and kerning, read
     with fontkit); shapes Penpot has no tool for (squircles with smooth
     corners, blobs, wave dividers, stars and polygons with rounded points);
-    sticky notes from a list, in titled columns, coloured by tag.
+    sticky notes from a list, in titled columns, coloured by tag; a
+    calendar for a month or a year (German or English, weeks from Monday or
+    Sunday, ISO week numbers, your dates marked) as boards and texts.
 
   <p>
     <img src="docs/script-console-svgo.png" width="49%" alt="Optimise an SVG: preview, sizes before and after, every SVGO setting">
