@@ -1676,6 +1676,68 @@ viewport.focus(boards);
 return \`\${notes} layers annotated on \${boards.length} \${boards.length === 1 ? "board" : "boards"}; the notes are in "\${made.map(g => g.name).join('", "')}"\`;
 `;
 
+const contentsBoard = `// Makes a contents board for this page: a small picture of every board,
+// with its name, in a grid to the left of them. In view mode (the
+// prototype) a click on a picture goes to that board; when the page has no
+// flow yet, view mode starts on the contents. Running it again replaces
+// the contents board, so pictures and names stay up to date.
+const COLUMNS = param("Columns", 4, { min: 1, max: 10, step: 1 });
+const WIDTH = param("Picture width", 240, { min: 80, max: 600, step: 20 });
+const TITLE = param("Title", "Contents");
+const LINK = param("Link to the boards", true);
+const KEY = "contents-of";
+
+const page = penpot.currentPage;
+for (const old of page.root.children.filter(s => s.getPluginData(KEY) === page.id)) old.remove();
+const boards = page.root.children.filter(s => s.type === "board" && !s.hidden).sort((a, b) => a.y - b.y || a.x - b.x);
+if (boards.length === 0) return "There are no boards on this page.";
+
+const GAP = 32, PAD = 40, BOX = Math.round(WIDTH * 0.75), LABEL = 28;
+const columns = Math.min(COLUMNS, boards.length), rowsCount = Math.ceil(boards.length / columns);
+const width = PAD * 2 + columns * WIDTH + (columns - 1) * GAP;
+const height = PAD + 56 + rowsCount * (BOX + LABEL) + (rowsCount - 1) * GAP + PAD;
+const X = Math.min(...boards.map(b => b.x)) - width - 200, Y = Math.min(...boards.map(b => b.y));
+
+const exportPng = async (board, scale) => {
+  // Penpot exports what it has saved: right after a change, wait a moment.
+  for (let tries = 0; ; tries++) {
+    try {
+      return await board.export({ type: "png", scale });
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+};
+const contents = Board({ name: TITLE, x: X, y: Y, width, height, fills: [fill("#ffffff")] });
+contents.setPluginData(KEY, page.id);
+const title = Text(TITLE, { name: "Title", x: X + PAD, y: Y + PAD - 8, fontSize: "28" });
+title.fontWeight = "700";
+title.fills = [fill("#212529")];
+contents.appendChild(title);
+for (const [i, b] of boards.entries()) {
+  print(\`\${i + 1} of \${boards.length}: \${b.name}\`);
+  const cx = X + PAD + (i % columns) * (WIDTH + GAP);
+  const cy = Y + PAD + 56 + Math.floor(i / columns) * (BOX + LABEL + GAP);
+  // The picture fits the box; twice the pixels, for sharp screens.
+  const fit = Math.min(WIDTH / b.width, BOX / b.height);
+  const bytes = await exportPng(b, Math.min(2, fit * 2));
+  const img = await penpot.uploadMediaData(\`\${b.name} (contents)\`, bytes, "image/png");
+  const pw = Math.round(b.width * fit), ph = Math.round(b.height * fit);
+  const cell = Board({ name: b.name, x: cx, y: cy, width: WIDTH, height: BOX + LABEL, fills: [] },
+    Rectangle({ name: "Box", x: cx, y: cy, width: WIDTH, height: BOX, fills: [fill("#f1f3f5")], borderRadius: 8 }),
+    Rectangle({ name: "Picture", x: cx + Math.round((WIDTH - pw) / 2), y: cy + Math.round((BOX - ph) / 2), width: pw, height: ph, fills: [{ fillOpacity: 1, fillImage: img }] }));
+  const label = Text(b.name, { name: "Name", x: cx, y: cy + BOX + 6, fontSize: "14" });
+  label.fills = [fill("#495057")];
+  cell.appendChild(label);
+  contents.appendChild(cell);
+  if (LINK) cell.addInteraction("click", { type: "navigate-to", destination: b });
+}
+penpot.selection = [contents];
+viewport.focus(contents);
+return \`"\${TITLE}" with \${boards.length} boards\${LINK ? ", each a link in view mode" : ""}\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -2899,6 +2961,431 @@ for (const p of parts) board.appendChild(p);
 penpot.selection = [board];
 viewport.focus(board);
 return \`\${KIND} chart of \${series.length} \${series.length === 1 ? "series" : "series"} × \${categories.length} rows\`;
+`;
+
+const imagesShrink = `// Finds pictures stored much larger than they are shown, on this page (or
+// in the selection), and makes them smaller, in a window: per picture or
+// all at once. "Keep" is how much larger than shown a picture may stay:
+// 2 keeps it sharp on screens with twice the pixels. A picture used by
+// several layers is made just large enough for the largest of them. The
+// smaller pictures are made in this browser and replace the old ones in
+// their layers; ⌘Z in Penpot brings the old ones back. SVG and GIF
+// pictures are left as they are.
+const ONLY_SELECTION = param("Only the selection", false);
+const KEEP = param("Keep (× the shown size)", 2, { min: 1, max: 4, step: 0.5 });
+const FORMAT = param("Save as", "Same type", { choices: ["Same type", "WebP", "JPEG"] });
+const QUALITY = param("Quality (JPEG, WebP)", 0.86, { min: 0.5, max: 1, step: 0.02 });
+
+const root = penpot.currentPage.root;
+const scope = ONLY_SELECTION ? selection() : [root];
+if (scope.length === 0) return "Select the layers to look at, or switch \\"Only the selection\\" off.";
+const layers = [...new Map(scope.flatMap(s => [s, ...penpotUtils.findShapes(() => true, s)]).map(s => [s.id, s])).values()];
+
+// Each picture, with the layers that show it and the size it needs.
+const pictures = new Map();
+for (const s of layers) {
+  for (const f of Array.isArray(s.fills) ? s.fills : []) {
+    const img = f.fillImage;
+    if (!img || /svg|gif/i.test(img.mtype ?? "")) continue;
+    const need = Math.max((s.width * KEEP) / img.width, (s.height * KEEP) / img.height);
+    const p = pictures.get(img.id) ?? { img, need: 0, layers: [] };
+    p.need = Math.max(p.need, need);
+    p.layers.push(s);
+    pictures.set(img.id, p);
+  }
+}
+const big = [...pictures.values()].filter(p => p.need < 0.75)
+  .map(p => ({ ...p, to: { width: Math.max(1, Math.round(p.img.width * p.need)), height: Math.max(1, Math.round(p.img.height * p.need)) } }));
+print(\`\${pictures.size} pictures, \${big.length} stored larger than needed\`);
+if (big.length === 0) return pictures.size === 0 ? "No pictures here." : "No picture is stored much larger than it is shown.";
+for (const p of big) p.bytes = await p.img.data();
+const kb = n => (n >= 1e6 ? \`\${(n / 1e6).toFixed(1)} MB\` : \`\${Math.max(1, Math.round(n / 1000))} KB\`);
+
+const w = createWorker(w => {
+  w.onrequest = async ({ data }) => {
+    const bitmap = await createImageBitmap(new Blob([data.bytes], { type: data.from }));
+    const canvas = new OffscreenCanvas(data.width, data.height);
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, data.width, data.height);
+    const blob = await canvas.convertToBlob({ type: data.to, quality: data.quality });
+    return new Uint8Array(await blob.arrayBuffer());
+  };
+});
+const typeFor = from => (FORMAT === "WebP" ? "image/webp" : FORMAT === "JPEG" ? "image/jpeg" : /png|webp|jpe?g/i.test(from ?? "") ? from : "image/png");
+
+async function shrink(p) {
+  const to = typeFor(p.img.mtype);
+  const bytes = await w.request({ bytes: p.bytes, from: p.img.mtype ?? "image/png", to, width: p.to.width, height: p.to.height, quality: QUALITY });
+  const img = await penpot.uploadMediaData(p.img.name ?? "picture", bytes, to);
+  // The new picture, cropped and scaled the way the old one was.
+  const replaced = { id: img.id, width: img.width, height: img.height, mtype: img.mtype ?? to, name: img.name, keepAspectRatio: p.img.keepAspectRatio ?? false };
+  for (const layer of p.layers) {
+    layer.fills = layer.fills.map(f => (f.fillImage?.id === p.img.id ? { ...f, fillImage: replaced } : f));
+  }
+  p.after = bytes.length;
+  return bytes.length;
+}
+
+const rows = () => big.map((p, i) => ({
+  i, done: p.after !== undefined,
+  name: [...new Set(p.layers.map(l => l.name))].slice(0, 3).join(", ") + (p.layers.length > 3 ? \` +\${p.layers.length - 3}\` : ""),
+  detail: \`\${p.img.width} × \${p.img.height}, \${kb(p.bytes.length)} → \${p.to.width} × \${p.to.height}\${p.after !== undefined ? \`, \${kb(p.after)}\` : ""}\`,
+}));
+const win = createWindow({ title: \`Pictures larger than shown · \${big.length}\`, width: 480, height: 480 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; overflow: auto; padding: 0 8px 12px; }
+    .top { display: flex; gap: 8px; align-items: center; padding: 10px 6px; }
+    .top span { flex: 1; opacity: .75; }
+    .row { display: flex; gap: 8px; align-items: center; padding: 6px; border-radius: 6px; cursor: pointer; }
+    .row:hover { background: #8f9da322; }
+    .row div { flex: 1; min-width: 0; }
+    .row small { display: block; opacity: .7; }
+    .row.done small { color: #2b8a3e; opacity: 1; }
+    button { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    .row button { background: transparent; color: inherit; border-color: #8f9da388; }
+  \`));
+  w.onmessage = ({ data: items }) => {
+    const left = items.filter(r => !r.done).length;
+    w.document.body.replaceChildren(el("div", { class: "top" },
+      el("span", null, left ? "Click a line to select its layers." : "All done."),
+      ...(left ? [el("button", { onclick: e => { e.target.disabled = true; w.send({ all: true }); } }, \`Shrink all \${left}\`)] : [])),
+      ...items.map(r => el("div", { class: r.done ? "row done" : "row", onclick: () => w.send({ select: r.i }) },
+        el("div", null, el("b", null, r.name), el("small", null, r.detail)),
+        ...(r.done ? [] : [el("button", { onclick: e => { e.stopPropagation(); e.target.disabled = true; w.send({ shrink: r.i }); } }, "Shrink")]))));
+  };
+});
+win.send(rows());
+let before = 0, after = 0;
+win.onmessage = async ({ data }) => {
+  if (data.select !== undefined) {
+    penpot.selection = big[data.select].layers;
+    viewport.focus(big[data.select].layers);
+    return;
+  }
+  const todo = data.all ? big.filter(p => p.after === undefined) : [big[data.shrink]].filter(p => p && p.after === undefined);
+  for (const p of todo) {
+    before += p.bytes.length;
+    after += await shrink(p);
+    print(\`\${p.layers[0].name}: \${kb(p.bytes.length)} → \${kb(p.after)}\`);
+    win.send(rows());
+  }
+};
+await win;
+w.terminate();
+const done = big.filter(p => p.after !== undefined).length;
+return done ? \`\${done} pictures smaller: \${kb(before)} → \${kb(after)}\` : \`\${big.length} pictures could be smaller; none changed\`;
+`;
+
+const fontFromBoards = `// Makes a font from the selected boards: each board is one glyph, drawn
+// with filled shapes (paths, rectangles, ellipses, text; text is turned
+// into outlines). The board's name says which character it is: "A", "ä",
+// "U+00E4" or "uni00E4"; any other name ("arrow-left") makes an icon on
+// the private-use codes from U+E000. Boards as tall as the tallest one make
+// the em square; "Baseline above the bottom" sets where letters sit.
+// Strokes and pictures are not part of a glyph: outline strokes in Penpot
+// first. You get a zip: the font (.otf), a CSS file and a preview page.
+// The font is built in this browser with opentype.js (MIT) from jsDelivr.
+const FAMILY = param("Font name", "My Font");
+const BASELINE = param("Baseline above the bottom (px)", 0, { min: 0, max: 1000, step: 1 });
+const OTHERS = param("Names that are not one character", "Icons from U+E000", { choices: ["Icons from U+E000", "Leave them out"] });
+
+const boards = selection().filter(s => s.type === "board").sort((a, b) => a.y - b.y || a.x - b.x);
+if (boards.length === 0) return "Select the boards to make glyphs of: one board per character.";
+const EM = Math.max(...boards.map(b => b.height));
+const UNITS = 1000, scale = UNITS / EM;
+
+// Which character each board is.
+let nextIcon = 0xe000;
+const glyphs = [];
+const skipped = [];
+for (const board of boards) {
+  const name = board.name.trim();
+  const code = /^(?:U\\+|uni)([0-9a-f]{4,6})$/i.exec(name);
+  let unicode = null;
+  if (code) unicode = parseInt(code[1], 16);
+  else if ([...name].length === 1) unicode = name.codePointAt(0);
+  else if (OTHERS === "Icons from U+E000") unicode = nextIcon++;
+  if (unicode === null) {
+    skipped.push(name);
+    continue;
+  }
+  if (glyphs.some(g => g.unicode === unicode)) {
+    skipped.push(\`\${name} (U+\${unicode.toString(16).toUpperCase()} twice)\`);
+    continue;
+  }
+  glyphs.push({ board, name, unicode });
+}
+
+// --- SVG to outlines ---------------------------------------------------------
+const multiply = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+function parseTransform(text) {
+  let m = [1, 0, 0, 1, 0, 0];
+  for (const [, fn, args] of (text ?? "").matchAll(/(\\w+)\\s*\\(([^)]*)\\)/g)) {
+    const v = args.split(/[\\s,]+/).filter(Boolean).map(Number);
+    let t = [1, 0, 0, 1, 0, 0];
+    if (fn === "matrix") t = v;
+    else if (fn === "translate") t = [1, 0, 0, 1, v[0], v[1] ?? 0];
+    else if (fn === "scale") t = [v[0], 0, 0, v[1] ?? v[0], 0, 0];
+    else if (fn === "rotate") {
+      const a = (v[0] * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+      t = [c, s, -s, c, 0, 0];
+      if (v.length === 3) t = multiply(multiply([1, 0, 0, 1, v[1], v[2]], t), [1, 0, 0, 1, -v[1], -v[2]]);
+    } else if (fn === "skewX") t = [1, 0, Math.tan((v[0] * Math.PI) / 180), 1, 0, 0];
+    else if (fn === "skewY") t = [1, Math.tan((v[0] * Math.PI) / 180), 0, 1, 0, 0];
+    m = multiply(m, t);
+  }
+  return m;
+}
+const attrsOf = text => Object.fromEntries([...text.matchAll(/([\\w:-]+)\\s*=\\s*("([^"]*)"|'([^']*)')/g)].map(m => [m[1], m[3] ?? m[4]]));
+const styleOf = (a, key) => {
+  const m = new RegExp(\`(?:^|;)\\\\s*\${key}\\\\s*:\\\\s*([^;]+)\`).exec(a.style ?? "");
+  return (m ? m[1] : a[key])?.trim();
+};
+
+// An arc as cubic curves (SVG's endpoint form).
+function arcToCubics(x1, y1, rx, ry, angle, large, sweep, x2, y2) {
+  if (!rx || !ry) return [["L", x2, y2]];
+  const phi = (angle * Math.PI) / 180, cos = Math.cos(phi), sin = Math.sin(phi);
+  const dx = (x1 - x2) / 2, dy = (y1 - y2) / 2;
+  const xp = cos * dx + sin * dy, yp = -sin * dx + cos * dy;
+  rx = Math.abs(rx); ry = Math.abs(ry);
+  const lambda = (xp * xp) / (rx * rx) + (yp * yp) / (ry * ry);
+  if (lambda > 1) { rx *= Math.sqrt(lambda); ry *= Math.sqrt(lambda); }
+  const sign = large === sweep ? -1 : 1;
+  const num = rx * rx * ry * ry - rx * rx * yp * yp - ry * ry * xp * xp;
+  const coef = sign * Math.sqrt(Math.max(0, num / (rx * rx * yp * yp + ry * ry * xp * xp)));
+  const cxp = (coef * rx * yp) / ry, cyp = (-coef * ry * xp) / rx;
+  const cx = cos * cxp - sin * cyp + (x1 + x2) / 2, cy = sin * cxp + cos * cyp + (y1 + y2) / 2;
+  const ang = (ux, uy, vx, vy) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+  let t1 = ang(1, 0, (xp - cxp) / rx, (yp - cyp) / ry);
+  let dt = ang((xp - cxp) / rx, (yp - cyp) / ry, (-xp - cxp) / rx, (-yp - cyp) / ry);
+  if (!sweep && dt > 0) dt -= 2 * Math.PI;
+  if (sweep && dt < 0) dt += 2 * Math.PI;
+  const parts = Math.ceil(Math.abs(dt) / (Math.PI / 2));
+  const out = [];
+  const step = dt / parts, k = (4 / 3) * Math.tan(step / 4);
+  const at = t => [cx + rx * Math.cos(t) * cos - ry * Math.sin(t) * sin, cy + rx * Math.cos(t) * sin + ry * Math.sin(t) * cos];
+  const tangent = t => [-rx * Math.sin(t) * cos - ry * Math.cos(t) * sin, -rx * Math.sin(t) * sin + ry * Math.cos(t) * cos];
+  for (let i = 0; i < parts; i++) {
+    const a = t1 + i * step, b = a + step;
+    const [ax, ay] = at(a), [bx, by] = at(b), [tax, tay] = tangent(a), [tbx, tby] = tangent(b);
+    out.push(["C", ax + k * tax, ay + k * tay, bx - k * tbx, by - k * tby, bx, by]);
+  }
+  return out;
+}
+
+// Path data → absolute M, L, C, Q, Z commands.
+function pathCommands(d) {
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\\d*\\.\\d+|\\d+\\.?)(?:e[-+]?\\d+)?/gi) ?? [];
+  const out = [];
+  let i = 0, cmd = "", x = 0, y = 0, sx = 0, sy = 0, lastC = null, lastQ = null;
+  const num = () => Number(tokens[i++]);
+  while (i < tokens.length) {
+    if (/[a-z]/i.test(tokens[i])) cmd = tokens[i++];
+    const rel = cmd === cmd.toLowerCase(), C = cmd.toUpperCase();
+    const ox = rel ? x : 0, oy = rel ? y : 0;
+    if (C === "Z") { out.push(["Z"]); x = sx; y = sy; lastC = lastQ = null; continue; }
+    if (C === "M") { x = num() + ox; y = num() + oy; sx = x; sy = y; out.push(["M", x, y]); cmd = rel ? "l" : "L"; lastC = lastQ = null; continue; }
+    if (C === "L") { x = num() + ox; y = num() + oy; out.push(["L", x, y]); lastC = lastQ = null; continue; }
+    if (C === "H") { x = num() + ox; out.push(["L", x, y]); lastC = lastQ = null; continue; }
+    if (C === "V") { y = num() + oy; out.push(["L", x, y]); lastC = lastQ = null; continue; }
+    if (C === "C" || C === "S") {
+      let x1, y1;
+      if (C === "C") { x1 = num() + ox; y1 = num() + oy; } else [x1, y1] = lastC ? [2 * x - lastC[0], 2 * y - lastC[1]] : [x, y];
+      const x2 = num() + ox, y2 = num() + oy; x = num() + ox; y = num() + oy;
+      out.push(["C", x1, y1, x2, y2, x, y]); lastC = [x2, y2]; lastQ = null; continue;
+    }
+    if (C === "Q" || C === "T") {
+      let x1, y1;
+      if (C === "Q") { x1 = num() + ox; y1 = num() + oy; } else [x1, y1] = lastQ ? [2 * x - lastQ[0], 2 * y - lastQ[1]] : [x, y];
+      x = num() + ox; y = num() + oy;
+      out.push(["Q", x1, y1, x, y]); lastQ = [x1, y1]; lastC = null; continue;
+    }
+    if (C === "A") {
+      const rx = num(), ry = num(), rot = num(), large = num(), sweep = num(), nx = num() + ox, ny = num() + oy;
+      out.push(...arcToCubics(x, y, rx, ry, rot, !!large, !!sweep, nx, ny));
+      x = nx; y = ny; lastC = lastQ = null; continue;
+    }
+    i++; // Something unknown: step over it.
+  }
+  return out;
+}
+const K = 0.5522847498;
+const ellipsePath = (cx, cy, rx, ry) =>
+  \`M\${cx + rx},\${cy}C\${cx + rx},\${cy + K * ry} \${cx + K * rx},\${cy + ry} \${cx},\${cy + ry}C\${cx - K * rx},\${cy + ry} \${cx - rx},\${cy + K * ry} \${cx - rx},\${cy}\` +
+  \`C\${cx - rx},\${cy - K * ry} \${cx - K * rx},\${cy - ry} \${cx},\${cy - ry}C\${cx + K * rx},\${cy - ry} \${cx + rx},\${cy - K * ry} \${cx + rx},\${cy}Z\`;
+function rectPath(x, y, w, h, rx, ry) {
+  rx = Math.min(rx || ry || 0, w / 2); ry = Math.min(ry || rx || 0, h / 2);
+  if (!rx || !ry) return \`M\${x},\${y}H\${x + w}V\${y + h}H\${x}Z\`;
+  return \`M\${x + rx},\${y}H\${x + w - rx}A\${rx},\${ry} 0 0 1 \${x + w},\${y + ry}V\${y + h - ry}A\${rx},\${ry} 0 0 1 \${x + w - rx},\${y + h}\` +
+    \`H\${x + rx}A\${rx},\${ry} 0 0 1 \${x},\${y + h - ry}V\${y + ry}A\${rx},\${ry} 0 0 1 \${x + rx},\${y}Z\`;
+}
+
+// The filled shapes of a board's SVG as commands in font units.
+function outlines(svg, height) {
+  const SKIP = new Set(["defs", "clipPath", "mask", "pattern", "symbol", "linearGradient", "radialGradient", "filter", "style", "title", "desc"]);
+  const stack = [{ m: [1, 0, 0, 1, 0, 0], fill: "none", skip: false }];
+  const commands = [];
+  let images = 0;
+  const toFont = ([x, y]) => [Math.round(x * scale * 100) / 100, Math.round((height - BASELINE - y) * scale * 100) / 100];
+  for (const [, close, name, rest, selfClose] of svg.matchAll(/<(\\/?)([a-zA-Z][\\w:.-]*)((?:\\s+[^\\s=>/]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'))?)*)\\s*(\\/?)>/g)) {
+    if (close) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const a = attrsOf(rest);
+    const top = stack[stack.length - 1];
+    const fill = styleOf(a, "fill") ?? top.fill;
+    const opacity = Number(styleOf(a, "fill-opacity") ?? 1);
+    const here = { m: a.transform ? multiply(top.m, parseTransform(a.transform)) : top.m, fill, skip: top.skip || SKIP.has(name) };
+    if (!selfClose) stack.push(here);
+    if (here.skip || name === "svg") continue;
+    if (name === "image") images++;
+    if (fill === "none" || opacity === 0 || /frame-background/.test(a.class ?? "")) continue;
+    let d = null;
+    if (name === "path") d = a.d;
+    else if (name === "rect") d = rectPath(+a.x || 0, +a.y || 0, +a.width || 0, +a.height || 0, +a.rx || 0, +a.ry || 0);
+    else if (name === "circle") d = ellipsePath(+a.cx || 0, +a.cy || 0, +a.r || 0, +a.r || 0);
+    else if (name === "ellipse") d = ellipsePath(+a.cx || 0, +a.cy || 0, +a.rx || 0, +a.ry || 0);
+    else if (name === "polygon") d = \`M\${(a.points ?? "").trim()}Z\`;
+    if (!d) continue;
+    const at = ([x, y]) => toFont([here.m[0] * x + here.m[2] * y + here.m[4], here.m[1] * x + here.m[3] * y + here.m[5]]);
+    for (const c of pathCommands(d)) {
+      if (c[0] === "Z") commands.push(["Z"]);
+      else if (c[0] === "C") commands.push(["C", ...at([c[1], c[2]]), ...at([c[3], c[4]]), ...at([c[5], c[6]])]);
+      else if (c[0] === "Q") commands.push(["Q", ...at([c[1], c[2]]), ...at([c[3], c[4]])]);
+      else commands.push([c[0], ...at([c[1], c[2]])]);
+    }
+  }
+  return { commands, images };
+}
+
+// --- the boards as glyphs ----------------------------------------------------
+const exportSvg = async board => {
+  // Penpot exports what it has saved: right after a change, wait a moment.
+  for (let tries = 0; ; tries++) {
+    try {
+      return await board.export({ type: "svg" });
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+};
+const notes = [];
+for (const g of glyphs) {
+  print(\`\${g.name}…\`);
+  const { svg, missing } = await outlineText(await exportSvg(g.board));
+  const { commands, images } = outlines(svg, g.board.height);
+  if (missing.length) notes.push(\`\${g.name}: no outlines for the font \${missing.join(", ")}\`);
+  if (images) notes.push(\`\${g.name}: \${images} pictures left out\`);
+  if (commands.length === 0) notes.push(\`\${g.name}: nothing filled, an empty glyph\`);
+  g.commands = commands;
+  g.advance = Math.round(g.board.width * scale);
+}
+
+// opentype.js in a worker: contours turned so holes stay holes, then the font.
+const w = createWorker(async w => {
+  const lib = await w.import("opentype.js@1.3.4");
+  const ot = lib.Font ? lib : lib.default;
+  const contoursOf = commands => {
+    const list = [];
+    let cur = null;
+    for (const c of commands) {
+      if (c[0] === "M") { cur = { start: [c[1], c[2]], segs: [] }; list.push(cur); }
+      else if (c[0] === "Z") cur = null;
+      else if (cur) cur.segs.push(c);
+    }
+    return list.filter(k => k.segs.length > 0);
+  };
+  const points = k => {
+    const pts = [k.start];
+    let [x, y] = k.start;
+    for (const s of k.segs) {
+      if (s[0] === "L") pts.push([s[1], s[2]]);
+      else if (s[0] === "Q") for (let t = 0.25; t <= 1; t += 0.25) pts.push([(1 - t) ** 2 * x + 2 * (1 - t) * t * s[1] + t * t * s[3], (1 - t) ** 2 * y + 2 * (1 - t) * t * s[2] + t * t * s[4]]);
+      else if (s[0] === "C") for (let t = 0.25; t <= 1; t += 0.25) pts.push([(1 - t) ** 3 * x + 3 * (1 - t) ** 2 * t * s[1] + 3 * (1 - t) * t * t * s[3] + t ** 3 * s[5], (1 - t) ** 3 * y + 3 * (1 - t) ** 2 * t * s[2] + 3 * (1 - t) * t * t * s[4] + t ** 3 * s[6]]);
+      [x, y] = s.slice(-2);
+    }
+    return pts;
+  };
+  const area = pts => pts.reduce((sum, [x, y], i) => { const [nx, ny] = pts[(i + 1) % pts.length]; return sum + x * ny - nx * y; }, 0) / 2;
+  const inside = ([px, py], pts) => {
+    let hit = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  const reverse = k => {
+    const ends = [k.start, ...k.segs.map(s => s.slice(-2))];
+    const segs = [];
+    for (let i = k.segs.length - 1; i >= 0; i--) {
+      const s = k.segs[i], to = ends[i];
+      if (s[0] === "L") segs.push(["L", ...to]);
+      else if (s[0] === "Q") segs.push(["Q", s[1], s[2], ...to]);
+      else segs.push(["C", s[3], s[4], s[1], s[2], ...to]);
+    }
+    return { start: ends[ends.length - 1], segs };
+  };
+  w.onrequest = ({ data }) => {
+    const made = [new ot.Glyph({ name: ".notdef", advanceWidth: Math.round(data.units / 2), path: new ot.Path() })];
+    if (!data.glyphs.some(g => g.unicode === 32)) made.push(new ot.Glyph({ name: "space", unicode: 32, advanceWidth: Math.round(data.units / 4), path: new ot.Path() }));
+    for (const g of data.glyphs) {
+      const contours = contoursOf(g.commands);
+      const polys = contours.map(points);
+      const path = new ot.Path();
+      contours.forEach((k, i) => {
+        // Inside an even number of others: an outer line (counter-clockwise).
+        const depth = polys.filter((p, j) => j !== i && inside(polys[i][0], p)).length;
+        if ((area(polys[i]) > 0) !== (depth % 2 === 0)) k = reverse(k);
+        path.moveTo(...k.start);
+        for (const s of k.segs) {
+          if (s[0] === "L") path.lineTo(s[1], s[2]);
+          else if (s[0] === "Q") path.quadraticCurveTo(s[1], s[2], s[3], s[4]);
+          else path.curveTo(s[1], s[2], s[3], s[4], s[5], s[6]);
+        }
+        path.close();
+      });
+      const hex = g.unicode.toString(16).toUpperCase().padStart(4, "0");
+      made.push(new ot.Glyph({ name: \`uni\${hex}\`, unicode: g.unicode, advanceWidth: g.advance, path }));
+    }
+    const font = new ot.Font({ familyName: data.family, styleName: "Regular", unitsPerEm: data.units, ascender: data.ascender, descender: data.descender, glyphs: made });
+    return new Uint8Array(font.toArrayBuffer());
+  };
+});
+const otf = await w.request({
+  family: FAMILY, units: UNITS, ascender: Math.round((EM - BASELINE) * scale), descender: -Math.round(BASELINE * scale),
+  glyphs: glyphs.map(({ unicode, advance, commands }) => ({ unicode, advance, commands })),
+});
+w.terminate();
+
+// The zip: the font, CSS for it (a class per icon) and a preview page.
+const file = FAMILY.replace(/[^\\w -]+/g, "").trim() || "font";
+const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "glyph";
+const hex = u => u.toString(16).toUpperCase().padStart(4, "0");
+const icons = glyphs.filter(g => g.unicode >= 0xe000 && g.unicode <= 0xf8ff);
+const css = \`@font-face {\\n  font-family: "\${FAMILY}";\\n  src: url("\${file}.otf") format("opentype");\\n}\\n\` +
+  (icons.length ? \`\\n.\${slug(FAMILY)} { font-family: "\${FAMILY}"; font-style: normal; line-height: 1; }\\n\${icons.map(g => \`.\${slug(FAMILY)}-\${slug(g.name)}::before { content: "\\\\\${hex(g.unicode).toLowerCase()}"; }\`).join("\\n")}\\n\` : "");
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const html = \`<!doctype html>\\n<meta charset="utf-8">\\n<title>\${esc(FAMILY)}</title>\\n<link rel="stylesheet" href="\${file}.css">\\n<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; color: #212529; }
+  .sample { font: 56px "\${FAMILY}"; margin: 1rem 0 2rem; }
+  .g { display: inline-grid; place-items: center; gap: 6px; width: 110px; height: 120px; margin: 6px; border: 1px solid #dee2e6; border-radius: 8px; }
+  .g b { font: 48px/1 "\${FAMILY}"; }
+  .g small { font-size: 11px; color: #868e96; text-align: center; }
+</style>
+<h1>\${esc(FAMILY)}</h1>
+<div class="sample" contenteditable>\${glyphs.map(g => \`&#x\${hex(g.unicode)};\`).join("")}</div>
+\${glyphs.map(g => \`<div class="g"><b>&#x\${hex(g.unicode)};</b><small>\${esc(g.name)}<br>U+\${hex(g.unicode)}</small></div>\`).join("\\n")}
+\`;
+download(\`\${file}.zip\`, { [\`\${file}.otf\`]: otf, [\`\${file}.css\`]: css, "preview.html": html });
+if (skipped.length) print(\`Left out: \${skipped.join(", ")}\`);
+if (notes.length) print(notes.join("\\n"));
+return \`\${glyphs.length} glyphs in "\${FAMILY}", \${otf.length.toLocaleString()} bytes: \${file}.zip with the font, CSS and a preview\`;
 `;
 
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
@@ -5799,6 +6286,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:responsive-preview", name: "Responsive preview: a board at several widths", group: "Penpot", lang: "js", code: responsivePreview },
   { id: "example:dark-mode", name: "Dark mode copy of a board", group: "Penpot", lang: "js", code: darkMode },
   { id: "example:handoff-spec", name: "Annotate a board for handoff: sizes, distances, styles", group: "Penpot", lang: "js", code: handoffSpec },
+  { id: "example:contents-board", name: "Contents board: every board as a linked picture", group: "Penpot", lang: "js", code: contentsBoard },
   { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
   { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
   { id: "example:console", name: "The console", group: "Basics", lang: "js", code: consoleExample },
@@ -5843,12 +6331,14 @@ export const EXAMPLES: Example[] = [
   { id: "example:trim-image", name: "Trim transparent edges", group: "Images", lang: "js", code: trimImage },
   { id: "example:export-layers", name: "Export the selection or boards (PNG, JPEG, WebP, SVG, PDF)", group: "Images", lang: "js", code: exportLayers },
   { id: "example:svgo", name: "Optimise an SVG (all SVGO settings)", group: "Images", lang: "js", code: svgoWindow },
+  { id: "example:font-from-boards", name: "Make a font from boards (OTF, icons or letters)", group: "Images", lang: "js", code: fontFromBoards },
   { id: "example:vectorize", name: "Vectorize an image (openvector)", group: "Images", lang: "js", code: vectorizeImage },
   { id: "example:redraw-svg", name: "Redraw as SVG with AI (Unlimited-SVG)", group: "Images", lang: "js", code: redrawSvg },
   { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },
   { id: "example:image-palette", name: "Colour palette from a picture", group: "Images", lang: "js", code: imagePalette },
   { id: "example:sticker-outline", name: "Sticker outline", group: "Images", lang: "js", code: stickerOutline },
   { id: "example:colour-vision", name: "Colour blindness: see the design as others do", group: "Images", lang: "js", code: colourVision },
+  { id: "example:images-shrink", name: "Pictures stored larger than shown: make them smaller", group: "Images", lang: "js", code: imagesShrink },
   { id: "example:worker-basics", name: "Worker basics", group: "Workers", lang: "js", code: workerBasics },
   { id: "example:worker-library", name: "npm libraries in a worker", group: "Workers", lang: "js", code: workerLibrary },
   { id: "example:d3-chart", name: "Colour chart with D3 (SVG)", group: "Workers", lang: "js", code: d3Chart },

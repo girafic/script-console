@@ -589,6 +589,7 @@ return JSON.stringify(1);`,
     "example:responsive-preview": select("loopBoard"),
     "example:dark-mode": select("loopBoard"),
     "example:handoff-spec": select("loopBoard"),
+    "example:font-from-boards": select("loopBoard"),
     "example:translate-texts": select("messy"),
     "example:pseudo-translate": `const t = penpot.createText("Save changes"); t.name = "Loop pseudo"; t.x = 2000; t.y = 320;
 penpot.selection = [t];
@@ -603,7 +604,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -644,6 +645,10 @@ return JSON.stringify(1);`,
   for (const id of ids) {
     if (id === "example:redraw-svg") {
       report(true, `example ${id}: skipped, it downloads a 2.5 GB model and needs WebGPU`);
+      continue;
+    }
+    if (id === "example:contents-board") {
+      report(true, `example ${id}: checked below, on its own (it exports every board of the page)`);
       continue;
     }
     await u.pick(id);
@@ -1375,8 +1380,88 @@ return JSON.stringify({ board: b?.name, bars: all.filter(s => /^Bar · /.test(s.
       { bars, lines, donut },
     );
 
+    // Pictures stored larger than shown: both layers of one picture get a smaller one.
+    await u.json(`const w = createWorker(w => {
+  w.onrequest = async () => {
+    const c = new OffscreenCanvas(2000, 1500), g = c.getContext("2d");
+    g.fillStyle = "#3d5afe"; g.fillRect(0, 0, 2000, 1500);
+    for (let i = 0; i < 200; i++) { g.fillStyle = "hsl(" + (i * 37 % 360) + " 70% 50%)"; g.fillRect((i * 97) % 2000, (i * 53) % 1500, 40, 40); }
+    return new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+  };
+});
+const bytes = await w.request(1);
+w.terminate();
+const img = await penpot.uploadMediaData("e2e4 big", bytes, "image/png");
+const a = Rectangle({ name: "e2e4 Photo A", x: 9000, y: 2200, width: 200, height: 150, fills: [{ fillOpacity: 1, fillImage: img }] });
+const b = Rectangle({ name: "e2e4 Photo B", x: 9220, y: 2200, width: 100, height: 75, fills: [{ fillOpacity: 1, fillImage: img }] });
+storage.e4.photos = [a.id, b.id];
+penpot.selection = [a, b];
+return JSON.stringify(1);`);
+    await u.pick("example:images-shrink");
+    await settings.getByLabel("Only the selection").check();
+    ({ started, win } = await windowOf("example:images-shrink"));
+    await win.locator(".row").first().waitFor();
+    const large = (await win.locator("body").innerText()).replace(/\n/g, " | ");
+    await win.getByRole("button", { name: /^Shrink all/ }).click();
+    await win.locator(".top", { hasText: "All done" }).waitFor({ timeout: 30_000 });
+    await closeWindow();
+    r = await u.done(started, 30_000);
+    const shrunk = await u.json(`return JSON.stringify(storage.e4.photos.map(id => { const f = penpot.currentPage.getShapeById(id).fills[0].fillImage; return [f.width, f.height, f.id]; }));`);
+    await u.pick("example:images-shrink");
+    await settings.getByLabel("Only the selection").uncheck();
+    report(
+      r.ok && /2000 × 1500/.test(large) && /→ 400 × 300/.test(large) && shrunk.every((s) => s[0] === 400 && s[1] === 300) && shrunk[0][2] === shrunk[1][2],
+      "Pictures larger than shown: found, made twice the largest shown size, the same new picture in both layers",
+      { large: large.slice(0, 200), shrunk },
+    );
+
+    // A contents board: a linked picture of each board, replaced on a second run.
+    // Every board of this page is exported: give it time.
+    await u.pick("example:contents-board");
+    r = await u.done(await u.start(), 240_000);
+    r = await u.done(await u.start(), 240_000);
+    const contents = await u.json(`const all = penpot.currentPage.root.children.filter(s => s.getPluginData("contents-of") === penpot.currentPage.id);
+const boards = penpot.currentPage.root.children.filter(s => s.type === "board" && !s.hidden && !s.getPluginData("contents-of")).length;
+const cells = all[0] ? all[0].children.filter(s => s.type === "board") : [];
+return JSON.stringify({ count: all.length, boards, cells: cells.length, linked: cells.filter(c => c.interactions[0]?.action.destination?.name === c.name).length,
+  pictures: cells.filter(c => penpotUtils.findShapes(s => s.name === "Picture", c)[0]?.fills[0]?.fillImage).length });`);
+    report(
+      r.ok && contents.count === 1 && contents.cells === contents.boards && contents.linked === contents.cells && contents.pictures === contents.cells,
+      "Contents board: a picture of every board, each a link to it; a second run replaces it",
+      contents,
+    );
+
+    // A font from boards: an OTF with a ring (a hole), a T, text and an icon.
+    await u.json(`const X = 9000, Y = 2500;
+Board({ name: "O", x: X, y: Y, width: 80, height: 100, fills: [] },
+  Ellipse({ x: X + 5, y: Y + 10, width: 70, height: 80, fills: [fill("#000000")] }),
+  Ellipse({ x: X + 20, y: Y + 25, width: 40, height: 50, fills: [fill("#000000")] }));
+Board({ name: "T", x: X + 100, y: Y, width: 80, height: 100, fills: [] },
+  Rectangle({ x: X + 105, y: Y + 10, width: 70, height: 14, fills: [fill("#000000")] }),
+  Rectangle({ x: X + 133, y: Y + 10, width: 14, height: 80, fills: [fill("#000000")] }));
+Board({ name: "g", x: X + 200, y: Y, width: 80, height: 100, fills: [] }, Text("g", { x: X + 215, y: Y + 10, fontSize: "72" }));
+const tri = penpot.createPath(); tri.d = "M" + (X + 310) + "," + (Y + 20) + "L" + (X + 370) + "," + (Y + 50) + "L" + (X + 310) + "," + (Y + 80) + "Z"; tri.fills = [fill("#000000")];
+const icon = Board({ name: "arrow-right", x: X + 300, y: Y, width: 80, height: 100, fills: [] });
+icon.appendChild(tri);
+const glyphs = penpot.currentPage.root.children.filter(s => ["O", "T", "g", "arrow-right"].includes(s.name) && s.y === Y);
+for (const g of glyphs) g.setPluginData("e2e4", "glyph");
+penpot.selection = glyphs;
+return JSON.stringify(glyphs.length);`);
+    await page.waitForTimeout(3000);
+    await u.pick("example:font-from-boards");
+    const [fontZip, made] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.run()]);
+    const fontFiles = unzipSync(new Uint8Array(readFileSync(await fontZip.path())));
+    const otf = fontFiles["My Font.otf"];
+    const fontCss = new TextDecoder().decode(fontFiles["My Font.css"] ?? new Uint8Array());
+    report(
+      made.ok && Object.keys(fontFiles).sort().join() === "My Font.css,My Font.otf,preview.html" && otf && String.fromCharCode(...otf.slice(0, 4)) === "OTTO"
+        && /\.my-font-arrow-right::before \{ content: "\\e000"; \}/.test(fontCss) && /4 glyphs/.test(made.output),
+      "Font from boards: a zip with the OTF, CSS with a class per icon, and a preview",
+      { files: Object.keys(fontFiles), size: otf?.length, out: made.output.replace(/\n/g, " | ").slice(0, 160) },
+    );
+
     // Tidy up.
-    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name))) s.remove();
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of"))) s.remove();
 const lib = penpot.library.local;
 for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
 for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name))) c.remove?.();

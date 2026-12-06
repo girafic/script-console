@@ -104,9 +104,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 119 in eight groups:
+- **Examples**, 122 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (42): check the design (colours from no library; colours,
+  - *Penpot* (43): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -123,7 +123,8 @@ change that once took an AI session is a script you can keep, rerun and share.
     typographies, components, tokens) and remove it; a board at several
     widths side by side; a dark mode copy of a board; notes for handoff on
     a board (sizes, colours with their token or library name, distances to
-    neighbours and edges, text styles) in a group you can hide; where
+    neighbours and edges, text styles) in a group you can hide; a contents
+    board with a picture of every board, each a link in view mode; where
     each component is used, and swap one for another; fill a template from
     a CSV table (texts, pictures, colours); turn a wireframe into library
     components by layer names; create shapes; rename the selection; list or hide boards
@@ -157,7 +158,7 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
-  - *Images* (14), all in the browser: export the selection or every board
+  - *Images* (16), all in the browser: export the selection or every board
     as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO,
     text as paths if you like) or PDF (all in one), several files as a zip;
     optimise an SVG in a window with every SVGO setting, text as paths, a
@@ -173,7 +174,11 @@ change that once took an AI session is a script you can keep, rerun and share.
     posterize; blur, sharpen and pixelate; trim transparent edges; compress
     to WebP or JPEG; a colour palette from a picture; a sticker outline;
     the design as people with colour blindness see it (red-, green- and
-    blue-blind, no colour), side by side.
+    blue-blind, no colour), side by side; pictures stored much larger than
+    they are shown, made smaller (each or all at once); a font made from
+    boards, one glyph per board, named by its character or as icons from
+    U+E000, as an OTF with CSS and a preview (built with
+    [opentype.js](https://github.com/opentypejs/opentype.js), MIT).
   - *Workers* (9): worker basics, npm libraries in a worker, a colour chart
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
