@@ -1738,6 +1738,92 @@ viewport.focus(contents);
 return \`"\${TITLE}" with \${boards.length} boards\${LINK ? ", each a link in view mode" : ""}\`;
 `;
 
+const visualDiff = `// Compares two selected layers pixel by pixel, say two versions of a
+// board, or a board and a screenshot of the built app (paste it into
+// Penpot as a picture). The result is a new picture next to them: the
+// first one faded, and every pixel that differs in red. The output says how
+// much differs and where (the box around the differences). When the sizes
+// differ, the second is scaled to the first. "Tolerance" lets small
+// colour differences (anti-aliasing, compression) pass.
+const TOLERANCE = param("Tolerance (0–255)", 24, { min: 0, max: 128, step: 2 });
+const SCALE = param("Scale", 1, { min: 0.25, max: 2, step: 0.25 });
+
+const [a, b] = selection();
+if (!a || !b || selection().length !== 2) return "Select exactly two layers to compare: first the one to compare with.";
+const exportPng = async layer => {
+  // Penpot exports what it has saved: right after a change, wait a moment.
+  for (let tries = 0; ; tries++) {
+    try {
+      return await layer.export({ type: "png", scale: SCALE });
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+};
+print(\`Comparing "\${a.name}" with "\${b.name}"…\`);
+const [pa, pb] = [await exportPng(a), await exportPng(b)];
+
+const w = createWorker(w => {
+  w.onrequest = async ({ data }) => {
+    const [ia, ib] = await Promise.all([data.a, data.b].map(p => createImageBitmap(new Blob([p], { type: "image/png" }))));
+    const W = ia.width, H = ia.height;
+    const pixels = img => {
+      const c = new OffscreenCanvas(W, H), g = c.getContext("2d");
+      g.drawImage(img, 0, 0, W, H);
+      return g.getImageData(0, 0, W, H);
+    };
+    const da = pixels(ia), db = pixels(ib);
+    const out = new ImageData(W, H);
+    let changed = 0, minX = W, minY = H, maxX = -1, maxY = -1;
+    for (let i = 0; i < da.data.length; i += 4) {
+      const d = Math.max(...[0, 1, 2, 3].map(k => Math.abs(da.data[i + k] - db.data[i + k])));
+      const p = i / 4, x = p % W, y = (p - x) / W;
+      if (d > data.tolerance) {
+        changed++;
+        out.data.set([230, 40, 60, 255], i);
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      } else {
+        // The first picture, faded to a light grey.
+        const l = (da.data[i] * 0.3 + da.data[i + 1] * 0.59 + da.data[i + 2] * 0.11) * (da.data[i + 3] / 255) + 255 * (1 - da.data[i + 3] / 255);
+        const v = Math.round(200 + l * 0.2);
+        out.data.set([v, v, v, 255], i);
+      }
+    }
+    const c = new OffscreenCanvas(W, H);
+    c.getContext("2d").putImageData(out, 0, 0);
+    const png = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+    return { png, width: W, height: H, changed, total: W * H, box: maxX < 0 ? null : { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }, scaled: ib.width !== W || ib.height !== H };
+  };
+});
+const r = await w.request({ a: pa, b: pb, tolerance: TOLERANCE });
+w.terminate();
+
+const share = (r.changed / r.total) * 100;
+if (r.scaled) print(\`"\${b.name}" is another size: it was scaled to "\${a.name}".\`);
+if (r.changed === 0) return \`No difference between "\${a.name}" and "\${b.name}" (tolerance \${TOLERANCE}).\`;
+const img = await penpot.uploadMediaData(\`Diff \${a.name} ↔ \${b.name}\`, r.png, "image/png");
+const x = Math.max(a.x + a.width, b.x + b.width) + 80;
+const diff = Rectangle({ name: \`Diff · \${a.name} ↔ \${b.name}\`, x, y: a.y, width: a.width, height: a.height, fills: [{ fillOpacity: 1, fillImage: img }] });
+const parts = [diff];
+if (r.box) {
+  // The box around everything that differs.
+  const k = a.width / r.width;
+  parts.push(Rectangle({ name: "Where it differs", x: x + r.box.x * k - 4, y: a.y + r.box.y * k - 4, width: r.box.width * k + 8, height: r.box.height * k + 8, fills: [], strokes: [stroke("#e62842", 2)] }));
+}
+const label = Text(\`\${share < 0.01 ? "< 0.01" : share.toFixed(2)} % differs\`, { name: "Share", x, y: a.y - 28, fontSize: "14" });
+label.fills = [fill("#e62842")];
+parts.push(label);
+const group = Group({ name: \`Diff · \${a.name} ↔ \${b.name}\` }, ...parts);
+penpot.selection = [group];
+viewport.focus([a, b, group]);
+const at = r.box ? \`, between x \${Math.round(r.box.x / SCALE)}–\${Math.round((r.box.x + r.box.width) / SCALE)} and y \${Math.round(r.box.y / SCALE)}–\${Math.round((r.box.y + r.box.height) / SCALE)}\` : "";
+return \`\${share.toFixed(2)} % of the pixels differ\${at}\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -3386,6 +3472,295 @@ download(\`\${file}.zip\`, { [\`\${file}.otf\`]: otf, [\`\${file}.css\`]: css, "
 if (skipped.length) print(\`Left out: \${skipped.join(", ")}\`);
 if (notes.length) print(notes.join("\\n"));
 return \`\${glyphs.length} glyphs in "\${FAMILY}", \${otf.length.toLocaleString()} bytes: \${file}.zip with the font, CSS and a preview\`;
+`;
+
+const glyphTemplate = `// Lays out empty boards to draw a font in: one per character, named by it,
+// with guide lines for the baseline, x-height, cap height, ascender and
+// descender. Draw each glyph with filled shapes, then select the boards and
+// run "Make a font from boards" with "Baseline above the bottom" set to the
+// number this prints. The guide lines are only outlines (no fill) and are
+// locked, so they stay out of the font and out of your way. Running it
+// again replaces an earlier template that is still empty.
+const CHARS = param("Characters", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?-'\\"()&@");
+const EM = param("Height (px)", 200, { min: 40, max: 1000, step: 10 });
+const WIDTH = param("Width (× height)", 0.65, { min: 0.2, max: 1.5, step: 0.05 });
+const COLUMNS = param("Columns", 13, { min: 1, max: 40, step: 1 });
+const KEY = "glyph-template";
+
+const chars = [...new Set([...CHARS].filter(c => c.trim()))];
+if (chars.length === 0) return "Write the characters to make boards for.";
+// Where the lines are, from the top of a board.
+const descender = Math.round(EM * 0.2), baseline = EM - descender;
+const lines = [
+  ["ascender", baseline - Math.round(EM * 0.75), "#adb5bd"],
+  ["cap height", baseline - Math.round(EM * 0.7), "#4dabf7"],
+  ["x-height", baseline - Math.round(EM * 0.5), "#4dabf7"],
+  ["baseline", baseline, "#fa5252"],
+  ["descender", EM - 1, "#adb5bd"],
+];
+
+// An earlier template is replaced only where nothing was drawn yet.
+const keep = [];
+for (const old of penpotUtils.findShapes(s => s.getPluginData(KEY) === "board" || s.getPluginData(KEY) === "label", penpot.currentPage.root)) {
+  const drawn = old.type === "board" && old.children.some(c => !c.getPluginData(KEY));
+  if (drawn) keep.push(old.name);
+  else old.remove();
+}
+
+const width = Math.round(EM * WIDTH), GAP = Math.round(EM * 0.25), LEFT = 110;
+const center = viewport.center;
+const X = Math.round(center.x - (Math.min(COLUMNS, chars.length) * (width + GAP)) / 2), Y = Math.round(center.y - EM / 2);
+const made = [];
+const todo = chars.filter(c => !keep.includes(c));
+todo.forEach((c, i) => {
+  const x = X + (i % COLUMNS) * (width + GAP), y = Y + Math.floor(i / COLUMNS) * (EM + GAP + 20);
+  const board = Board({ name: c, x, y, width, height: EM, fills: [fill("#ffffff")] });
+  board.setPluginData(KEY, "board");
+  for (const [name, at, colour] of lines) {
+    const guide = penpot.createPath();
+    guide.name = \`guide · \${name}\`;
+    guide.d = \`M\${x},\${y + at} L\${x + width},\${y + at}\`;
+    guide.fills = [];
+    guide.strokes = [stroke(colour, 1, name === "baseline" ? 1 : 0.7)];
+    board.appendChild(guide);
+    guide.blocked = true;
+    guide.setPluginData(KEY, "guide");
+  }
+  made.push(board);
+  // Each row gets the names of its lines on the left, outside the boards.
+  if (i % COLUMNS === 0) {
+    for (const [name, at, colour] of lines) {
+      // Ascender and cap height are close: one name above its line, the other below.
+      const dy = name === "ascender" ? -14 : name === "cap height" ? 1 : -7;
+      const label = Text(name, { name: \`label · \${name}\`, x: x - LEFT, y: y + at + dy, fontSize: "10" });
+      label.fills = [fill(colour)];
+      label.setPluginData(KEY, "label");
+    }
+  }
+});
+viewport.focus(made.length ? made : penpot.currentPage.root.children);
+if (keep.length) print(\`Kept, already drawn in: \${keep.join(" ")}\`);
+print(\`For "Make a font from boards": Baseline above the bottom = \${descender}\`);
+return \`\${made.length} glyph boards, \${EM} px high; the baseline is \${descender} px above the bottom\`;
+`;
+
+const iconsExport = `// Exports the selected boards as icons for code, in one zip:
+// - svg/: each icon as an SVG optimised with SVGO (text turned into
+//   outlines, width and height left to the code, the viewBox kept);
+// - sprite.svg: all of them as <symbol>s, for <svg><use href="#icon-heart"/></svg>;
+// - react/: a component per icon (<HeartIcon size={24} />) and an index;
+// - preview.html: every icon with its name.
+// With "One colour as currentColor", an icon drawn in a single colour takes
+// the colour of the text around it (CSS color). SVGO 4.1 (MIT) runs in a
+// worker, loaded from jsDelivr.
+const CURRENT = param("One colour as currentColor", true);
+const PREFIX = param("Prefix for ids", "icon-");
+const NO_BACKGROUND = param("Leave out board backgrounds", true);
+const boards = selection().filter(s => s.type === "board" || s.type === "group" || s.isComponentMainInstance?.());
+if (boards.length === 0) return "Select the icons: boards (or groups), one per icon.";
+
+const kebab = s => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "icon";
+const pascal = s => kebab(s).split("-").map(p => p[0].toUpperCase() + p.slice(1)).join("").replace(/^(\\d)/, "Icon$1");
+const exportSvg = async layer => {
+  // Penpot exports what it has saved: right after a change, wait a moment.
+  for (let tries = 0; ; tries++) {
+    try {
+      return await layer.export({ type: "svg" });
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+};
+
+const w = createWorker(async w => {
+  const { optimize } = await w.import("svgo@4.1.0/dist/svgo.browser.js");
+  // Ids stay (clip paths and gradients point to them), with the icon's
+  // name in front, so icons in one sprite don't clash.
+  w.onrequest = ({ data }) => optimize(data.svg, {
+    multipass: true,
+    plugins: [
+      "preset-default",
+      "removeDimensions",
+      { name: "removeAttrs", params: { attrs: ["class", "data-name"] } },
+      "convertStyleToAttrs",
+      { name: "prefixIds", params: { prefix: data.prefix, delim: "-" } },
+    ],
+  }).data;
+});
+
+const icons = [];
+const used = new Set();
+for (const layer of boards) {
+  let name = kebab(layer.name);
+  for (let n = 2; used.has(name); n++) name = \`\${kebab(layer.name)}-\${n}\`;
+  used.add(name);
+  print(\`\${name}…\`);
+  let { svg: outlined } = await outlineText(await exportSvg(layer));
+  if (NO_BACKGROUND) outlined = outlined.replace(/<rect\\b[^>]*class="[^"]*frame-background[^"]*"[^>]*\\/?>/g, "");
+  let svg = await w.request({ svg: outlined, prefix: name });
+  // One colour (black, say) for all of it: currentColor instead.
+  const colours = new Set([...svg.matchAll(/(?:fill|stroke)="(#[0-9a-f]{3,8}|rgba?\\([^)]*\\)|[a-z]+)"/gi)].map(m => m[1].toLowerCase()).filter(c => c !== "none" && c !== "currentcolor"));
+  if (CURRENT && colours.size === 1) {
+    const only = [...colours][0];
+    svg = svg.replace(new RegExp(\`(fill|stroke)="\${only.replace(/[()]/g, "\\\\$&")}"\`, "gi"), '$1="currentColor"');
+  }
+  const viewBox = /viewBox="([^"]+)"/.exec(svg)?.[1] ?? \`0 0 \${Math.round(layer.width)} \${Math.round(layer.height)}\`;
+  const inner = svg.replace(/^[\\s\\S]*?<svg[^>]*>/, "").replace(/<\\/svg>\\s*$/, "");
+  // The root's own fill ("none" in Penpot's SVGs) goes along: shapes with
+  // only a stroke must not be filled.
+  const rootFill = /<svg[^>]*\\sfill="([^"]*)"/.exec(svg)?.[1];
+  icons.push({ name, component: \`\${pascal(layer.name)}Icon\`, svg, inner, viewBox, rootFill, colours: colours.size });
+}
+w.terminate();
+
+// SVG markup → JSX: camelCase attributes, className, style objects.
+const jsxAttr = a => ({ class: "className", "xlink:href": "xlinkHref", "xml:space": "xmlSpace" })[a] ?? a.replace(/[-:]([a-z])/g, (_, c) => c.toUpperCase());
+const toJsx = markup => markup
+  .replace(/\\s([a-zA-Z:-]+)="([^"]*)"/g, (all, a, v) => {
+    if (a === "style") {
+      const obj = v.split(";").map(p => p.split(":").map(s => s.trim())).filter(([k, val]) => k && val)
+        .map(([k, val]) => \`\${jsxAttr(k)}: \${JSON.stringify(val)}\`).join(", ");
+      return \` style={{ \${obj} }}\`;
+    }
+    return \` \${jsxAttr(a)}="\${v}"\`;
+  })
+  .replace(/<([a-zA-Z]+)([^>]*)\\/>/g, "<$1$2 />");
+
+const files = {};
+for (const i of icons) {
+  files[\`svg/\${i.name}.svg\`] = \`\${i.svg}\\n\`;
+  files[\`react/\${i.component}.tsx\`] = \`import type { SVGProps } from "react";
+
+/** \${i.name} */
+export function \${i.component}({ size = 24, ...props }: SVGProps<SVGSVGElement> & { size?: number | string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="\${i.viewBox}" width={size} height={size}\${i.rootFill ? \` fill="\${i.rootFill}"\` : ""} {...props}>
+      \${toJsx(i.inner)}
+    </svg>
+  );
+}
+\`;
+}
+files["react/index.ts"] = \`\${icons.map(i => \`export { \${i.component} } from "./\${i.component}";\`).join("\\n")}\\n\`;
+files["sprite.svg"] = \`<svg xmlns="http://www.w3.org/2000/svg" style="display: none">\\n\${icons.map(i => \`  <symbol id="\${PREFIX}\${i.name}" viewBox="\${i.viewBox}"\${i.rootFill ? \` fill="\${i.rootFill}"\` : ""}>\${i.inner}</symbol>\`).join("\\n")}\\n</svg>\\n\`;
+files["preview.html"] = \`<!doctype html>\\n<meta charset="utf-8">\\n<title>Icons</title>\\n<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; color: #212529; }
+  .i { display: inline-grid; place-items: center; gap: 8px; width: 120px; height: 110px; margin: 6px; border: 1px solid #dee2e6; border-radius: 8px; color: #3d5afe; }
+  .i svg { width: 36px; height: 36px; }
+  .i small { font-size: 11px; color: #868e96; }
+</style>
+\${files["sprite.svg"]}<h1>\${icons.length} icons</h1>
+\${icons.map(i => \`<div class="i"><svg><use href="#\${PREFIX}\${i.name}"/></svg><small>\${i.name}</small></div>\`).join("\\n")}
+\`;
+download("icons.zip", files);
+const multi = icons.filter(i => i.colours > 1).map(i => i.name);
+if (CURRENT && multi.length) print(\`More than one colour, kept as drawn: \${multi.join(", ")}\`);
+return \`\${icons.length} icons in icons.zip: svg/, sprite.svg, react/ and preview.html\`;
+`;
+
+const appIcons = `// Makes every icon file an app or website needs from the selected board
+// (best a square one, 1024 px or more), in one zip:
+// - favicon.ico (16, 32 and 48 px), favicon-16.png, favicon-32.png;
+// - apple-touch-icon.png (180 px) and ios/AppIcon-1024.png;
+// - icon-192.png, icon-512.png and a maskable one with room around the
+//   artwork, plus site.webmanifest that lists them;
+// - android/mipmap-*/ic_launcher.png in the five densities;
+// - head.html with the <link> tags for a page.
+// iOS shows no transparency: give the board a background.
+const NAME = param("App name", "My App");
+const PADDING = param("Room around a maskable icon (%)", 10, { min: 0, max: 30, step: 1 });
+
+const board = selection(0);
+if (!board || board.type !== "board") return "Select one board: the icon.";
+if (Math.abs(board.width - board.height) > 1) print(\`The board is \${Math.round(board.width)} × \${Math.round(board.height)}: the icons are square, so it is fitted.\`);
+const exportPng = async (layer, scale) => {
+  // Penpot exports what it has saved: right after a change, wait a moment.
+  for (let tries = 0; ; tries++) {
+    try {
+      return await layer.export({ type: "png", scale });
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+};
+
+// The board once, large, and every size made from it in a worker (sharper
+// small sizes than exporting each, and a square canvas when it isn't one).
+const big = await exportPng(board, Math.min(4, 1024 / Math.max(board.width, board.height)));
+const w = createWorker(w => {
+  w.onrequest = async ({ data }) => {
+    const source = await createImageBitmap(new Blob([data.png], { type: "image/png" }));
+    const out = {};
+    for (const { key, size, pad, background } of data.sizes) {
+      const canvas = new OffscreenCanvas(size, size);
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, size, size); }
+      const room = size * (1 - 2 * pad), k = Math.min(room / source.width, room / source.height);
+      const dw = source.width * k, dh = source.height * k;
+      ctx.drawImage(source, (size - dw) / 2, (size - dh) / 2, dw, dh);
+      out[key] = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+    }
+    return out;
+  };
+});
+const fills = Array.isArray(board.fills) ? board.fills.filter(f => f.fillColor) : [];
+const background = fills.length ? fills[0].fillColor : "#ffffff";
+const SIZES = [
+  ["favicon-16.png", 16], ["favicon-32.png", 32], ["favicon-48", 48],
+  ["apple-touch-icon.png", 180], ["ios/AppIcon-1024.png", 1024],
+  ["icon-192.png", 192], ["icon-512.png", 512],
+  ["android/mipmap-mdpi/ic_launcher.png", 48], ["android/mipmap-hdpi/ic_launcher.png", 72],
+  ["android/mipmap-xhdpi/ic_launcher.png", 96], ["android/mipmap-xxhdpi/ic_launcher.png", 144],
+  ["android/mipmap-xxxhdpi/ic_launcher.png", 192],
+].map(([key, size]) => ({ key, size, pad: 0, background: /apple|ios\\//.test(key) ? background : null }));
+SIZES.push({ key: "icon-512-maskable.png", size: 512, pad: PADDING / 100, background });
+const pngs = await w.request({ png: big, sizes: SIZES });
+w.terminate();
+
+// favicon.ico: a small header, then the PNGs of 16, 32 and 48 px as they are.
+function ico(images) {
+  const head = 6 + 16 * images.length;
+  const total = head + images.reduce((n, i) => n + i.png.length, 0);
+  const bytes = new Uint8Array(total), view = new DataView(bytes.buffer);
+  view.setUint16(2, 1, true);
+  view.setUint16(4, images.length, true);
+  let offset = head;
+  images.forEach(({ size, png }, i) => {
+    const at = 6 + 16 * i;
+    bytes[at] = size >= 256 ? 0 : size;
+    bytes[at + 1] = size >= 256 ? 0 : size;
+    view.setUint16(at + 4, 1, true);
+    view.setUint16(at + 6, 32, true);
+    view.setUint32(at + 8, png.length, true);
+    view.setUint32(at + 12, offset, true);
+    bytes.set(png, offset);
+    offset += png.length;
+  });
+  return bytes;
+}
+const files = Object.fromEntries(Object.entries(pngs).filter(([k]) => k !== "favicon-48"));
+files["favicon.ico"] = ico([16, 32, 48].map(size => ({ size, png: pngs[size === 48 ? "favicon-48" : \`favicon-\${size}.png\`] })));
+files["site.webmanifest"] = \`\${JSON.stringify({
+  name: NAME, short_name: NAME, display: "standalone", background_color: background, theme_color: background,
+  icons: [
+    { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+    { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    { src: "/icon-512-maskable.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+  ],
+}, null, 2)}\\n\`;
+files["head.html"] = \`<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="\${background}">
+\`;
+const zip = \`\${NAME.replace(/[^\\w -]+/g, "").trim() || "app"} icons.zip\`;
+download(zip, files);
+return \`\${Object.keys(files).length} files in "\${zip}"\`;
 `;
 
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
@@ -6287,6 +6662,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:dark-mode", name: "Dark mode copy of a board", group: "Penpot", lang: "js", code: darkMode },
   { id: "example:handoff-spec", name: "Annotate a board for handoff: sizes, distances, styles", group: "Penpot", lang: "js", code: handoffSpec },
   { id: "example:contents-board", name: "Contents board: every board as a linked picture", group: "Penpot", lang: "js", code: contentsBoard },
+  { id: "example:visual-diff", name: "Compare two layers pixel by pixel", group: "Penpot", lang: "js", code: visualDiff },
   { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
   { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
   { id: "example:console", name: "The console", group: "Basics", lang: "js", code: consoleExample },
@@ -6331,7 +6707,10 @@ export const EXAMPLES: Example[] = [
   { id: "example:trim-image", name: "Trim transparent edges", group: "Images", lang: "js", code: trimImage },
   { id: "example:export-layers", name: "Export the selection or boards (PNG, JPEG, WebP, SVG, PDF)", group: "Images", lang: "js", code: exportLayers },
   { id: "example:svgo", name: "Optimise an SVG (all SVGO settings)", group: "Images", lang: "js", code: svgoWindow },
+  { id: "example:glyph-template", name: "Glyph template: boards to draw a font in", group: "Images", lang: "js", code: glyphTemplate },
   { id: "example:font-from-boards", name: "Make a font from boards (OTF, icons or letters)", group: "Images", lang: "js", code: fontFromBoards },
+  { id: "example:icons-export", name: "Export icons for code: SVGs, a sprite, React components", group: "Images", lang: "js", code: iconsExport },
+  { id: "example:app-icons", name: "App icons and favicons from a board", group: "Images", lang: "js", code: appIcons },
   { id: "example:vectorize", name: "Vectorize an image (openvector)", group: "Images", lang: "js", code: vectorizeImage },
   { id: "example:redraw-svg", name: "Redraw as SVG with AI (Unlimited-SVG)", group: "Images", lang: "js", code: redrawSvg },
   { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },

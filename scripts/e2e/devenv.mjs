@@ -590,6 +590,9 @@ return JSON.stringify(1);`,
     "example:dark-mode": select("loopBoard"),
     "example:handoff-spec": select("loopBoard"),
     "example:font-from-boards": select("loopBoard"),
+    "example:icons-export": select("loopBoard"),
+    "example:app-icons": select("loopBoard"),
+    "example:visual-diff": select("loopA", "loopB"),
     "example:translate-texts": select("messy"),
     "example:pseudo-translate": `const t = penpot.createText("Save changes"); t.name = "Loop pseudo"; t.x = 2000; t.y = 320;
 penpot.selection = [t];
@@ -604,7 +607,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -645,6 +648,10 @@ return JSON.stringify(1);`,
   for (const id of ids) {
     if (id === "example:redraw-svg") {
       report(true, `example ${id}: skipped, it downloads a 2.5 GB model and needs WebGPU`);
+      continue;
+    }
+    if (id === "example:glyph-template") {
+      report(true, `example ${id}: checked below, with three characters (it lays out a board for each of about 70)`);
       continue;
     }
     if (id === "example:contents-board") {
@@ -1460,8 +1467,86 @@ return JSON.stringify(glyphs.length);`);
       { files: Object.keys(fontFiles), size: otf?.length, out: made.output.replace(/\n/g, " | ").slice(0, 160) },
     );
 
+    // A glyph template: boards with locked outline guides that the font leaves out.
+    await u.pick("example:glyph-template");
+    await settings.getByLabel("Characters").fill("ABo");
+    r = await u.run();
+    const template = await u.json(`const boards = penpot.currentPage.root.children.filter(s => s.getPluginData("glyph-template") === "board");
+const a = boards.find(b => b.name === "A");
+if (a) a.appendChild(Rectangle({ name: "stem", x: a.x + 40, y: a.y + 30, width: 30, height: 130, fills: [fill("#000000")] }));
+penpot.selection = boards;
+return JSON.stringify(boards.map(b => [b.name, b.children.filter(c => c.getPluginData("glyph-template") === "guide").length, b.children.every(c => !c.getPluginData("glyph-template") || (c.blocked && c.fills.length === 0))]).sort());`);
+    await u.pick("example:glyph-template");
+    await settings.getByLabel("Characters").fill("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?-'\"()&@");
+    await page.waitForTimeout(3000);
+    await u.pick("example:font-from-boards");
+    const [templateZip, fromTemplate] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.run()]);
+    report(
+      r.ok && JSON.stringify(template) === JSON.stringify([["A", 5, true], ["B", 5, true], ["o", 5, true]]) && /Baseline above the bottom = 40/.test(r.output)
+        && fromTemplate.ok && /B: nothing filled/.test(fromTemplate.output) && !/A: nothing filled/.test(fromTemplate.output) && templateZip.suggestedFilename() === "My Font.zip",
+      "Glyph template: a board per character with locked outline guides, which a font made from it leaves out",
+      { template, out: fromTemplate.output.replace(/\n/g, " | ").slice(0, 160) },
+    );
+
+    // Icons for code: SVGs, a sprite and React components; one colour becomes currentColor.
+    await u.json(`const heart = penpot.createPath(); heart.d = "M9012 3021 C9005 3015 9002 3011 9002 3007.5 C9002 3005 9004 3003 9006.5 3003 C9008.5 3003 9010.5 3004.5 9012 3006.5 C9013.5 3004.5 9015.5 3003 9017.5 3003 C9020 3003 9022 3005 9022 3007.5 C9022 3011 9019 3015 9012 3021 Z";
+heart.fills = [fill("#212529")]; heart.strokes = [];
+const h = Board({ name: "e2e4 Heart", x: 9000, y: 3000, width: 24, height: 24, fills: [fill("#ffffff")] }); h.appendChild(heart);
+const two = Board({ name: "e2e4 status ok", x: 9040, y: 3000, width: 24, height: 24, fills: [] },
+  Ellipse({ x: 9042, y: 3002, width: 20, height: 20, fills: [fill("#2f9e44")] }), Rectangle({ x: 9048, y: 3011, width: 8, height: 2, fills: [fill("#ffffff")] }));
+penpot.selection = [h, two];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(3000);
+    await u.pick("example:icons-export");
+    const [iconZip, iconRun] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.run()]);
+    const icons = unzipSync(new Uint8Array(readFileSync(await iconZip.path())));
+    const asText = (b) => new TextDecoder().decode(b ?? new Uint8Array());
+    const heartSvg = asText(icons["svg/e2e4-heart.svg"]), heartTsx = asText(icons["react/E2e4HeartIcon.tsx"]);
+    report(
+      iconRun.ok && Object.keys(icons).sort().join() === "preview.html,react/E2e4HeartIcon.tsx,react/E2e4StatusOkIcon.tsx,react/index.ts,sprite.svg,svg/e2e4-heart.svg,svg/e2e4-status-ok.svg"
+        && /fill="currentColor"/.test(heartSvg) && !/#fff/i.test(heartSvg) && /#2f9e44/i.test(asText(icons["svg/e2e4-status-ok.svg"]))
+        && /export function E2e4HeartIcon/.test(heartTsx) && /fill="none" \{\.\.\.props\}/.test(heartTsx) && /<symbol id="icon-e2e4-heart"/.test(asText(icons["sprite.svg"])),
+      "Icons for code: optimised SVGs, a sprite, React components; a one-colour icon uses currentColor",
+      { files: Object.keys(icons), heart: heartSvg.slice(0, 160) },
+    );
+
+    // App icons and favicons from one board.
+    await u.json(`const b = Board({ name: "e2e4 App icon", x: 9000, y: 3100, width: 512, height: 512, fills: [fill("#3d5afe")] },
+  Ellipse({ x: 9128, y: 3228, width: 256, height: 256, fills: [fill("#ffffff")] }));
+penpot.selection = [b];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(3000);
+    await u.pick("example:app-icons");
+    const [appZip, appRun] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.run()]);
+    const app = unzipSync(new Uint8Array(readFileSync(await appZip.path())));
+    const width = (b) => b && new DataView(b.buffer, b.byteOffset).getUint32(16);
+    const manifest = JSON.parse(asText(app["site.webmanifest"]) || "{}");
+    report(
+      appRun.ok && [...app["favicon.ico"].slice(0, 6)].join() === "0,0,1,0,3,0" && width(app["apple-touch-icon.png"]) === 180 && width(app["ios/AppIcon-1024.png"]) === 1024
+        && width(app["android/mipmap-xxxhdpi/ic_launcher.png"]) === 192 && manifest.icons?.length === 3 && Object.keys(app).length === 15,
+      "App icons: favicon.ico with three sizes, Apple, iOS, PWA and Android PNGs, a manifest and the <link> tags",
+      Object.keys(app),
+    );
+
+    // Two versions of a board, pixel by pixel.
+    await u.json(`const make = (name, x, dx) => Board({ name, x, y: 3700, width: 300, height: 200, fills: [fill("#ffffff")] },
+  Rectangle({ name: "Card", x: x + 20, y: 3720, width: 260, height: 60, fills: [fill("#e9ecef")] }),
+  Rectangle({ name: "Button", x: x + 20 + dx, y: 3820, width: 120, height: 40, fills: [fill("#3d5afe")] }));
+penpot.selection = [make("e2e4 Version 1", 9000, 0), make("e2e4 Version 2", 9340, 30)];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(3000);
+    await u.pick("example:visual-diff");
+    r = await u.run();
+    const diff = await u.json(`const g = penpot.currentPage.root.children.find(s => s.name === "Diff · e2e4 Version 1 ↔ e2e4 Version 2");
+return JSON.stringify(g ? g.children.map(c => c.name).sort() : null);`);
+    report(
+      r.ok && /4\.00 % of the pixels differ, between x 20–170 and y 120–160/.test(r.output) && diff?.includes("Where it differs"),
+      "Compare two layers: the share that differs, where, and a picture with the differences in red",
+      { diff, out: r.output.replace(/\n/g, " | ").slice(0, 160) },
+    );
+
     // Tidy up.
-    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of"))) s.remove();
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || /^Diff · e2e4 /.test(s.name))) s.remove();
 const lib = penpot.library.local;
 for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
 for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name))) c.remove?.();
