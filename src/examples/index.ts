@@ -1824,6 +1824,306 @@ const at = r.box ? \`, between x \${Math.round(r.box.x / SCALE)}–\${Math.round
 return \`\${share.toFixed(2)} % of the pixels differ\${at}\`;
 `;
 
+const styleGuide = `// Makes a style guide board from this file's library and tokens: the
+// colours as swatches with their hex values, the colour tokens (their
+// swatches use the token, so they follow the active theme), the
+// typographies and typography tokens as samples set in them, spacing and
+// radius tokens, and one copy of each component. The board is built with
+// flex layouts, so it reflows when you change it. Running it again
+// replaces it in the same place.
+const TITLE = param("Title", "Style guide");
+const SAMPLE = param("Sample text", "The quick brown fox jumps over the lazy dog");
+const WIDTH = param("Width (px)", 1200, { min: 600, max: 4000, step: 50 });
+const MAX_COMPONENTS = param("At most components", 60, { min: 0, max: 500, step: 1 });
+const KEY = "style-guide";
+
+const lib = penpot.library.local;
+const byPath = (a, b) => (a.path ?? "").localeCompare(b.path ?? "") || a.name.localeCompare(b.name, undefined, { numeric: true });
+const colours = [...lib.colors].sort(byPath);
+// Typographies from the largest; spacing and radii from the smallest.
+const typographies = [...lib.typographies].sort((a, b) => (a.path ?? "").localeCompare(b.path ?? "") || Number(b.fontSize) - Number(a.fontSize) || a.name.localeCompare(b.name));
+const components = [...lib.components].sort(byPath);
+// Tokens of the active sets; a later set wins, as in Penpot.
+const tokens = new Map();
+for (const set of lib.tokens.sets) if (set.active) for (const t of set.tokens) tokens.set(t.name, t);
+const ofType = (...types) => [...tokens.values()].filter(t => types.includes(t.type)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const colourTokens = ofType("color");
+const typeTokens = ofType("typography");
+const bySize = list => list.filter(t => Number.isFinite(Number(t.resolvedValue))).sort((a, b) => Number(a.resolvedValue) - Number(b.resolvedValue));
+const spacing = bySize(ofType("spacing", "dimension", "sizing"));
+const radii = bySize(ofType("borderRadius"));
+if (colours.length + typographies.length + components.length + colourTokens.length + typeTokens.length + spacing.length + radii.length === 0) {
+  return "This file has no library colours, typographies, components or tokens yet.";
+}
+
+// --- building blocks: flex boards and text -----------------------------------
+const INK = "#212529", MUTED = "#868e96", LINE = "#dee2e6";
+function box(name, dir, { gap = 0, pad = 0, wrap = false, width = 0, background = null } = {}) {
+  const b = Board({ name, width: width || 100, height: 100, fills: background ? [fill(background)] : [] });
+  const l = b.addFlexLayout();
+  l.dir = dir;
+  l.wrap = wrap ? "wrap" : "nowrap";
+  l.rowGap = gap;
+  l.columnGap = gap;
+  l.topPadding = pad;
+  l.rightPadding = pad;
+  l.bottomPadding = pad;
+  l.leftPadding = pad;
+  l.alignItems = "start";
+  l.horizontalSizing = width ? "fix" : "auto";
+  l.verticalSizing = "auto";
+  return b;
+}
+// Puts shapes into a flex board, one after the other; "fill" ones as wide as it.
+function put(parent, ...shapes) {
+  for (const s of shapes.flat()) {
+    if (!s) continue;
+    parent.flex.appendChild(s);
+    if (FILL.has(s.id)) s.layoutChild.horizontalSizing = "fill";
+  }
+  return parent;
+}
+const FILL = new Set();
+const wide = s => (FILL.add(s.id), s);
+function text(characters, size, { weight = "400", colour = INK, wrap = false } = {}) {
+  if (!characters) return null;
+  const t = Text(characters, { name: characters.slice(0, 40), fontSize: String(size), fontWeight: weight });
+  t.fills = [fill(colour)];
+  if (wrap) {
+    t.growType = "auto-height";
+    wide(t);
+  }
+  return t;
+}
+const section = (title, ...content) => wide(put(box(title, "column", { gap: 16 }), text(title, 24, { weight: "600" }), ...content));
+const grid = (name, cards) => wide(put(box(name, "row", { gap: 24, wrap: true }), cards));
+const groups = async (list, make) => {
+  const out = [];
+  for (const path of [...new Set(list.map(x => x.path ?? ""))]) {
+    if (path) out.push(text(path, 13, { weight: "600", colour: MUTED }));
+    out.push(await make(list.filter(x => (x.path ?? "") === path), path));
+  }
+  return out;
+};
+
+// A swatch card: the colour, a name and a value.
+function card(name, value, paint) {
+  const swatch = Rectangle({ name: "swatch", width: 140, height: 88 });
+  swatch.borderRadius = 8;
+  swatch.strokes = [{ ...stroke(LINE, 1), strokeAlignment: "inner" }];
+  paint(swatch);
+  return put(box(name, "column", { gap: 4, width: 140 }), swatch, text(name, 13, { weight: "600", wrap: true }), text(value, 12, { colour: MUTED, wrap: true }));
+}
+const valueOf = c => (c.color ? \`\${c.color.toUpperCase()}\${c.opacity !== undefined && c.opacity < 1 ? \` · \${Math.round(c.opacity * 100)} %\` : ""}\` : c.gradient ? "gradient" : c.image ? "picture" : "");
+const tokenValue = t => \`\${t.resolvedValue}\${String(t.value) !== String(t.resolvedValue) ? \` · \${t.value}\` : ""}\`;
+// A sample line: what it is on the left, the sample on the right.
+const specimen = (name, spec, style) => {
+  const sample = text(SAMPLE, 16, { wrap: true });
+  style(sample);
+  return wide(put(box(name, "row", { gap: 32 }),
+    put(box(\`\${name} · about\`, "column", { gap: 4, width: 240 }), text(name, 13, { weight: "600", wrap: true }), text(spec, 12, { colour: MUTED, wrap: true })),
+    sample));
+};
+const px = v => (typeof v === "number" || /^[\\d.]+$/.test(String(v)) ? \`\${v}px\` : String(v ?? ""));
+
+// --- the sections ------------------------------------------------------------
+// One by one, with a short pause now and then: Penpot stays responsive and
+// a large library doesn't hit the time limit.
+let rested = Date.now();
+async function each(list, make) {
+  const out = [];
+  for (const x of list) {
+    out.push(make(x));
+    if (Date.now() - rested > 300) {
+      await sleep(1);
+      rested = Date.now();
+    }
+  }
+  return out;
+}
+const parts = [];
+// On a page with many layers each new one takes longer: say how far it got.
+const step = name => print(\`\${name}…\`);
+if (colours.length) {
+  step("Colours");
+  parts.push(section("Colours", ...(await groups(colours, async list =>
+    grid("swatches", await each(list, c => card(c.name, valueOf(c), s => { s.fills = [c.asFill()]; })))))));
+}
+if (colourTokens.length) {
+  step("Colour tokens");
+  parts.push(section("Colour tokens", grid("swatches", await each(colourTokens, t => card(t.name, tokenValue(t), s => s.applyToken(t, ["fill"]))))));
+}
+if (typographies.length) {
+  step("Typography");
+  const spec = y => \`\${y.fontFamily} \${y.fontWeight}\${y.fontStyle === "italic" ? " italic" : ""} · \${px(y.fontSize)} / \${y.lineHeight}\${Number(y.letterSpacing) ? \` · \${px(y.letterSpacing)}\` : ""}\`;
+  parts.push(section("Typography", ...(await groups(typographies, async list =>
+    wide(put(box("samples", "column", { gap: 20 }), await each(list, y => specimen(y.name, spec(y), s => y.applyToText(s)))))))));
+}
+if (typeTokens.length) {
+  step("Typography tokens");
+  parts.push(section("Typography tokens", wide(put(box("samples", "column", { gap: 20 }), await each(typeTokens, t => {
+    const v = (Array.isArray(t.resolvedValue) ? t.resolvedValue[0] : t.resolvedValue) ?? {};
+    const family = [].concat(v.fontFamilies ?? []).join(", ");
+    return specimen(t.name, [family, v.fontWeights, v.fontSizes && \`\${px(v.fontSizes)} / \${v.lineHeight ?? "auto"}\`].filter(Boolean).join(" · "), s => s.applyToken(t));
+  })))));
+}
+if (spacing.length) {
+  step("Spacing");
+  parts.push(section("Spacing", wide(put(box("scale", "column", { gap: 10 }), await each(spacing, t => {
+    const bar = Rectangle({ name: t.name, width: Math.max(1, Math.min(Number(t.resolvedValue), WIDTH - 400)), height: 16, fills: [fill("#74c0fc")] });
+    return put(box(t.name, "row", { gap: 16 }), put(box("name", "column", { width: 240 }), text(\`\${t.name} · \${px(t.resolvedValue)}\`, 12, { wrap: true })), bar);
+  })))));
+}
+if (radii.length) {
+  step("Radius");
+  parts.push(section("Radius", grid("corners", await each(radii, t => card(t.name, px(t.resolvedValue), s => {
+    s.fills = [fill("#e7f5ff")];
+    s.strokes = [stroke("#74c0fc", 1)];
+    s.applyToken(t, ["borderRadiusTopLeft", "borderRadiusTopRight", "borderRadiusBottomRight", "borderRadiusBottomLeft"]);
+  })))));
+}
+let left = 0;
+if (components.length && MAX_COMPONENTS > 0) {
+  step("Components");
+  const shown = components.slice(0, MAX_COMPONENTS);
+  left = components.length - shown.length;
+  parts.push(section("Components", grid("components", await each(shown, c =>
+    put(box(c.name, "column", { gap: 8 }), c.instance(), text([c.path, c.name].filter(Boolean).join(" / "), 12, { colour: MUTED }))))));
+}
+
+// --- the board: where the last one was, else right of everything ------------
+const old = penpot.currentPage.root.children.find(s => s.getPluginData(KEY) === "board");
+const all = penpot.currentPage.root.children.filter(s => s !== old && s.id !== old?.id);
+const x = old ? old.x : all.length ? Math.round(Math.max(...all.map(s => s.x + s.width)) + 200) : 0;
+const y = old ? old.y : all.length ? Math.round(Math.min(...all.map(s => s.y))) : 0;
+old?.remove();
+const file = penpot.currentFile?.name;
+const header = wide(put(box("header", "column", { gap: 8 }),
+  text(TITLE, 40, { weight: "700" }),
+  text([file, new Date().toISOString().slice(0, 10)].filter(Boolean).join(" · "), 14, { colour: MUTED })));
+const guide = put(box(TITLE, "column", { gap: 56, pad: 64, width: WIDTH, background: "#ffffff" }), header, parts);
+guide.x = x;
+guide.y = y;
+guide.setPluginData(KEY, "board");
+viewport.focus(guide);
+if (left) print(\`\${left} more components left out: "At most components" is \${MAX_COMPONENTS}.\`);
+const count = (n, one, many = \`\${one}s\`) => n && \`\${n} \${n === 1 ? one : many}\`;
+return \`\${TITLE}: \${[
+  count(colours.length, "colour"), count(colourTokens.length, "colour token"), count(typographies.length, "typography", "typographies"),
+  count(typeTokens.length, "typography token"), count(spacing.length, "spacing token"), count(radii.length, "radius token", "radius tokens"),
+  count(components.length - left, "component"),
+].filter(Boolean).join(", ")}\`;
+`;
+
+const themePreviews = `// Shows the selected boards in every token theme, side by side. For each
+// theme (one from each group, in every combination: Light and Dark ×
+// Brand A and B) it switches to that theme, waits until Penpot has applied
+// and saved the tokens, and exports a picture of each board. The pictures
+// go under (or right of) the board, each labelled with its themes; the
+// themes you had are switched back at the end. Running it again replaces
+// the pictures.
+const PLACE = param("Place", "Below the board", { choices: ["Below the board", "Right of the board"] });
+const SCALE = param("Picture scale", "2×", { choices: ["1×", "2×"] });
+const MAX = 16;
+const KEY = "themes-of";
+
+const boards = selection().filter(s => s.type === "board");
+if (boards.length === 0) return "Select the boards to show in every theme.";
+const catalog = penpot.library.local.tokens;
+const themes = catalog.themes;
+if (themes.length === 0) return "This file has no token themes. Make some in the Tokens panel under Themes (e.g. Light and Dark, each with its own sets).";
+
+// One theme from each group, in every combination.
+const groups = [...new Set(themes.map(t => t.group))].map(g => themes.filter(t => t.group === g));
+let combos = [[]];
+for (const list of groups) combos = combos.flatMap(c => list.map(t => [...c, t]));
+if (combos.length > MAX) {
+  print(\`\${combos.length} combinations of themes; the first \${MAX} are shown.\`);
+  combos = combos.slice(0, MAX);
+}
+const label = combo => combo.map(t => (groups.length > 1 && t.group ? \`\${t.group}: \${t.name}\` : t.name)).join(" · ");
+
+// What is active now, to switch back to at the end.
+const before = { themes: themes.filter(t => t.active).map(t => t.id), sets: catalog.sets.filter(s => s.active).map(s => s.id) };
+const activate = ids => {
+  for (const t of catalog.themes) if (t.active && !ids.includes(t.id)) t.toggleActive();
+  for (const t of catalog.themes) if (!t.active && ids.includes(t.id)) t.toggleActive();
+};
+
+// What the tokens change on a board: to see when Penpot has applied them.
+const look = board => JSON.stringify([board, ...penpotUtils.findShapes(() => true, board)].map(s => [
+  s.fills, s.strokes, s.width, s.height, s.opacity, s.borderRadius, s.type === "text" ? [s.fontFamily, s.fontSize, s.fontWeight] : null,
+]));
+// Penpot exports what it has saved: wait until the boards stop changing and
+// a save came after the last change.
+async function settle() {
+  let saves = 0, mark = 0, last = null, still = 0;
+  const listener = on("save", () => saves++);
+  try {
+    for (let i = 0; i < 40 && still < 3; i++) {
+      await sleep(250);
+      const now = boards.map(look).join();
+      if (now === last) still++;
+      else {
+        still = 0;
+        mark = saves;
+      }
+      last = now;
+    }
+    for (let i = 0; i < 24 && saves <= mark; i++) await sleep(250);
+  } finally {
+    listener.off();
+  }
+}
+const picture = async board => {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await board.export({ type: "png", scale: SCALE === "2×" ? 2 : 1 });
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+};
+
+const shots = boards.map(() => []);
+try {
+  for (const combo of combos) {
+    print(\`\${label(combo)}…\`);
+    activate(combo.map(t => t.id));
+    await settle();
+    for (const [i, board] of boards.entries()) shots[i].push({ name: label(combo), png: await picture(board) });
+  }
+} finally {
+  // The themes and sets as they were.
+  activate(before.themes);
+  for (const set of catalog.sets) if (set.active !== before.sets.includes(set.id)) set.toggleActive();
+}
+
+// The pictures, labelled, in a group next to each board; earlier ones go.
+const made = [];
+for (const [i, board] of boards.entries()) {
+  for (const old of penpot.currentPage.root.children.filter(s => s.getPluginData(KEY) === board.id)) old.remove();
+  const below = PLACE === "Below the board";
+  let x = below ? board.x : board.x + board.width + 80;
+  const y = below ? board.y + board.height + 80 : board.y;
+  const items = [];
+  for (const shot of shots[i]) {
+    const image = await penpot.uploadMediaData(\`\${board.name} · \${shot.name}\`, shot.png, "image/png");
+    const caption = Text(shot.name, { name: "Theme", x, y, fontSize: "14", fontWeight: "600" });
+    caption.fills = [fill("#495057")];
+    const pic = Rectangle({ name: shot.name, x, y: y + 28, width: board.width, height: board.height, fills: [{ fillOpacity: 1, fillImage: image }] });
+    items.push(caption, pic);
+    x += board.width + 40;
+  }
+  const group = Group({ name: \`Themes · \${board.name}\` }, ...items);
+  group.setPluginData(KEY, board.id);
+  made.push(group);
+}
+viewport.focus([...boards, ...made]);
+return \`\${boards.length === 1 ? \`"\${boards[0].name}"\` : \`\${boards.length} boards\`} in \${combos.length} \${combos.length === 1 ? "theme" : "themes"}: \${combos.map(label).join(", ")}\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -3167,20 +3467,28 @@ return done ? \`\${done} pictures smaller: \${kb(before)} → \${kb(after)}\` : 
 const fontFromBoards = `// Makes a font from the selected boards: each board is one glyph, drawn
 // with filled shapes (paths, rectangles, ellipses, text; text is turned
 // into outlines). The board's name says which character it is: "A", "ä",
-// "U+00E4" or "uni00E4"; any other name ("arrow-left") makes an icon on
-// the private-use codes from U+E000. Boards as tall as the tallest one make
-// the em square; "Baseline above the bottom" sets where letters sit.
+// "U+00E4", "uni00E4" or a name with the code at the end ("heart · U+E001");
+// any other name ("arrow-left") makes an icon on the private-use codes from
+// U+E000. The em square is as tall as the tallest board, or "Em size" px;
+// "Baseline above the bottom" sets where letters sit. The em is that many
+// font units ("Units per em": 1000 as in most OpenType fonts, 2048 as in
+// many TrueType ones); outlines are kept to one unit, so the boards' size
+// in pixels doesn't matter. "Font to boards" makes such boards from a font
+// and prints the settings that give it back.
 // Strokes and pictures are not part of a glyph: outline strokes in Penpot
 // first. You get a zip: the font (.otf), a CSS file and a preview page.
 // The font is built in this browser with opentype.js (MIT) from jsDelivr.
 const FAMILY = param("Font name", "My Font");
 const BASELINE = param("Baseline above the bottom (px)", 0, { min: 0, max: 1000, step: 1 });
 const OTHERS = param("Names that are not one character", "Icons from U+E000", { choices: ["Icons from U+E000", "Leave them out"] });
+const UNITS_PER_EM = param("Units per em", "1000", { choices: ["1000", "2048", "4096"] });
+const EM_SIZE = param("Em size (px, 0: the tallest board)", 0, { min: 0, max: 4000, step: 1 });
 
 const boards = selection().filter(s => s.type === "board").sort((a, b) => a.y - b.y || a.x - b.x);
 if (boards.length === 0) return "Select the boards to make glyphs of: one board per character.";
-const EM = Math.max(...boards.map(b => b.height));
-const UNITS = 1000, scale = UNITS / EM;
+const TALLEST = Math.max(...boards.map(b => b.height));
+const EM = EM_SIZE || TALLEST;
+const UNITS = Number(UNITS_PER_EM), scale = UNITS / EM;
 
 // Which character each board is.
 let nextIcon = 0xe000;
@@ -3188,7 +3496,9 @@ const glyphs = [];
 const skipped = [];
 for (const board of boards) {
   const name = board.name.trim();
-  const code = /^(?:U\\+|uni)([0-9a-f]{4,6})$/i.exec(name);
+  const code = /(?:^|\\s)(?:U\\+|uni)([0-9a-f]{4,6})$/i.exec(name) ?? /^uni([0-9a-f]{4,6})$/i.exec(name);
+  // "heart · U+E001": the icon is called "heart".
+  const label = name.replace(/\\s*·?\\s*(?:U\\+|uni)[0-9a-f]{4,6}$/i, "") || name;
   let unicode = null;
   if (code) unicode = parseInt(code[1], 16);
   else if ([...name].length === 1) unicode = name.codePointAt(0);
@@ -3201,7 +3511,7 @@ for (const board of boards) {
     skipped.push(\`\${name} (U+\${unicode.toString(16).toUpperCase()} twice)\`);
     continue;
   }
-  glyphs.push({ board, name, unicode });
+  glyphs.push({ board, name, label, unicode });
 }
 
 // --- SVG to outlines ---------------------------------------------------------
@@ -3315,7 +3625,9 @@ function outlines(svg, height) {
   const stack = [{ m: [1, 0, 0, 1, 0, 0], fill: "none", skip: false }];
   const commands = [];
   let images = 0;
-  const toFont = ([x, y]) => [Math.round(x * scale * 100) / 100, Math.round((height - BASELINE - y) * scale * 100) / 100];
+  // Whole units: opentype.js rounds each step of a curve on its own, and
+  // with fractions the outline would drift a little along each contour.
+  const toFont = ([x, y]) => [Math.round(x * scale), Math.round((height - BASELINE - y) * scale)];
   for (const [, close, name, rest, selfClose] of svg.matchAll(/<(\\/?)([a-zA-Z][\\w:.-]*)((?:\\s+[^\\s=>/]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'))?)*)\\s*(\\/?)>/g)) {
     if (close) {
       if (stack.length > 1) stack.pop();
@@ -3370,6 +3682,18 @@ for (const g of glyphs) {
   if (commands.length === 0) notes.push(\`\${g.name}: nothing filled, an empty glyph\`);
   g.commands = commands;
   g.advance = Math.round(g.board.width * scale);
+}
+
+// Icons keep their names in the font ("arrow-right"), unique; letters are "uni0041".
+const taken = new Set();
+for (const g of glyphs) {
+  if (g.unicode < 0xe000 || g.unicode > 0xf8ff) continue;
+  const base = g.label.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z]+|-+$/g, "");
+  if (!base) continue;
+  let name = base;
+  for (let n = 2; taken.has(name); n++) name = \`\${base}.\${n}\`;
+  taken.add(name);
+  g.glyphName = name;
 }
 
 // opentype.js in a worker: contours turned so holes stay holes, then the font.
@@ -3437,15 +3761,15 @@ const w = createWorker(async w => {
         path.close();
       });
       const hex = g.unicode.toString(16).toUpperCase().padStart(4, "0");
-      made.push(new ot.Glyph({ name: \`uni\${hex}\`, unicode: g.unicode, advanceWidth: g.advance, path }));
+      made.push(new ot.Glyph({ name: g.glyphName || \`uni\${hex}\`, unicode: g.unicode, advanceWidth: g.advance, path }));
     }
     const font = new ot.Font({ familyName: data.family, styleName: "Regular", unitsPerEm: data.units, ascender: data.ascender, descender: data.descender, glyphs: made });
     return new Uint8Array(font.toArrayBuffer());
   };
 });
 const otf = await w.request({
-  family: FAMILY, units: UNITS, ascender: Math.round((EM - BASELINE) * scale), descender: -Math.round(BASELINE * scale),
-  glyphs: glyphs.map(({ unicode, advance, commands }) => ({ unicode, advance, commands })),
+  family: FAMILY, units: UNITS, ascender: Math.round((TALLEST - BASELINE) * scale), descender: -Math.round(BASELINE * scale),
+  glyphs: glyphs.map(({ unicode, advance, commands, glyphName }) => ({ unicode, advance, commands, glyphName })),
 });
 w.terminate();
 
@@ -3455,7 +3779,7 @@ const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, 
 const hex = u => u.toString(16).toUpperCase().padStart(4, "0");
 const icons = glyphs.filter(g => g.unicode >= 0xe000 && g.unicode <= 0xf8ff);
 const css = \`@font-face {\\n  font-family: "\${FAMILY}";\\n  src: url("\${file}.otf") format("opentype");\\n}\\n\` +
-  (icons.length ? \`\\n.\${slug(FAMILY)} { font-family: "\${FAMILY}"; font-style: normal; line-height: 1; }\\n\${icons.map(g => \`.\${slug(FAMILY)}-\${slug(g.name)}::before { content: "\\\\\${hex(g.unicode).toLowerCase()}"; }\`).join("\\n")}\\n\` : "");
+  (icons.length ? \`\\n.\${slug(FAMILY)} { font-family: "\${FAMILY}"; font-style: normal; line-height: 1; }\\n\${icons.map(g => \`.\${slug(FAMILY)}-\${slug(g.label)}::before { content: "\\\\\${hex(g.unicode).toLowerCase()}"; }\`).join("\\n")}\\n\` : "");
 const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const html = \`<!doctype html>\\n<meta charset="utf-8">\\n<title>\${esc(FAMILY)}</title>\\n<link rel="stylesheet" href="\${file}.css">\\n<style>
   body { font-family: system-ui, sans-serif; margin: 2rem; color: #212529; }
@@ -3466,7 +3790,7 @@ const html = \`<!doctype html>\\n<meta charset="utf-8">\\n<title>\${esc(FAMILY)}
 </style>
 <h1>\${esc(FAMILY)}</h1>
 <div class="sample" contenteditable>\${glyphs.map(g => \`&#x\${hex(g.unicode)};\`).join("")}</div>
-\${glyphs.map(g => \`<div class="g"><b>&#x\${hex(g.unicode)};</b><small>\${esc(g.name)}<br>U+\${hex(g.unicode)}</small></div>\`).join("\\n")}
+\${glyphs.map(g => \`<div class="g"><b>&#x\${hex(g.unicode)};</b><small>\${esc(g.label)}<br>U+\${hex(g.unicode)}</small></div>\`).join("\\n")}
 \`;
 download(\`\${file}.zip\`, { [\`\${file}.otf\`]: otf, [\`\${file}.css\`]: css, "preview.html": html });
 if (skipped.length) print(\`Left out: \${skipped.join(", ")}\`);
@@ -3478,9 +3802,11 @@ const glyphTemplate = `// Lays out empty boards to draw a font in: one per chara
 // with guide lines for the baseline, x-height, cap height, ascender and
 // descender. Draw each glyph with filled shapes, then select the boards and
 // run "Make a font from boards" with "Baseline above the bottom" set to the
-// number this prints. The guide lines are only outlines (no fill) and are
-// locked, so they stay out of the font and out of your way. Running it
-// again replaces an earlier template that is still empty.
+// number this prints. Any height works: the font scales it to its units
+// per em (at 1000 px, with 1000 units, one pixel is one unit). The guide
+// lines are only outlines (no fill) and are locked, so they stay out of
+// the font and out of your way. Running it again replaces an earlier
+// template that is still empty.
 const CHARS = param("Characters", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?-'\\"()&@");
 const EM = param("Height (px)", 200, { min: 40, max: 1000, step: 10 });
 const WIDTH = param("Width (× height)", 0.65, { min: 0.2, max: 1.5, step: 0.05 });
@@ -3761,6 +4087,153 @@ files["head.html"] = \`<link rel="icon" href="/favicon.ico" sizes="48x48">
 const zip = \`\${NAME.replace(/[^\\w -]+/g, "").trim() || "app"} icons.zip\`;
 download(zip, files);
 return \`\${Object.keys(files).length} files in "\${zip}"\`;
+`;
+
+const fontToBoards = `// Turns a font into boards: one per character, named by it, with the
+// glyph as an editable path, the board as wide as the glyph's advance and
+// guide lines for the baseline, x-height and cap height. Change the
+// letters, then select the boards and run "Make a font from boards" with
+// the settings this prints, and you get the font back. Characters a name
+// can't show (spaces, marks, "/") are named by their code ("U+0301");
+// icons on the private-use codes "name · U+E001". Reads .otf, .ttf, .woff
+// and .woff2 with fontkit (MIT) from jsDelivr; the file stays in this
+// browser. Up to 500 characters at a time (about half a second each).
+const CHARS = param("Characters (empty: all in the font)", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+const EM = param("Em size (px)", 200, { min: 20, max: 2000, step: 10 });
+const COLUMNS = param("Columns", 13, { min: 1, max: 40, step: 1 });
+const GUIDES = param("Guide lines", true);
+const MAX = 500;
+const KEY = "font-to-boards";
+
+const win = createWindow({ title: "Font to boards", width: 340, height: 170 }, w => {
+  const options = w.recv();
+  const fontkit = w.import("fontkit@3.0.0");
+  const input = w.createElement("input", { type: "file", accept: ".otf,.ttf,.woff,.woff2", style: { display: "none" } });
+  const status = w.createElement("p", { style: { margin: 0, color: "#868e96" } });
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (!file) return;
+    status.textContent = \`Reading \${file.name}…\`;
+    try {
+      const { chars, max } = await options;
+      let font = (await fontkit).create(new Uint8Array(await file.arrayBuffer()));
+      if (font.fonts) font = font.fonts[0];
+      const has = new Set(font.characterSet);
+      // The characters asked for, else all but control characters.
+      const wanted = chars.length ? chars : [...has].filter(c => c > 0x20 && (c < 0x7f || c > 0x9f)).sort((a, b) => a - b);
+      const missing = wanted.filter(c => !has.has(c));
+      const list = wanted.filter(c => has.has(c));
+      const letters = { moveTo: "M", lineTo: "L", quadraticCurveTo: "Q", bezierCurveTo: "C", closePath: "Z" };
+      const glyphs = list.slice(0, max).map(cp => {
+        const g = font.glyphForCodePoint(cp);
+        return { cp, name: g.name ?? "", advance: g.advanceWidth, commands: g.path.commands.map(c => [letters[c.command], ...c.args]) };
+      });
+      w.send({
+        family: font.familyName, style: font.subfamilyName, units: font.unitsPerEm,
+        ascent: font.ascent, descent: font.descent, capHeight: font.capHeight || 0, xHeight: font.xHeight || 0,
+        glyphs, missing, more: Math.max(0, list.length - max),
+      });
+    } catch (e) {
+      w.send({ error: \`Could not read \${file.name}: \${e.message}\` });
+    }
+    w.close();
+  });
+  w.document.body.append(w.createElement("div", { style: { display: "grid", gap: "10px", padding: "14px" } },
+    w.createElement("p", { style: { margin: 0 } }, "Choose a font file: .otf, .ttf, .woff or .woff2."),
+    input,
+    w.createElement("button", { onclick: () => input.click(), style: { padding: "8px 12px" } }, "Choose a font…"),
+    status));
+});
+win.send({ chars: [...new Set([...CHARS].filter(c => c.trim()).map(c => c.codePointAt(0)))], max: MAX });
+const font = await win.recv().catch(() => null);
+if (!font) return "No font chosen.";
+if (font.error) return font.error;
+if (font.glyphs.length === 0) return \`\${font.family} has none of these characters.\`;
+
+// The boards reach from the highest point to the lowest one, so accents and
+// descenders fit; the baseline sits that far above the bottom.
+const s = EM / font.units;
+let top = font.ascent, bottom = font.descent;
+for (const g of font.glyphs) for (const c of g.commands) for (let i = 2; i < c.length; i += 2) {
+  top = Math.max(top, c[i]);
+  bottom = Math.min(bottom, c[i]);
+}
+const height = Math.ceil((top - bottom) * s);
+const baseline = Math.round(-bottom * s);
+const r = n => Math.round(n * 100) / 100;
+
+// A board's name: the character, or its code where a name can't show it.
+const hex = cp => cp.toString(16).toUpperCase().padStart(4, "0");
+const nameOf = g => {
+  const ch = String.fromCodePoint(g.cp);
+  if (g.cp >= 0xe000 && g.cp <= 0xf8ff) return g.name && g.name !== ".notdef" ? \`\${g.name} · U+\${hex(g.cp)}\` : \`U+\${hex(g.cp)}\`;
+  // Spaces, marks and "/" (Penpot reads it as a path in a name).
+  if (/^[\\s\\p{M}\\p{C}/]$/u.test(ch)) return \`U+\${hex(g.cp)}\`;
+  return ch;
+};
+
+// Right of everything on the page, in rows.
+const all = penpot.currentPage.root.children;
+const X = all.length ? Math.round(Math.max(...all.map(a => a.x + a.width)) + 200) : 0;
+const Y = all.length ? Math.round(Math.min(...all.map(a => a.y))) : 0;
+const GAP = Math.max(24, Math.round(EM * 0.2));
+const guides = [
+  ["cap height", font.capHeight, "#4dabf7"],
+  ["x-height", font.xHeight, "#4dabf7"],
+  ["baseline", 0, "#fa5252"],
+].filter(([name, at]) => name === "baseline" || at > 0);
+const boards = [];
+let x = X, y = Y;
+// A short pause now and then: Penpot stays responsive with hundreds of boards.
+let rested = Date.now();
+for (const [i, g] of font.glyphs.entries()) {
+  if (i > 0 && i % COLUMNS === 0) {
+    x = X;
+    y += height + GAP;
+  }
+  const width = Math.max(1, r(g.advance * s));
+  const board = Board({ name: nameOf(g), x, y, width, height, fills: [fill("#ffffff")] });
+  board.setPluginData(KEY, font.family);
+  // Font units (y up from the baseline) to the page.
+  const at = (fx, fy) => \`\${r(x + fx * s)},\${r(y + height - baseline - fy * s)}\`;
+  const d = g.commands.map(([c, ...v]) => c + v.reduce((out, n, j) => (j % 2 ? out : [...out, at(n, v[j + 1])]), []).join(" ")).join(" ");
+  if (g.commands.length) {
+    const path = penpot.createPath();
+    path.name = "glyph";
+    path.d = d;
+    path.fills = [fill("#000000")];
+    path.strokes = [];
+    board.appendChild(path);
+  }
+  if (GUIDES) {
+    for (const [name, units, colour] of guides) {
+      const line = penpot.createPath();
+      const gy = r(y + height - baseline - units * s);
+      line.name = \`guide · \${name}\`;
+      line.d = \`M\${x},\${gy} L\${r(x + width)},\${gy}\`;
+      line.fills = [];
+      line.strokes = [stroke(colour, 1, name === "baseline" ? 1 : 0.7)];
+      board.appendChild(line);
+      line.blocked = true;
+      line.setPluginData(KEY, "guide");
+    }
+  }
+  boards.push(board);
+  x += width + GAP;
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+  if ((i + 1) % 50 === 0 && i + 1 < font.glyphs.length) print(\`\${i + 1} of \${font.glyphs.length} boards…\`);
+}
+penpot.selection = boards;
+viewport.focus(boards);
+
+if (font.missing.length) print(\`Not in the font: \${font.missing.map(c => String.fromCodePoint(c)).join(" ")}\`);
+if (font.more) print(\`\${font.more} more characters left out: at most \${MAX} boards at a time.\`);
+const units = ["1000", "2048", "4096"].includes(String(font.units)) ? font.units : \`\${[1000, 2048, 4096].reduce((a, b) => (Math.abs(b - font.units) < Math.abs(a - font.units) ? b : a))} (the font has \${font.units})\`;
+print(\`For "Make a font from boards": Font name = \${font.family}, Baseline above the bottom = \${baseline}, Em size = \${EM}, Units per em = \${units}\`);
+return \`\${boards.length} boards from \${font.family} \${font.style}, \${height} px high; the boards are selected\`;
 `;
 
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
@@ -6658,8 +7131,10 @@ export const EXAMPLES: Example[] = [
   { id: "example:tokens-export", name: "Export design tokens (CSS, SCSS, Tailwind, JSON)", group: "Penpot", lang: "js", code: tokensExport },
   { id: "example:tokens-infer", name: "Make tokens from the colours, radii and spacing in use", group: "Penpot", lang: "js", code: tokensInfer },
   { id: "example:library-cleanup", name: "Library: what nothing uses, and remove it", group: "Penpot", lang: "js", code: libraryCleanup },
+  { id: "example:style-guide", name: "Style guide board from the library and tokens", group: "Penpot", lang: "js", code: styleGuide },
   { id: "example:responsive-preview", name: "Responsive preview: a board at several widths", group: "Penpot", lang: "js", code: responsivePreview },
   { id: "example:dark-mode", name: "Dark mode copy of a board", group: "Penpot", lang: "js", code: darkMode },
+  { id: "example:theme-previews", name: "A board in every token theme, side by side", group: "Penpot", lang: "js", code: themePreviews },
   { id: "example:handoff-spec", name: "Annotate a board for handoff: sizes, distances, styles", group: "Penpot", lang: "js", code: handoffSpec },
   { id: "example:contents-board", name: "Contents board: every board as a linked picture", group: "Penpot", lang: "js", code: contentsBoard },
   { id: "example:visual-diff", name: "Compare two layers pixel by pixel", group: "Penpot", lang: "js", code: visualDiff },
@@ -6709,6 +7184,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:svgo", name: "Optimise an SVG (all SVGO settings)", group: "Images", lang: "js", code: svgoWindow },
   { id: "example:glyph-template", name: "Glyph template: boards to draw a font in", group: "Images", lang: "js", code: glyphTemplate },
   { id: "example:font-from-boards", name: "Make a font from boards (OTF, icons or letters)", group: "Images", lang: "js", code: fontFromBoards },
+  { id: "example:font-to-boards", name: "Font to boards: a board per glyph, to edit", group: "Images", lang: "js", code: fontToBoards },
   { id: "example:icons-export", name: "Export icons for code: SVGs, a sprite, React components", group: "Images", lang: "js", code: iconsExport },
   { id: "example:app-icons", name: "App icons and favicons from a board", group: "Images", lang: "js", code: appIcons },
   { id: "example:vectorize", name: "Vectorize an image (openvector)", group: "Images", lang: "js", code: vectorizeImage },

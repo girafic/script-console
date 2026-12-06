@@ -588,6 +588,7 @@ return JSON.stringify(1);`,
     "example:colour-vision": select("loopFace"),
     "example:responsive-preview": select("loopBoard"),
     "example:dark-mode": select("loopBoard"),
+    "example:theme-previews": select("loopBoard"),
     "example:handoff-spec": select("loopBoard"),
     "example:font-from-boards": select("loopBoard"),
     "example:icons-export": select("loopBoard"),
@@ -607,7 +608,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export|font-to-boards)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -1456,15 +1457,67 @@ penpot.selection = glyphs;
 return JSON.stringify(glyphs.length);`);
     await page.waitForTimeout(3000);
     await u.pick("example:font-from-boards");
+    await settings.getByLabel("Units per em").selectOption("2048");
     const [fontZip, made] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.run()]);
+    await settings.getByLabel("Units per em").selectOption("1000");
     const fontFiles = unzipSync(new Uint8Array(readFileSync(await fontZip.path())));
     const otf = fontFiles["My Font.otf"];
+    // unitsPerEm, from the head table.
+    const unitsPerEm = (() => {
+      if (!otf) return null;
+      const view = new DataView(otf.buffer, otf.byteOffset, otf.byteLength);
+      for (let i = 0; i < view.getUint16(4); i++) {
+        const at = 12 + 16 * i;
+        if (String.fromCharCode(...otf.slice(at, at + 4)) === "head") return view.getUint16(view.getUint32(at + 8) + 18);
+      }
+      return null;
+    })();
     const fontCss = new TextDecoder().decode(fontFiles["My Font.css"] ?? new Uint8Array());
     report(
       made.ok && Object.keys(fontFiles).sort().join() === "My Font.css,My Font.otf,preview.html" && otf && String.fromCharCode(...otf.slice(0, 4)) === "OTTO"
-        && /\.my-font-arrow-right::before \{ content: "\\e000"; \}/.test(fontCss) && /4 glyphs/.test(made.output),
-      "Font from boards: a zip with the OTF, CSS with a class per icon, and a preview",
-      { files: Object.keys(fontFiles), size: otf?.length, out: made.output.replace(/\n/g, " | ").slice(0, 160) },
+        && /\.my-font-arrow-right::before \{ content: "\\e000"; \}/.test(fontCss) && /4 glyphs/.test(made.output) && unitsPerEm === 2048,
+      "Font from boards: a zip with the OTF (2048 units per em here), CSS with a class per icon, and a preview",
+      { files: Object.keys(fontFiles), size: otf?.length, unitsPerEm, out: made.output.replace(/\n/g, " | ").slice(0, 160) },
+    );
+
+    // And back: the font's glyphs as boards, which make the same font again.
+    await u.pick("example:font-to-boards");
+    await settings.getByLabel("Characters (empty: all in the font)").fill("");
+    const fontStarted = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await frame.frameLocator(".sc-window-frame").first().locator("input[type=file]").setInputFiles({ name: "My Font.otf", mimeType: "font/otf", buffer: Buffer.from(otf) });
+    const asBoards = await u.done(fontStarted, 60_000);
+    const fromFont = await u.json(`return JSON.stringify(penpot.currentPage.root.children.filter(s => s.getPluginData("font-to-boards")).map(b => [b.name, b.children.filter(c => c.name === "glyph").length, penpot.selection.some(s => s.id === b.id)]).sort());`);
+    const printed = /Baseline above the bottom = (\d+), Em size = (\d+), Units per em = (\d+)/.exec(asBoards.output);
+    await page.waitForTimeout(3000);
+    await u.pick("example:font-from-boards");
+    await settings.getByLabel("Baseline above the bottom (px)").fill(printed?.[1] ?? "0");
+    await settings.getByLabel("Units per em").selectOption(printed?.[3] ?? "1000");
+    await settings.getByLabel("Em size (px, 0: the tallest board)").fill(printed?.[2] ?? "0");
+    const [againZip, again] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.run()]);
+    await settings.getByLabel("Baseline above the bottom (px)").fill("0");
+    await settings.getByLabel("Units per em").selectOption("1000");
+    await settings.getByLabel("Em size (px, 0: the tallest board)").fill("0");
+    const againOtf = unzipSync(new Uint8Array(readFileSync(await againZip.path())))["My Font.otf"];
+    // Advances and outline boxes of both fonts, read with fontkit in a page.
+    const view = await browser.newPage();
+    await view.goto("data:text/html,<p>fonts</p>");
+    const same = await view.evaluate(async ({ a, b }) => {
+      const mod = await import("https://cdn.jsdelivr.net/npm/fontkit@3.0.0/+esm");
+      const fontkit = mod.create ? mod : mod.default;
+      const fa = fontkit.create(new Uint8Array(a)), fb = fontkit.create(new Uint8Array(b));
+      return [..."OTg\ue000"].map((ch) => {
+        const ga = fa.glyphForCodePoint(ch.codePointAt(0)), gb = fb.glyphForCodePoint(ch.codePointAt(0));
+        const keys = ["minX", "minY", "maxX", "maxY"];
+        return [ch, gb.name, Math.max(Math.abs(ga.advanceWidth - gb.advanceWidth), ...keys.map((k) => Math.abs(ga.path.bbox[k] - gb.path.bbox[k])))];
+      });
+    }, { a: [...otf], b: [...(againOtf ?? [])] }).catch((e) => e.message);
+    await view.close();
+    report(
+      asBoards.ok && JSON.stringify(fromFont) === JSON.stringify([["O", 1, true], ["T", 1, true], ["arrow-right · U+E000", 1, true], ["g", 1, true]])
+        && /Units per em = 2048/.test(asBoards.output) && again.ok && Array.isArray(same) && same.every(([, , diff]) => diff <= 1),
+      "Font to boards: a board per glyph (an icon keeps its name), selected; with the printed settings they make the same font again",
+      { fromFont, same, out: asBoards.output.replace(/\n/g, " | ").slice(0, 200) },
     );
 
     // A glyph template: boards with locked outline guides that the font leaves out.
@@ -1545,12 +1598,92 @@ return JSON.stringify(g ? g.children.map(c => c.name).sort() : null);`);
       { diff, out: r.output.replace(/\n/g, " | ").slice(0, 160) },
     );
 
+    // A style guide board from the library and the tokens.
+    await u.json(`const lib = penpot.library.local;
+const add = (name, color) => { const c = lib.createColor(); c.name = name; c.path = "e2e4 Guide"; c.color = color; c.opacity = 1; };
+add("e2e4 Primary", "#3d5afe"); add("e2e4 Paper", "#ffffff");
+const font = penpot.fonts.findByName("Work Sans");
+const t = lib.createTypography(); t.name = "e2e4 Heading"; t.fontSize = "32"; t.lineHeight = "1.2";
+if (font) t.setFont(font, font.variants.find(v => v.fontWeight === "700") ?? font.variants[0]);
+const set = lib.tokens.addSet({ name: "e2e4 Guide", active: true });
+set.addToken({ type: "color", name: "e2e4.guide.ink", value: "#212529" });
+set.addToken({ type: "spacing", name: "e2e4.guide.gap", value: "24" });
+set.addToken({ type: "borderRadius", name: "e2e4.guide.round", value: "12" });
+const btn = Board({ name: "e2e4 Guide button", x: 9000, y: 4200, width: 120, height: 40, fills: [fill("#3d5afe")] });
+lib.createComponent([btn]);
+return JSON.stringify(1);`);
+    await page.waitForTimeout(1500);
+    // The page holds what every test made by now: each new layer is slow there.
+    await u.pick("example:style-guide");
+    r = await u.done(await u.start(), 240_000);
+    const guideOf = `const g = penpot.currentPage.root.children.filter(s => s.getPluginData("style-guide") === "board");
+const kids = g[0] ? [...g[0].children].sort((a, b) => a.y - b.y).map(c => c.name) : null;
+const swatches = g[0] ? penpotUtils.findShapes(s => s.name === "swatch", g[0]) : [];
+return JSON.stringify({ count: g.length, x: g[0]?.x, y: g[0]?.y, kids, tokenised: swatches.filter(s => s.tokens?.fill).map(s => s.tokens.fill),
+  radius: swatches.filter(s => s.tokens?.borderRadiusTopLeft === "e2e4.guide.round").length,
+  copies: g[0] ? penpotUtils.findShapes(s => s.name === "e2e4 Guide button" && isComponentCopy(s), g[0]).length : 0,
+  texts: g[0] ? penpotUtils.findShapes(s => s.type === "text" && /^(e2e4 Guide|#3D5AFE|e2e4 Heading|e2e4\\.guide\\.gap · 24px)$/.test(s.characters), g[0]).map(s => s.characters).sort() : [] });`;
+    const guide = await u.json(guideOf);
+    await u.pick("example:style-guide");
+    const guideAgain = await u.done(await u.start(), 240_000);
+    const kept = await u.json(guideOf);
+    const order = guide.kids?.filter((k) => ["header", "Colours", "Colour tokens", "Typography", "Spacing", "Radius", "Components"].includes(k));
+    report(
+      guide.count === 1 && JSON.stringify(order) === JSON.stringify(["header", "Colours", "Colour tokens", "Typography", "Spacing", "Radius", "Components"])
+        && guide.tokenised.includes("e2e4.guide.ink") && guide.radius === 1 && guide.copies === 1
+        && ["#3D5AFE", "e2e4 Guide", "e2e4 Heading", "e2e4.guide.gap · 24px"].every((t) => guide.texts.includes(t))
+        && r.ok && guideAgain.ok && kept.count === 1 && kept.x === guide.x && kept.y === guide.y,
+      "Style guide board: colours by path with hex, colour tokens (the swatch uses the token), typographies, spacing, radii, a copy of each component; a second run replaces it",
+      { guide, kept, out: r.output.replace(/\n/g, " | ").slice(0, 300) },
+    );
+
+    // A board in every token theme: a picture per theme, then the themes as they were.
+    await u.json(`const cat = penpot.library.local.tokens;
+const light = cat.addSet({ name: "e2e4 Light" }), dark = cat.addSet({ name: "e2e4 Dark" });
+light.addToken({ type: "color", name: "e2e4.card.bg", value: "#ffffff" });
+dark.addToken({ type: "color", name: "e2e4.card.bg", value: "#1a1b1e" });
+const tl = cat.addTheme({ group: "e2e4 Mode", name: "Light" }); tl.addSet(light);
+const td = cat.addTheme({ group: "e2e4 Mode", name: "Dark" }); td.addSet(dark);
+tl.toggleActive();
+return JSON.stringify(1);`);
+    await page.waitForTimeout(1500);
+    await u.json(`const bg = penpot.library.local.tokens.sets.flatMap(s => s.tokens).find(t => t.name === "e2e4.card.bg");
+const card = Board({ name: "e2e4 Theme card", x: 9000, y: 4400, width: 200, height: 120, fills: [fill("#cccccc")] }, Text("Hi", { x: 9020, y: 4420, fontSize: "24" }));
+card.applyToken(bg, ["fill"]);
+penpot.selection = [card];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(3000);
+    await u.pick("example:theme-previews");
+    const themesStarted = await u.start();
+    r = await u.done(themesStarted, 180_000);
+    const themed = await u.json(`const cat = penpot.library.local.tokens;
+const g = penpot.currentPage.root.children.find(s => s.name === "Themes · e2e4 Theme card");
+const pics = g ? g.children.filter(c => c.type === "rectangle").sort((a, b) => a.x - b.x) : [];
+const w = createWorker(w => { w.onrequest = async ({ data }) => { const bm = await createImageBitmap(new Blob([data])); const c = new OffscreenCanvas(bm.width, bm.height).getContext("2d"); c.drawImage(bm, 0, 0); return [...c.getImageData(4, 4, 1, 1).data].slice(0, 3); }; });
+const pixels = [];
+for (const p of pics) {
+  let png; for (let i = 0; i < 5 && !png; i++) { try { png = await p.export({ type: "png" }); } catch { await sleep(1500); } }
+  pixels.push([p.name, await w.request(png)]);
+}
+w.terminate();
+const card = penpot.currentPage.root.children.find(s => s.name === "e2e4 Theme card");
+return JSON.stringify({ themes: cat.themes.filter(t => t.group === "e2e4 Mode").map(t => [t.name, t.active]), pixels, fill: card?.fills[0]?.fillColor });`);
+    const near = (p, rgb) => Array.isArray(p) && p.every((v, i) => Math.abs(v - rgb[i]) <= 6);
+    report(
+      r.ok && themed.pixels.length === 2 && themed.pixels[0][0] === "Light" && near(themed.pixels[0][1], [255, 255, 255]) && near(themed.pixels[1][1], [26, 27, 30])
+        && JSON.stringify(themed.themes) === JSON.stringify([["Light", true], ["Dark", false]]) && themed.fill === "#ffffff",
+      "A board in every theme: a picture per theme in its colours, labelled; the theme switched back",
+      { themed, out: r.output.replace(/\n/g, " | ").slice(0, 160) },
+    );
+
     // Tidy up.
-    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || /^Diff · e2e4 /.test(s.name))) s.remove();
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || /^Diff · e2e4 /.test(s.name))) s.remove();
 const lib = penpot.library.local;
 for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
 for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name))) c.remove?.();
-for (const set of lib.tokens.sets.filter(set => /^(e2e4 Brand|Inferred)$/.test(set.name))) set.remove();
+for (const t of lib.typographies.filter(t => /^e2e4 /.test(t.name))) t.remove?.();
+for (const t of lib.tokens.themes.filter(t => t.group === "e2e4 Mode")) t.remove();
+for (const set of lib.tokens.sets.filter(set => /^(e2e4 (Brand|Guide|Light|Dark)|Inferred)$/.test(set.name))) set.remove();
 return JSON.stringify(1);`);
   }
 
