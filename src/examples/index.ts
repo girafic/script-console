@@ -2124,6 +2124,1301 @@ viewport.focus([...boards, ...made]);
 return \`\${boards.length === 1 ? \`"\${boards[0].name}"\` : \`\${boards.length} boards\`} in \${combos.length} \${combos.length === 1 ? "theme" : "themes"}: \${combos.map(label).join(", ")}\`;
 `;
 
+const htmlImport = `// Brings HTML into Penpot as layers you can edit: paste markup (with its
+// <style>, or links to stylesheets) or choose an .html file, and the
+// browser lays it out at the width you set. Every box with something to
+// see becomes a board or rectangle (colours, gradients, borders, corners,
+// shadows), text becomes text in the nearest font Penpot has (bold and
+// coloured words included), inline SVG stays vector, pictures come along
+// where the browser may read them. Flex boxes become flex layouts. Scripts
+// in the HTML (such as the Tailwind CDN) run only if you allow it.
+const WIDTH = param("Width (px)", 1280, { min: 240, max: 3840, step: 10 });
+const FLEX = param("Flex layouts as in the HTML", true);
+const SCRIPTS = param("Run the page's scripts", false);
+
+const SAMPLE = \`<style>
+  body { font-family: system-ui, sans-serif; background: #f1f3f5; margin: 0; padding: 48px; }
+  .card { display: flex; flex-direction: column; gap: 12px; max-width: 360px; padding: 24px; background: #fff;
+          border-radius: 16px; box-shadow: 0 8px 24px rgba(0, 0, 0, .08); }
+  .tag { align-self: start; padding: 4px 10px; border-radius: 999px; background: linear-gradient(90deg, #6911d4, #3d5afe);
+         color: #fff; font-size: 12px; font-weight: 600; }
+  h2 { margin: 0; font-size: 24px; color: #212529; }
+  p { margin: 0; color: #495057; line-height: 1.5; }
+  button { padding: 10px 16px; border: 0; border-radius: 8px; background: #212529; color: #fff; font: 600 15px system-ui; }
+</style>
+<div class="card">
+  <span class="tag">New</span>
+  <h2>Hello from HTML</h2>
+  <p>Paste your own markup here: <strong>bold</strong> and <a href="#">linked</a> words come along.</p>
+  <button>Get started</button>
+</div>\`;
+
+const win = createWindow({ title: "HTML to layers", width: 600, height: 560 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    textarea { flex: 1; margin: 10px; padding: 8px; font: 12px/1.5 ui-monospace, Menlo, monospace; border: 1px solid #8f9da366; border-radius: 6px; background: transparent; color: inherit; resize: none; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: transparent; color: inherit; cursor: pointer; }
+    button.main { background: #6911d4; color: #fff; }
+  \`));
+  const area = el("textarea", { "aria-label": "HTML", spellcheck: "false" });
+  const status = el("span", null, "Paste HTML, or choose a file.");
+  const input = el("input", { type: "file", accept: ".html,.htm", style: { display: "none" } });
+  input.onchange = async () => {
+    if (input.files[0]) area.value = await input.files[0].text();
+  };
+  let options = null;
+  w.onmessage = ({ data }) => {
+    options = data;
+    area.value = data.sample;
+  };
+
+  // --- reading the laid-out page ---------------------------------------------
+  // This runs in the page's own frame (added to it as a script) and sends
+  // what it found to the window: the window can't look into that frame.
+  async function measure(opts) {
+  try {
+  if (document.readyState !== "complete") await new Promise(r => window.addEventListener("load", r, { once: true }));
+  await document.fonts?.ready;
+  await new Promise(r => setTimeout(r, opts.scripts ? 1500 : 300));
+  const view = window, doc = document;
+  // As tall as the page's content.
+  const height = Math.ceil(Math.max(doc.documentElement.getBoundingClientRect().height, doc.body?.getBoundingClientRect().bottom ?? 0, 1));
+  const canvas = doc.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const colours = new Map();
+  // Any CSS colour (rgb, oklch, a name…) as hex and opacity; null if invisible.
+  const colour = value => {
+    if (!value || value === "transparent") return null;
+    if (!colours.has(value)) {
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = "#000";
+      canvas.fillStyle = value;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+      colours.set(value, a === 0 ? null : { color: \`#\${[r, g, b].map(v => v.toString(16).padStart(2, "0")).join("")}\`, opacity: Math.round((a / 255) * 100) / 100 });
+    }
+    return colours.get(value);
+  };
+  const px = v => parseFloat(v) || 0;
+  // "a, b(c, d), e" → ["a", "b(c, d)", "e"]
+  const split = text => {
+    const out = [];
+    let depth = 0, cur = "";
+    for (const ch of text) {
+      if (ch === "(") depth++;
+      if (ch === ")") depth--;
+      if (ch === "," && depth === 0) {
+        out.push(cur.trim());
+        cur = "";
+      } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+  const COLOUR_AT = /^((?:rgba?|hsla?|oklch|oklab|lab|lch|color|hwb)\\([^)]*\\)|#[0-9a-f]{3,8}|[a-z]+)\\s*/i;
+  const shadows = value => (value && value !== "none" ? split(value) : []).map(s => {
+    const inset = /\\binset\\b/.test(s);
+    let rest = s.replace(/\\binset\\b/, "").trim();
+    let c = null;
+    const m = COLOUR_AT.exec(rest) ?? /\\s((?:rgba?|oklch|hsla?)\\([^)]*\\)|#[0-9a-f]{3,8})$/i.exec(rest);
+    if (m) {
+      c = colour(m[1]);
+      rest = rest.replace(m[1], "").trim();
+    }
+    const [x = 0, y = 0, blur = 0, spread = 0] = rest.split(/\\s+/).map(px);
+    return c && { style: inset ? "inner-shadow" : "drop-shadow", offsetX: x, offsetY: y, blur, spread, color: c };
+  }).filter(Boolean);
+  const SIDES = { top: 0, right: 90, bottom: 180, left: 270, "top right": 45, "right top": 45, "bottom right": 135, "right bottom": 135, "bottom left": 225, "left bottom": 225, "top left": 315, "left top": 315 };
+  const gradient = value => {
+    const m = /^linear-gradient\\((.*)\\)$/s.exec(value.trim());
+    if (!m) return null;
+    const parts = split(m[1]);
+    let angle = 180;
+    if (/^-?[\\d.]+deg$/.test(parts[0])) angle = parseFloat(parts.shift());
+    else if (/^to /.test(parts[0])) angle = SIDES[parts.shift().slice(3).trim()] ?? 180;
+    const stops = parts.map(p => {
+      const c = COLOUR_AT.exec(p);
+      const at = /([\\d.]+)%\\s*$/.exec(p);
+      return c && colour(c[1]) ? { ...colour(c[1]), offset: at ? parseFloat(at[1]) / 100 : null } : null;
+    }).filter(Boolean);
+    if (stops.length < 2) return null;
+    stops.forEach((s, i) => { if (s.offset === null) s.offset = i / (stops.length - 1); });
+    const a = (angle * Math.PI) / 180, dx = Math.sin(a) / 2, dy = -Math.cos(a) / 2;
+    return { type: "linear", startX: 0.5 - dx, startY: 0.5 - dy, endX: 0.5 + dx, endY: 0.5 + dy, width: 1, stops: stops.map(s => ({ color: s.color, opacity: s.opacity, offset: s.offset })) };
+  };
+  const fontOf = cs => ({
+    family: cs.fontFamily, size: px(cs.fontSize), weight: String(Math.round(Number(cs.fontWeight) / 100) * 100 || 400), style: cs.fontStyle === "italic" ? "italic" : "normal",
+    lineHeight: cs.lineHeight === "normal" ? 1.2 : Math.round((px(cs.lineHeight) / px(cs.fontSize)) * 100) / 100,
+    letterSpacing: cs.letterSpacing === "normal" ? 0 : px(cs.letterSpacing), transform: cs.textTransform, align: cs.textAlign,
+    decoration: (cs.textDecorationLine || "").includes("underline") ? "underline" : (cs.textDecorationLine || "").includes("line-through") ? "line-through" : null,
+    colour: colour(cs.color),
+  });
+  const INLINE = /^inline$|^contents$/;
+  const isText = n => n.nodeType === 3 && n.textContent.trim();
+  // An element with only text and inline elements in it is one text layer.
+  const textOnly = (e, view) => [...e.childNodes].every(n => n.nodeType === 3 || n.nodeType === 8 || (n.nodeType === 1 && (n.localName === "br" || (INLINE.test(view.getComputedStyle(n).display) && !boxed(n, view) && textOnly(n, view)))));
+  // Something to see on the element itself.
+  const boxed = (e, view) => {
+    const cs = view.getComputedStyle(e);
+    return !!colour(cs.backgroundColor) || cs.backgroundImage !== "none" || ["Top", "Right", "Bottom", "Left"].some(s => px(cs[\`border\${s}Width\`]) > 0 && cs[\`border\${s}Style\`] !== "none" && colour(cs[\`border\${s}Color\`]))
+      || cs.boxShadow !== "none";
+  };
+  // The runs of a text block: its words with their own styles.
+  const runs = (e, view) => {
+    const out = [];
+    const walk = (n, cs) => {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) out.push({ text: c.textContent, font: fontOf(cs), ws: cs.whiteSpace });
+        else if (c.nodeType === 1 && c.localName === "br") out.push({ text: "\\n", font: fontOf(cs), ws: "pre" });
+        else if (c.nodeType === 1) walk(c, view.getComputedStyle(c));
+      }
+    };
+    walk(e, view.getComputedStyle(e));
+    // Spaces as the browser shows them: runs of white space are one space
+    // (unless pre), none at the start or end.
+    let text = "";
+    const kept = [];
+    for (const r of out) {
+      let t = /^pre/.test(r.ws) ? r.text : r.text.replace(/\\s+/g, " ");
+      if (!/^pre/.test(r.ws) && (text === "" || text.endsWith(" ") || text.endsWith("\\n"))) t = t.replace(/^ /, "");
+      if (!t) continue;
+      kept.push({ start: text.length, end: text.length + t.length, font: r.font });
+      text += t;
+    }
+    const trimmed = text.replace(/[ \\n]+$/, "");
+    return { text: trimmed, runs: kept.map(r => ({ ...r, end: Math.min(r.end, trimmed.length) })).filter(r => r.end > r.start) };
+  };
+
+    const pictures = [];
+    const picture = async src => {
+      try {
+        const res = await fetch(src);
+        if (!res.ok) return null;
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        pictures.push({ bytes, type: res.headers.get("content-type") || "image/png" });
+        return pictures.length - 1;
+      } catch {
+        return null;
+      }
+    };
+    const rect = e => {
+      const r = e.getBoundingClientRect();
+      return { x: r.left + view.scrollX, y: r.top + view.scrollY, w: r.width, h: r.height };
+    };
+    const nameOf = e => e.getAttribute("aria-label") || e.getAttribute("data-name") || \`\${e.localName}\${e.id ? \`#\${e.id}\` : e.classList[0] ? \`.\${e.classList[0]}\` : ""}\`;
+    const textLayer = (e, range, block) => {
+      const r = range.getBoundingClientRect();
+      const lines = new Set([...range.getClientRects()].map(q => Math.round(q.top))).size;
+      if (!r.width || !block.text) return null;
+      // Several lines: as wide as the element, so the words wrap the same.
+      const box = lines > 1 ? { ...rect(e), y: r.top + view.scrollY, h: r.height } : { x: r.left + view.scrollX, y: r.top + view.scrollY, w: r.width, h: r.height };
+      if (lines > 1) {
+        const cs = view.getComputedStyle(e);
+        box.x += px(cs.paddingLeft) + px(cs.borderLeftWidth);
+        box.w -= px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth);
+      }
+      return { kind: "text", name: block.text.slice(0, 40), ...box, lines, text: block.text, runs: block.runs };
+    };
+    async function convert(e, forced) {
+      const cs = view.getComputedStyle(e);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return null;
+      const box = rect(e);
+      if (box.w === 0 && box.h === 0 && cs.overflow === "visible" && !e.children.length) return null;
+      const node = { kind: "box", name: nameOf(e), ...box, children: [] };
+      const look = boxed(e, view);
+      const c = colour(cs.backgroundColor);
+      node.fills = c ? [{ fillColor: c.color, fillOpacity: c.opacity }] : [];
+      for (const layer of split(cs.backgroundImage === "none" ? "" : cs.backgroundImage).reverse()) {
+        const g = gradient(layer);
+        if (g) node.fills.push({ fillColorGradient: g, fillOpacity: 1 });
+        const url = /^url\\("?(.*?)"?\\)$/.exec(layer);
+        if (url) {
+          const i = await picture(url[1]);
+          if (i !== null) node.fills.push({ picture: i });
+        }
+      }
+      const widths = ["Top", "Right", "Bottom", "Left"].map(s => (cs[\`border\${s}Style\`] !== "none" ? px(cs[\`border\${s}Width\`]) : 0));
+      const side = widths.findIndex(v => v > 0);
+      const bc = side >= 0 ? colour(cs[\`border\${["Top", "Right", "Bottom", "Left"][side]}Color\`]) : null;
+      node.stroke = bc ? { color: bc, widths, style: ["dashed", "dotted"].includes(cs.borderTopStyle) ? cs.borderTopStyle : "solid" } : null;
+      node.radius = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"].map(k => Math.min(px(cs[\`border\${k}Radius\`]), box.w / 2, box.h / 2));
+      node.shadows = shadows(cs.boxShadow);
+      node.opacity = Number(cs.opacity);
+      node.clip = cs.overflowX !== "visible" || cs.overflowY !== "visible";
+      node.absolute = ["absolute", "fixed"].includes(cs.position);
+      node.margins = [px(cs.marginTop), px(cs.marginRight), px(cs.marginBottom), px(cs.marginLeft)];
+      // Pictures, SVG and form fields.
+      if (e.localName === "img") {
+        const i = await picture(e.currentSrc || e.src);
+        return { ...node, kind: "image", picture: i, alt: e.alt, fit: cs.objectFit };
+      }
+      if (e.localName === "svg") {
+        const copy = e.cloneNode(true);
+        copy.setAttribute("width", String(box.w));
+        copy.setAttribute("height", String(box.h));
+        return { ...node, kind: "svg", svg: copy.outerHTML.replace(/currentColor/g, colour(cs.color)?.color ?? "#000000") };
+      }
+      if (["input", "textarea", "select"].includes(e.localName)) {
+        const value = e.localName === "select" ? e.selectedOptions[0]?.textContent ?? "" : e.value || e.placeholder || "";
+        const font = fontOf(cs);
+        if (!e.value && e.placeholder) font.colour = colour(view.getComputedStyle(e, "::placeholder").color) ?? font.colour;
+        const inner = { x: box.x + px(cs.paddingLeft) + px(cs.borderLeftWidth), w: box.w - px(cs.paddingLeft) - px(cs.paddingRight) };
+        if (value) node.children.push({ kind: "text", name: value.slice(0, 40), ...inner, y: box.y + (box.h - font.size * font.lineHeight) / 2, h: font.size * font.lineHeight, lines: 1, text: value, runs: [{ start: 0, end: value.length, font }] });
+        node.force = true;
+        return node;
+      }
+      // Flex boxes keep their layout; their items all become layers.
+      const flex = opts.flex && /flex$/.test(cs.display);
+      if (flex) {
+        node.layout = {
+          dir: cs.flexDirection, wrap: cs.flexWrap === "nowrap" ? "nowrap" : "wrap",
+          rowGap: cs.rowGap === "normal" ? 0 : px(cs.rowGap), columnGap: cs.columnGap === "normal" ? 0 : px(cs.columnGap),
+          padding: [px(cs.paddingTop) + px(cs.borderTopWidth), px(cs.paddingRight) + px(cs.borderRightWidth), px(cs.paddingBottom) + px(cs.borderBottomWidth), px(cs.paddingLeft) + px(cs.borderLeftWidth)],
+          alignItems: { center: "center", "flex-end": "end", end: "end", "flex-start": "start", start: "start", baseline: "start", "self-start": "start", "self-end": "end" }[cs.alignItems] ?? "stretch",
+          justifyContent: { center: "center", "flex-end": "end", end: "end", "space-between": "space-between", "space-around": "space-around", "space-evenly": "space-evenly" }[cs.justifyContent] ?? "start",
+        };
+      }
+      if (textOnly(e, view) && [...e.childNodes].some(isText)) {
+        const range = doc.createRange();
+        range.selectNodeContents(e);
+        const t = textLayer(e, range, runs(e, view));
+        if (t) node.children.push(t);
+      } else {
+        for (const n of e.childNodes) {
+          if (isText(n)) {
+            const range = doc.createRange();
+            range.selectNodeContents(n);
+            const t = textLayer(e, range, { text: n.textContent.replace(/\\s+/g, " ").trim(), runs: [] });
+            if (t) {
+              t.runs = [{ start: 0, end: t.text.length, font: fontOf(cs) }];
+              node.children.push(t);
+            }
+          } else if (n.nodeType === 1 && !["script", "style", "link", "meta", "title", "template", "noscript"].includes(n.localName)) {
+            const child = await convert(n, flex);
+            if (child) node.children.push(child);
+          }
+        }
+      }
+      node.force = forced || flex || look || (node.clip && node.children.length > 0);
+      return node;
+    }
+    const body = doc.body;
+    const root = await convert(body, true);
+    const bodyColour = colour(view.getComputedStyle(body).backgroundColor) ?? colour(view.getComputedStyle(doc.documentElement).backgroundColor) ?? { color: "#ffffff", opacity: 1 };
+    Object.assign(root, { x: 0, y: 0, w: opts.width, h: height, name: doc.title || "HTML", fills: [{ fillColor: bodyColour.color, fillOpacity: bodyColour.opacity }], clip: true, layout: null, margins: [0, 0, 0, 0] });
+    parent.postMessage({ htmlImport: { root, pictures } }, "*");
+  } catch (e) {
+    parent.postMessage({ htmlImportError: String(e && e.message || e) }, "*");
+  }
+  }
+
+  // The page in a frame of the width asked for, with the script above at
+  // its end; its own scripts only if allowed.
+  function read(html, opts) {
+    // Without a doctype the browser lays a page out the old way ("quirks").
+    const body = opts.scripts ? html : html.replace(/<script\\b[\\s\\S]*?<\\/script\\s*>/gi, "");
+    const page = /^\\s*<!doctype/i.test(body) ? body : \`<!doctype html>\\n\${body}\`;
+    const frame = el("iframe", { style: { position: "fixed", left: "-20000px", top: "0", width: \`\${opts.width}px\`, height: "900px", border: "0" } });
+    frame.setAttribute("sandbox", "allow-scripts");
+    // Script Console puts a check into every loop of a script; in the
+    // page's frame that check does nothing.
+    frame.srcdoc = \`\${page}\\n<script>var __scriptConsoleTick = () => {};\\n(\${measure.toString()})(\${JSON.stringify(opts)});</\${"script"}>\`;
+    return new Promise((resolve, reject) => {
+      const answer = event => {
+        if (event.source !== frame.contentWindow) return;
+        w.window.removeEventListener("message", answer);
+        frame.remove();
+        if (event.data?.htmlImport) resolve(event.data.htmlImport);
+        else reject(new Error(event.data?.htmlImportError ?? "no answer"));
+      };
+      w.window.addEventListener("message", answer);
+      w.document.body.append(frame);
+    });
+  }
+
+  const go = el("button", { class: "main" }, "Import");
+  go.onclick = async () => {
+    go.disabled = true;
+    status.textContent = "Laying it out…";
+    try {
+      const result = await read(area.value, options);
+      status.textContent = "Making the layers…";
+      w.send(result);
+    } catch (e) {
+      status.textContent = \`Could not read it: \${e.message}\`;
+      go.disabled = false;
+    }
+  };
+  w.document.body.append(area, el("div", { class: "bottom" }, status, input, el("button", { onclick: () => input.click() }, "Choose a file…"), go));
+});
+win.send({ sample: SAMPLE, width: WIDTH, flex: FLEX, scripts: SCRIPTS });
+const page = await win.recv().catch(() => null);
+win.close();
+if (!page) return "Nothing imported.";
+
+// --- fonts: the first of the CSS list Penpot has, else a close one -----------
+const all = penpot.fonts.all;
+const byLower = new Map(all.map(f => [f.name.toLowerCase(), f]));
+const first = (...names) => names.map(n => byLower.get(n.toLowerCase())).find(Boolean);
+const SANS = first("Inter", "Roboto", "Open Sans", "Work Sans") ?? all[0];
+const SERIF = first("Source Serif 4", "Merriweather", "Noto Serif", "Lora") ?? SANS;
+const MONO = first("Source Code Pro", "Roboto Mono", "JetBrains Mono", "IBM Plex Mono") ?? SANS;
+const fontCache = new Map();
+const fontFor = family => {
+  if (!fontCache.has(family)) {
+    let found = null;
+    for (const raw of family.split(",")) {
+      const name = raw.trim().replace(/^["']|["']$/g, "");
+      found = byLower.get(name.toLowerCase());
+      if (found) break;
+      if (/mono|courier|consol|menlo/i.test(name)) { found = MONO; break; }
+      if (/^(serif|ui-serif)$|georgia|times|garamond|baskerville/i.test(name)) { found = SERIF; break; }
+      if (/^(sans-serif|system-ui|ui-sans-serif|-apple-system|blinkmacsystemfont)$|segoe|helvetica|arial|verdana/i.test(name)) { found = SANS; break; }
+    }
+    fontCache.set(family, found ?? SANS);
+  }
+  return fontCache.get(family);
+};
+const variantFor = (font, weight, style) => font.variants.filter(v => v.fontStyle === style).concat(font.variants)
+  .sort((a, b) => Math.abs(Number(a.fontWeight) - Number(weight)) - Math.abs(Number(b.fontWeight) - Number(weight)))[0];
+const setFont = (target, f) => {
+  const font = fontFor(f.family);
+  if (target.type === "text") font.applyToText(target, variantFor(font, f.weight, f.style));
+  else font.applyToRange(target, variantFor(font, f.weight, f.style));
+  target.fontSize = String(Math.round(f.size * 100) / 100);
+  target.lineHeight = String(f.lineHeight);
+  target.letterSpacing = String(f.letterSpacing);
+  if (["uppercase", "lowercase", "capitalize"].includes(f.transform)) target.textTransform = f.transform;
+  if (f.decoration) target.textDecoration = f.decoration;
+  if (f.colour) target.fills = [fill(f.colour.color, f.colour.opacity)];
+};
+
+// --- the layers ----------------------------------------------------------------
+const uploads = [];
+for (const [i, p] of page.pictures.entries()) {
+  try {
+    uploads[i] = await penpot.uploadMediaData(\`html picture \${i + 1}\`, p.bytes, p.type);
+  } catch {
+    uploads[i] = null;
+  }
+}
+// Right of everything on the page.
+const onPage = penpot.currentPage.root.children;
+const X = onPage.length ? Math.round(Math.max(...onPage.map(s => s.x + s.width)) + 200) : 0;
+const Y = onPage.length ? Math.round(Math.min(...onPage.map(s => s.y))) : 0;
+let count = 0, rested = Date.now();
+const breathe = async () => {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+};
+const paint = (shape, n) => {
+  shape.fills = n.fills.map(f => (f.picture !== undefined ? (uploads[f.picture] ? { fillOpacity: 1, fillImage: uploads[f.picture] } : null) : f)).filter(Boolean);
+  if (n.stroke) {
+    const [t, r, b, l] = n.stroke.widths;
+    const s = { strokeColor: n.stroke.color.color, strokeOpacity: n.stroke.color.opacity, strokeStyle: n.stroke.style, strokeAlignment: "inner", strokeWidth: Math.max(t, r, b, l) };
+    if (!(t === r && r === b && b === l) && ["board", "rectangle"].includes(shape.type)) Object.assign(s, { strokeWidthTop: t, strokeWidthRight: r, strokeWidthBottom: b, strokeWidthLeft: l });
+    shape.strokes = [s];
+  }
+  const [tl, tr, br, bl] = n.radius;
+  if (tl || tr || br || bl) Object.assign(shape, { borderRadiusTopLeft: tl, borderRadiusTopRight: tr, borderRadiusBottomRight: br, borderRadiusBottomLeft: bl });
+  if (n.shadows.length) shape.shadows = n.shadows.map(s => ({ ...s, hidden: false }));
+  if (n.opacity < 1) shape.opacity = n.opacity;
+};
+async function make(n, parent, layoutParent) {
+  await breathe();
+  let shape = null;
+  if (n.kind === "text") {
+    shape = Text(n.text, { name: n.name, x: X + n.x, y: Y + n.y });
+    const base = n.runs[0]?.font;
+    if (base) setFont(shape, base);
+    if (base?.align && ["center", "right", "justify"].includes(base.align)) shape.align = base.align;
+    for (const r of n.runs.slice(1)) {
+      if (JSON.stringify(r.font) !== JSON.stringify(base)) setFont(shape.getRange(r.start, r.end), r.font);
+    }
+    // One line: as wide as it needs; several: the width the browser had.
+    if (n.lines > 1 || base?.align === "center" || base?.align === "right") {
+      shape.growType = "auto-height";
+      shape.resize(Math.ceil(n.w + 2), Math.ceil(n.h));
+    } else shape.growType = "auto-width";
+  } else if (n.kind === "image") {
+    shape = Rectangle({ name: n.alt || n.name, x: X + n.x, y: Y + n.y, width: Math.max(1, n.w), height: Math.max(1, n.h) });
+    paint(shape, n);
+    shape.fills = uploads[n.picture] ? [{ fillOpacity: 1, fillImage: uploads[n.picture] }] : [fill("#dee2e6")];
+  } else if (n.kind === "svg") {
+    shape = fromSvg(n.svg);
+    if (shape) {
+      shape.name = n.name;
+      shape.x = X + n.x;
+      shape.y = Y + n.y;
+    }
+  } else if (n.force || n.children.length === 0) {
+    const leaf = n.children.length === 0 && !n.layout;
+    if (leaf && !n.fills.length && !n.stroke && !n.shadows.length) return null;
+    shape = leaf ? Rectangle({ name: n.name }) : Board({ name: n.name });
+    shape.x = X + n.x;
+    shape.y = Y + n.y;
+    shape.resize(Math.max(1, n.w), Math.max(1, n.h));
+    paint(shape, n);
+    if (!leaf) shape.clipContent = n.clip;
+  } else {
+    // A box with nothing to see: its layers go straight into the parent.
+    for (const c of n.children) await make(c, parent, layoutParent);
+    return null;
+  }
+  if (!shape) return null;
+  count++;
+  if (count % 100 === 0) print(\`\${count} layers…\`);
+  if (layoutParent) {
+    layoutParent.flex.appendChild(shape);
+    if (n.absolute) {
+      shape.layoutChild.absolute = true;
+      shape.x = X + n.x;
+      shape.y = Y + n.y;
+    }
+    const [mt, mr, mb, ml] = n.margins ?? [0, 0, 0, 0];
+    if (mt || mr || mb || ml) Object.assign(shape.layoutChild, { topMargin: mt, rightMargin: mr, bottomMargin: mb, leftMargin: ml });
+  } else if (parent) parent.appendChild(shape);
+  if (shape.type === "board" && n.kind === "box") {
+    let flex = null;
+    if (n.layout) {
+      flex = shape.addFlexLayout();
+      const l = n.layout;
+      Object.assign(flex, { dir: l.dir, wrap: l.wrap, rowGap: l.rowGap, columnGap: l.columnGap, alignItems: l.alignItems, justifyContent: l.justifyContent,
+        topPadding: l.padding[0], rightPadding: l.padding[1], bottomPadding: l.padding[2], leftPadding: l.padding[3], horizontalSizing: "fix", verticalSizing: "fix" });
+    }
+    for (const c of n.children) await make(c, shape, flex ? shape : null);
+  }
+  return shape;
+}
+const root = await make({ ...page.root, force: true }, null, null);
+root.x = X;
+root.y = Y;
+viewport.focus(root);
+return \`"\${root.name}": \${count} layers, \${Math.round(page.root.w)} × \${Math.round(page.root.h)}\`;
+`;
+
+const flowMap = `// Draws the prototype of this page as a map, on a page of its own: a
+// picture of every board that a link leads to or from, in columns from
+// where the flows start, with an arrow for each link, labelled with what
+// starts it ("Click · Sign in"). Overlays get a dashed arrow. Running it
+// again redraws the map. The output also names boards nothing leads to
+// and boards that lead nowhere.
+const SIZE = param("Picture height (px)", 260, { min: 80, max: 800, step: 20 });
+const KEY = "flow-map";
+
+const source = penpot.currentPage;
+const boards = source.root.children.filter(s => s.type === "board");
+const byId = new Map(boards.map(b => [b.id, b]));
+// The board a layer is in, at the top of the page.
+const topBoard = s => {
+  let b = s;
+  while (b.parent && b.parent.id !== source.root.id) b = b.parent;
+  return byId.get(b.id) ?? null;
+};
+const WORDS = { click: "Click", "mouse-enter": "Hover", "mouse-leave": "Leave", "after-delay": "After" };
+const edges = new Map();
+for (const board of boards) {
+  for (const s of [board, ...penpotUtils.findShapes(() => true, board)]) {
+    for (const i of s.interactions ?? []) {
+      const to = i.action.destination ? topBoard(i.action.destination) : null;
+      if (!to || !["navigate-to", "open-overlay", "toggle-overlay"].includes(i.action.type)) continue;
+      const key = \`\${board.id}>\${to.id}\`;
+      const e = edges.get(key) ?? { from: board.id, to: to.id, labels: [], overlay: true };
+      const when = i.trigger === "after-delay" ? \`After \${i.delay ?? 0} ms\` : WORDS[i.trigger] ?? i.trigger;
+      e.labels.push(s.id === board.id ? when : \`\${when} · \${s.name}\`);
+      e.overlay &&= i.action.type !== "navigate-to";
+      edges.set(key, e);
+    }
+  }
+}
+if (edges.size === 0) return "No links between boards on this page: add interactions in the Prototype tab first.";
+
+// Columns: how many links from where a flow starts (or from boards
+// nothing leads to), the shortest way.
+const used = boards.filter(b => [...edges.values()].some(e => e.from === b.id || e.to === b.id) || source.flows.some(f => f.startingBoard?.id === b.id));
+const into = new Set([...edges.values()].map(e => e.to));
+const starts = [...new Set([...source.flows.map(f => f.startingBoard?.id).filter(Boolean), ...used.filter(b => !into.has(b.id)).map(b => b.id)])];
+const depth = new Map();
+const walk = from => {
+  const queue = [...from];
+  while (queue.length) {
+    const id = queue.shift();
+    for (const e of edges.values()) {
+      if (e.from === id && !depth.has(e.to)) {
+        depth.set(e.to, depth.get(id) + 1);
+        queue.push(e.to);
+      }
+    }
+  }
+};
+starts.forEach(id => depth.has(id) || depth.set(id, 0));
+walk(starts);
+// Loops nothing leads into: from their top-left board.
+for (const b of [...used].sort((a, c) => a.y - c.y || a.x - c.x)) {
+  if (!depth.has(b.id)) {
+    depth.set(b.id, 0);
+    walk([b.id]);
+  }
+}
+
+// Pictures of the boards, before going to the map's page.
+const picture = async board => {
+  const scale = Math.max(0.1, Math.min(2, (2 * SIZE) / board.height));
+  for (let tries = 0; ; tries++) {
+    try {
+      return await board.export({ type: "png", scale });
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+};
+const shots = new Map();
+for (const b of used) {
+  print(\`\${b.name}…\`);
+  shots.set(b.id, { name: b.name, w: b.width, h: b.height, png: await picture(b) });
+}
+const flowsAt = new Map();
+for (const f of source.flows) if (f.startingBoard) flowsAt.set(f.startingBoard.id, [...(flowsAt.get(f.startingBoard.id) ?? []), f.name]);
+const noWayIn = used.filter(b => !into.has(b.id) && !flowsAt.has(b.id)).map(b => b.name);
+const deadEnds = used.filter(b => ![...edges.values()].some(e => e.from === b.id)).map(b => b.name);
+
+// The map's page: made once, emptied when the map is drawn again.
+const NAME = \`Flow map · \${source.name}\`;
+const mapPage = penpot.currentFile.pages.find(p => p.name === NAME) ?? penpot.createPage();
+mapPage.name = NAME;
+await penpot.openPage(mapPage);
+for (let i = 0; i < 40 && penpot.currentPage?.id !== mapPage.id; i++) await sleep(100);
+for (const s of penpot.currentPage.root.children.filter(s => s.getPluginData(KEY))) s.remove();
+
+// Columns of pictures, each with the board's name above it.
+const GAP_X = 240, GAP_Y = 110, LABEL = 30;
+const cols = [];
+for (const b of used) (cols[depth.get(b.id)] ??= []).push(b);
+const place = new Map();
+let x = 0;
+for (const col of cols.filter(Boolean)) {
+  col.sort((a, c) => a.y - c.y || a.x - c.x);
+  const sizes = col.map(b => {
+    const s = shots.get(b.id), k = Math.min(SIZE / s.h, (SIZE * 1.6) / s.w);
+    return { w: Math.round(s.w * k), h: Math.round(s.h * k) };
+  });
+  let y = 0;
+  col.forEach((b, i) => {
+    place.set(b.id, { x, y: y + LABEL, ...sizes[i] });
+    y += LABEL + sizes[i].h + GAP_Y;
+  });
+  x += Math.max(...sizes.map(s => s.w)) + GAP_X;
+}
+const made = [];
+const mark = s => (s.setPluginData(KEY, "1"), made.push(s), s);
+for (const b of used) {
+  const p = place.get(b.id), shot = shots.get(b.id);
+  const image = await penpot.uploadMediaData(\`flow · \${shot.name}\`, shot.png, "image/png");
+  const pic = mark(Rectangle({ name: shot.name, x: p.x, y: p.y, width: p.w, height: p.h, fills: [{ fillOpacity: 1, fillImage: image }] }));
+  pic.strokes = [stroke("#ced4da", 1)];
+  pic.borderRadius = 6;
+  const title = mark(Text(shot.name, { name: \`title · \${shot.name}\`, x: p.x, y: p.y - 24, fontSize: "14", fontWeight: "600" }));
+  title.fills = [fill("#212529")];
+  if (flowsAt.has(b.id)) {
+    const flag = mark(Text(\`▶ \${flowsAt.get(b.id).join(", ")}\`, { name: "flow start", x: p.x, y: p.y - 44, fontSize: "12", fontWeight: "600" }));
+    flag.fills = [fill("#6911d4")];
+  }
+}
+
+// The arrows: forwards from the right edge to the left one; within a
+// column straight down (or up); backwards, a curve below.
+const n = v => Math.round(v * 10) / 10;
+for (const e of edges.values()) {
+  const a = place.get(e.from), b = place.get(e.to);
+  let d, mid;
+  if (b.x > a.x) {
+    const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x - 4, y2 = b.y + b.h / 2, k = (x2 - x1) / 2;
+    d = \`M\${n(x1)},\${n(y1)} C\${n(x1 + k)},\${n(y1)} \${n(x2 - k)},\${n(y2)} \${n(x2)},\${n(y2)}\`;
+    mid = { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+  } else if (b.x === a.x && e.from !== e.to) {
+    const x = a.x + Math.min(a.w, b.w) / 2, down = b.y > a.y;
+    const y1 = down ? a.y + a.h : a.y, y2 = down ? b.y - 4 : b.y + b.h + 4;
+    d = \`M\${n(x)},\${n(y1)} L\${n(x)},\${n(y2)}\`;
+    mid = { x: x + 70, y: (y1 + y2) / 2 };
+  } else {
+    const x1 = a.x + a.w / 2, y1 = a.y + a.h, x2 = b.x + b.w / 2 + (e.from === e.to ? 30 : 0), y2 = b.y + b.h + 4;
+    const low = Math.max(y1, y2) + 70;
+    d = \`M\${n(x1)},\${n(y1)} C\${n(x1)},\${n(low)} \${n(x2)},\${n(low)} \${n(x2)},\${n(y2)}\`;
+    mid = { x: (x1 + x2) / 2, y: low - 16 };
+  }
+  const arrow = mark(penpot.createPath());
+  arrow.name = \`\${shots.get(e.from).name} → \${shots.get(e.to).name}\`;
+  arrow.d = d;
+  arrow.fills = [];
+  arrow.strokes = [{ strokeColor: "#6911d4", strokeOpacity: 1, strokeWidth: 2, strokeStyle: e.overlay ? "dashed" : "solid", strokeCapEnd: "triangle-arrow" }];
+  const label = mark(Text(e.labels.join("\\n"), { name: \`link · \${arrow.name}\`, x: Math.round(mid.x - 60), y: Math.round(mid.y - 18 * e.labels.length), fontSize: "12" }));
+  label.fills = [fill("#495057")];
+}
+const group = Group({ name: \`Flow map · \${source.name}\` }, ...made);
+group.setPluginData(KEY, "1");
+viewport.focus(group);
+
+if (noWayIn.length) print(\`Nothing leads to: \${noWayIn.join(", ")}\`);
+if (deadEnds.length) print(\`Lead nowhere: \${deadEnds.join(", ")}\`);
+return \`\${used.length} boards, \${edges.size} \${edges.size === 1 ? "link" : "links"}, on the page "\${NAME}"\`;
+`;
+
+const boardToCode = `// Turns the selected board into code: the HTML and CSS of Penpot's code
+// view, and the same as a React component, in a window with a live
+// preview at the board's size. Copy each part, or download them as a zip
+// (index.html, styles.css and the component). Fonts come with @font-face
+// rules; pictures stay links to this Penpot.
+const layer = selection().find(s => s.type === "board") ?? selection()[0];
+if (!layer) return "Select a board (or any layer) to turn into code.";
+
+const markup = penpot.generateMarkup([layer], { type: "html" });
+const css = penpot.generateStyle([layer], { type: "css", withPrelude: false, includeChildren: true });
+const fonts = await penpot.generateFontFaces([layer]);
+// "Sign-in form" → SignInForm
+const component = layer.name.replace(/[^A-Za-z0-9]+(.)?/g, (_, c) => (c ? c.toUpperCase() : "")).replace(/^[^A-Za-z]+/, "").replace(/^./, c => c.toUpperCase()) || "Design";
+const size = { width: Math.round(layer.width), height: Math.round(layer.height) };
+
+const win = createWindow({ title: \`Code · \${layer.name}\`, width: 760, height: 640 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .tabs { display: flex; gap: 4px; padding: 8px 10px 0; border-bottom: 1px solid #8f9da355; }
+    .tabs button { font: inherit; padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; background: none; color: inherit; cursor: pointer; opacity: .7; }
+    .tabs button[aria-selected=true] { border-color: #6911d4; opacity: 1; }
+    .pane { flex: 1; overflow: auto; }
+    pre { margin: 0; padding: 12px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; tab-size: 2; }
+    .stage { padding: 12px; background: repeating-conic-gradient(#8f9da322 0 25%, transparent 0 50%) 0 0 / 16px 16px; min-height: 100%; box-sizing: border-box; }
+    .stage iframe { border: 0; background: #fff; transform-origin: 0 0; box-shadow: 0 2px 12px #0002; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    .bottom button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: transparent; color: inherit; cursor: pointer; }
+    .bottom button.main { background: #6911d4; color: #fff; }
+  \`));
+  w.onmessage = ({ data }) => {
+    // Penpot's markup lists the children again after the board: the first
+    // element is the board with everything in it. Its comments go.
+    const doc = new w.window.DOMParser().parseFromString(data.markup, "text/html");
+    const root = doc.body.firstElementChild;
+    const walker = doc.createTreeWalker(root, w.window.NodeFilter.SHOW_COMMENT);
+    const comments = [];
+    while (walker.nextNode()) comments.push(walker.currentNode);
+    for (const c of comments) {
+      // With the line it stood on.
+      if (c.previousSibling?.nodeType === 3 && !c.previousSibling.textContent.trim()) c.previousSibling.remove();
+      c.remove();
+    }
+    const html = root.outerHTML;
+    const prelude = \`* { box-sizing: border-box; }\\nbody { margin: 0; }\\n.text-node { background-clip: text !important; -webkit-background-clip: text !important; }\\n\`;
+    // Each font with others to fall back on (Penpot's own Source Sans Pro
+    // is Source Sans 3 on Google Fonts): its files are on this Penpot, and
+    // another site may not be allowed to load them.
+    const families = [...new Set([...data.css.matchAll(/font-family:\\s*"([^"]+)";/g)].map(m => m[1]))];
+    const google = f => (f === "sourcesanspro" ? "Source Sans 3" : f);
+    const css = data.css.replace(/font-family:\\s*"([^"]+)";/g, (_, f) => \`font-family: "\${f}"\${google(f) !== f ? \`, "\${google(f)}"\` : ""}, system-ui, sans-serif;\`);
+    const styles = \`\${data.fonts.trim()}\\n\\n\${prelude}\\n\${css.trim()}\\n\`;
+    const weights = [...new Set([...data.css.matchAll(/font-weight:\\s*(\\d+)/g)].map(m => m[1]))].sort();
+    const fontLinks = families.map(f => \`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=\${encodeURIComponent(google(f))}\${weights.length ? \`:wght@\${weights.join(";")}\` : ""}&display=swap">\`).join("");
+    const page = \`<!doctype html>\\n<html lang="en">\\n<head>\\n<meta charset="utf-8">\\n<meta name="viewport" content="width=device-width, initial-scale=1">\\n<title>\${data.name.replace(/</g, "&lt;")}</title>\\n<link rel="stylesheet" href="styles.css">\\n</head>\\n<body>\\n<main style="width: \${data.size.width}px; min-height: \${data.size.height}px; margin: 0 auto;">\\n\${html}\\n</main>\\n</body>\\n</html>\\n\`;
+
+    // The same markup as JSX.
+    const KEEP = /^(data-|aria-)/;
+    const camel = n => n.replace(/[:-](\\w)/g, (_, c) => c.toUpperCase());
+    const attrName = n => ({ class: "className", for: "htmlFor", tabindex: "tabIndex", readonly: "readOnly" })[n] ?? (KEEP.test(n) ? n : camel(n));
+    const styleObject = text => \`{{ \${text.split(";").map(d => d.trim()).filter(Boolean).map(d => {
+      const at = d.indexOf(":");
+      return \`\${camel(d.slice(0, at).trim().replace(/^-ms-/, "ms-"))}: \${JSON.stringify(d.slice(at + 1).trim())}\`;
+    }).join(", ")} }}\`;
+    const jsx = (node, pad) => {
+      if (node.nodeType === 3) {
+        const t = node.textContent;
+        if (!t.trim()) return "";
+        return pad + (/[{}<>]/.test(t) ? \`{\${JSON.stringify(t)}}\` : t.trim());
+      }
+      if (node.nodeType !== 1) return "";
+      const attrs = [...node.attributes].filter(a => a.name !== "xmlns" && !a.name.startsWith("xmlns:"))
+        .map(a => (a.name === "style" ? \`style=\${styleObject(a.value)}\` : \`\${attrName(a.name)}=\${JSON.stringify(a.value)}\`));
+      const open = \`<\${node.localName}\${attrs.length ? " " + attrs.join(" ") : ""}\`;
+      const kids = [...node.childNodes].map(c => jsx(c, pad + "  ")).filter(Boolean);
+      if (kids.length === 0) return \`\${pad}\${open} />\`;
+      return \`\${pad}\${open}>\\n\${kids.join("\\n")}\\n\${pad}</\${node.localName}>\`;
+    };
+    const react = \`import "./styles.css";\\n\\nexport function \${data.component}() {\\n  return (\\n\${jsx(root, "    ")}\\n  );\\n}\\n\`;
+
+    const files = { "index.html": page, "styles.css": styles, [\`\${data.component}.jsx\`]: react };
+    const pane = el("div", { class: "pane" });
+    const status = el("span", null, \`\${data.size.width} × \${data.size.height} · \${html.length.toLocaleString()} characters of HTML\`);
+    let current = "Preview";
+    const show = name => {
+      current = name;
+      for (const b of tabs.children) b.setAttribute("aria-selected", String(b.textContent === name));
+      copyButton.disabled = name === "Preview";
+      pane.replaceChildren();
+      if (name === "Preview") {
+        const frame = el("iframe", { title: "Preview", sandbox: "allow-same-origin" });
+        frame.srcdoc = \`<!doctype html><meta charset="utf-8">\${fontLinks}<style>\${styles}</style><body style="margin:0">\${html}</body>\`;
+        const scale = Math.min(1, (w.window.innerWidth - 40) / data.size.width);
+        frame.style.width = \`\${data.size.width}px\`;
+        frame.style.height = \`\${data.size.height}px\`;
+        frame.style.transform = \`scale(\${scale})\`;
+        const holder = el("div", { style: { width: \`\${data.size.width * scale}px\`, height: \`\${data.size.height * scale}px\` } }, frame);
+        pane.append(el("div", { class: "stage" }, holder));
+      } else {
+        pane.append(el("pre", null, { HTML: html, CSS: styles, React: react }[name]));
+      }
+    };
+    const tabs = el("div", { class: "tabs", role: "tablist" }, ...["Preview", "HTML", "CSS", "React"].map(name =>
+      el("button", { role: "tab", onclick: () => show(name) }, name)));
+    const copyButton = el("button", {
+      onclick: async () => {
+        const text = { HTML: html, CSS: styles, React: react }[current];
+        try {
+          await w.window.navigator.clipboard.writeText(text);
+        } catch {
+          const area = el("textarea", { style: { position: "fixed", opacity: "0" } }, text);
+          w.document.body.append(area);
+          area.select();
+          w.document.execCommand("copy");
+          area.remove();
+        }
+        status.textContent = \`\${current} copied.\`;
+      },
+    }, "Copy");
+    const save = el("button", { class: "main", onclick: () => w.send({ files }) }, "Download zip");
+    w.document.body.append(tabs, pane, el("div", { class: "bottom" }, status, copyButton, save));
+    show("Preview");
+  };
+});
+win.send({ markup, css, fonts, component, size, name: layer.name });
+win.onmessage = ({ data }) => {
+  if (data.files) download(\`\${component}.zip\`, data.files);
+};
+await win;
+return \`\${layer.name}: HTML, CSS and a React component\`;
+`;
+
+const typographyInfer = `// Makes library typographies from the text styles a page uses: every
+// font, weight, size, line height, letter spacing and case that texts
+// have, with names to edit (Display, Heading 1…, Body, Small, Caption; a
+// weight or italic added where one size comes in several), in a window
+// with a sample of each. "Create and apply" adds them to the library and
+// gives each text its typography; a style the library already has is
+// reused. Texts with mixed styles and copies of components are left out.
+const WHERE = param("Where", "This page", { choices: ["This page", "The selection"] });
+const PATH = param("Library path", "Text");
+const MERGE = param("Merge sizes up to (px) apart", 0, { min: 0, max: 4, step: 0.5 });
+
+const roots = WHERE === "The selection" ? selection() : [penpot.currentPage.root];
+const texts = roots.flatMap(r => (r.type === "text" ? [r] : penpotUtils.findShapes(s => s.type === "text", r)));
+const PROPS = ["fontId", "fontFamily", "fontWeight", "fontStyle", "fontSize", "lineHeight", "letterSpacing", "textTransform"];
+const styles = new Map();
+let mixed = 0, copies = 0;
+for (const t of texts) {
+  let inCopy = false;
+  for (let p = t; p && !inCopy; p = p.parent) inCopy = isComponentCopy(p);
+  if (inCopy) {
+    copies++;
+    continue;
+  }
+  const style = Object.fromEntries(PROPS.map(k => [k, t[k]]));
+  if (Object.values(style).includes("mixed")) {
+    mixed++;
+    continue;
+  }
+  style.fontStyle ||= "normal";
+  style.textTransform ||= "none";
+  style.letterSpacing = String(Number(style.letterSpacing) || 0);
+  style.lineHeight = String(Number(style.lineHeight) || 1.2);
+  const key = PROPS.filter(k => k !== "fontFamily").map(k => style[k]).join("|");
+  const entry = styles.get(key) ?? { style, texts: [], chars: 0 };
+  entry.texts.push(t);
+  entry.chars += t.characters.length;
+  styles.set(key, entry);
+}
+if (styles.size === 0) return mixed ? \`\${mixed} texts, all with mixed styles.\` : "No texts here.";
+
+// Sizes close together merge into the one most used.
+let list = [...styles.values()].sort((a, b) => b.chars - a.chars);
+if (MERGE > 0) {
+  const kept = [];
+  for (const s of list) {
+    const same = kept.find(k => ["fontId", "fontWeight", "fontStyle", "textTransform"].every(p => k.style[p] === s.style[p])
+      && Math.abs(Number(k.style.fontSize) - Number(s.style.fontSize)) <= MERGE);
+    if (same) {
+      same.texts.push(...s.texts);
+      same.chars += s.chars;
+      (same.merged ??= []).push(\`\${s.style.fontSize}px\`);
+    } else kept.push(s);
+  }
+  list = kept;
+}
+
+// Names: the size most text has is Body; larger ones are headings (the
+// largest Display if there are four or more and it is twice Body), smaller
+// ones Small, Caption, Tiny. A size in several weights gets the weight.
+const body = Number(list[0].style.fontSize);
+const sizes = [...new Set(list.map(s => Number(s.style.fontSize)))].sort((a, b) => b - a);
+const larger = sizes.filter(v => v > body), smaller = sizes.filter(v => v < body);
+const sizeName = new Map();
+larger.forEach((v, i) => sizeName.set(v, larger.length >= 4 && i === 0 && v >= 2 * body ? "Display" : \`Heading \${larger.length >= 4 && larger[0] >= 2 * body ? i : i + 1}\`));
+sizeName.set(body, "Body");
+smaller.forEach((v, i) => sizeName.set(v, ["Small", "Caption", "Tiny"][i] ?? \`Tiny \${i - 1}\`));
+const WEIGHTS = { 100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black" };
+const rows = [];
+for (const size of sizes) {
+  const here = list.filter(s => Number(s.style.fontSize) === size).sort((a, b) => b.chars - a.chars);
+  const main = here[0].style;
+  for (const s of here) {
+    let name = sizeName.get(size);
+    if (s !== here[0]) {
+      const extra = [s.style.fontWeight !== main.fontWeight && WEIGHTS[s.style.fontWeight], s.style.fontStyle === "italic" && main.fontStyle !== "italic" && "Italic",
+        s.style.textTransform !== main.textTransform && s.style.textTransform === "uppercase" && "Caps", s.style.fontFamily !== main.fontFamily && s.style.fontFamily].filter(Boolean);
+      name += \` \${extra.join(" ") || "Alt"}\`;
+    }
+    while (rows.some(r => r.name === name)) name += " 2";
+    rows.push({ ...s, name });
+  }
+}
+
+// What the library has: the same style is reused, a name it has is flagged.
+const lib = penpot.library.local;
+const tidy = p => (p ?? "").split("/").map(x => x.trim()).filter(Boolean).join(" / ");
+const sameStyle = (y, s) => y.fontId === s.fontId && String(y.fontWeight) === s.fontWeight && (y.fontStyle || "normal") === s.fontStyle
+  && Number(y.fontSize) === Number(s.fontSize) && Number(y.lineHeight) === Number(s.lineHeight) && Number(y.letterSpacing || 0) === Number(s.letterSpacing) && (y.textTransform || "none") === s.textTransform;
+rows.forEach((r, i) => {
+  r.i = i;
+  r.reuse = lib.typographies.find(y => sameStyle(y, r.style)) ?? null;
+  r.taken = !r.reuse && lib.typographies.some(y => y.name === r.name && tidy(y.path) === tidy(PATH));
+});
+print(\`\${texts.length} texts, \${rows.length} styles\${mixed ? \`; \${mixed} with mixed styles left out\` : ""}\${copies ? \`; \${copies} in component copies left out\` : ""}\`);
+
+const win = createWindow({ title: \`Typographies from \${rows.length} text styles\`, width: 560, height: 600 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 6px 10px 10px; }
+    .row { display: grid; grid-template-columns: 18px 1fr; gap: 4px 10px; align-items: center; padding: 8px 2px; border-bottom: 1px solid #8f9da322; }
+    .row input[type=text] { font: inherit; padding: 3px 6px; border: 1px solid #8f9da366; border-radius: 4px; background: transparent; color: inherit; width: 220px; }
+    .sample { grid-column: 2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+    small { grid-column: 2; opacity: .7; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+  \`));
+  const list = el("div", { class: "list" });
+  const status = el("span", null, "Untick or rename, then create.");
+  const make = el("button", null, "Create and apply");
+  w.onmessage = ({ data }) => {
+    if (data.done) {
+      status.textContent = data.done;
+      make.disabled = true;
+      return;
+    }
+    // The fonts, for the samples (those on Google Fonts; others fall back).
+    const families = new Map();
+    for (const r of data.rows) families.set(r.style.fontFamily, new Set([...(families.get(r.style.fontFamily) ?? []), \`\${r.style.fontStyle === "italic" ? 1 : 0},\${r.style.fontWeight}\`]));
+    for (const [family, variants] of families) {
+      const spec = [...variants].sort().join(";");
+      w.document.head.append(el("link", { rel: "stylesheet", href: \`https://fonts.googleapis.com/css2?family=\${encodeURIComponent(family)}:ital,wght@\${spec}&display=swap\` }));
+    }
+    const fields = new Map();
+    for (const r of data.rows) {
+      const on = el("input", { type: "checkbox", "aria-label": \`Make \${r.name}\` });
+      on.checked = !r.taken;
+      const name = el("input", { type: "text", value: r.name, "aria-label": \`Name for \${r.style.fontSize}px \${r.style.fontFamily}\` });
+      fields.set(r.i, { on, name });
+      const sample = el("div", { class: "sample", style: {
+        fontFamily: \`"\${r.style.fontFamily}", system-ui, sans-serif\`, fontWeight: r.style.fontWeight, fontStyle: r.style.fontStyle,
+        fontSize: \`\${Math.min(40, Number(r.style.fontSize))}px\`, letterSpacing: \`\${r.style.letterSpacing}px\`, textTransform: r.style.textTransform,
+      } }, r.example);
+      const notes = [\`\${r.style.fontFamily} \${r.style.fontWeight}\${r.style.fontStyle === "italic" ? " italic" : ""} · \${r.style.fontSize}px / \${r.style.lineHeight}\`,
+        Number(r.style.letterSpacing) ? \`\${r.style.letterSpacing}px apart\` : "", r.style.textTransform !== "none" ? r.style.textTransform : "",
+        \`\${r.uses} \${r.uses === 1 ? "text" : "texts"}\`, r.merged ? \`also \${r.merged.join(", ")}\` : "",
+        r.reuse ? \`the library has it: \${r.reuse}\` : "", r.taken ? "a typography of this name has other values" : ""].filter(Boolean);
+      list.append(el("div", { class: "row" }, on, name, sample, el("small", null, notes.join(" · "))));
+    }
+    make.onclick = () => w.send({ create: [...fields].filter(([, f]) => f.on.checked).map(([i, f]) => ({ i, name: f.name.value.trim() })) });
+  };
+  w.document.body.append(list, el("div", { class: "bottom" }, status, make));
+});
+win.send({ rows: rows.map(r => ({
+  i: r.i, name: r.name, style: r.style, uses: r.texts.length, merged: r.merged, taken: r.taken, reuse: r.reuse?.name ?? null,
+  example: r.texts.map(t => t.characters.trim()).find(c => c.length > 3)?.slice(0, 60) ?? "The quick brown fox",
+})) });
+win.onmessage = ({ data }) => {
+  if (!data.create) return;
+  let made = 0, applied = 0;
+  const failed = [];
+  for (const { i, name } of data.create) {
+    const r = rows[i];
+    if (!r || !name) continue;
+    try {
+      let y = r.reuse;
+      if (!y) {
+        y = lib.createTypography();
+        y.name = name;
+        y.path = tidy(PATH);
+        const font = penpot.fonts.findById(r.style.fontId) ?? penpot.fonts.findByName(r.style.fontFamily);
+        const variant = font?.variants.find(v => v.fontWeight === r.style.fontWeight && v.fontStyle === r.style.fontStyle);
+        if (font) y.setFont(font, variant);
+        y.fontSize = r.style.fontSize;
+        y.lineHeight = r.style.lineHeight;
+        y.letterSpacing = r.style.letterSpacing;
+        if (r.style.textTransform !== "none") y.textTransform = r.style.textTransform;
+        made++;
+      }
+      for (const t of r.texts) {
+        y.applyToText(t);
+        applied++;
+      }
+    } catch (e) {
+      failed.push(\`\${name}: \${e.message}\`);
+    }
+  }
+  if (failed.length) print(\`Not made:\\n\${failed.join("\\n")}\`);
+  const done = \`\${made} new typographies in "\${tidy(PATH)}", applied to \${applied} texts.\`;
+  print(done);
+  win.send({ done });
+};
+await win;
+return \`\${rows.length} text styles in \${texts.length} texts\`;
+`;
+
+const fontPairs = `// Tries font pairs on your own words: a heading font and a text font, side
+// by side in a window, from a list of pairs that work well and any two
+// fonts Penpot has. Pick one, then "Apply to selection" sets the selected
+// texts (and those in selected boards) in it: large or bold ones in the
+// heading font, the rest in the text font, each in its nearest weight.
+// "Make typographies" adds Heading and Body to the library. The samples
+// load the fonts from Google Fonts in this browser.
+const PATH = param("Library path", "Text");
+
+const fonts = penpot.fonts;
+// By the exact name: Penpot's own lookup also finds "Playfair Display SC" for "Playfair Display".
+const byName = new Map(fonts.all.map(f => [f.name, f]));
+const font = name => byName.get(name) ?? null;
+// Pairs that work well; those Penpot has are shown.
+const PAIRS = [
+  ["Playfair Display", "Source Sans 3"], ["Montserrat", "Merriweather"], ["Poppins", "Lora"], ["Inter", "Source Serif 4"],
+  ["DM Serif Display", "DM Sans"], ["Space Grotesk", "Inter"], ["Fraunces", "Manrope"], ["Oswald", "Open Sans"],
+  ["Work Sans", "Libre Baskerville"], ["Archivo Black", "Archivo"], ["Bebas Neue", "Lato"], ["Raleway", "Roboto"],
+  ["Cormorant Garamond", "Proza Libre"], ["Rubik", "Karla"], ["Syne", "Inter"], ["Josefin Sans", "Nunito"],
+].filter(([a, b]) => font(a) && font(b));
+
+// The texts to try it on: the selection's, else a sample.
+const chosen = selection().flatMap(s => (s.type === "text" ? [s] : penpotUtils.findShapes(x => x.type === "text", s)));
+const size = t => (t.fontSize === "mixed" ? 16 : Number(t.fontSize));
+const weight = t => (t.fontWeight === "mixed" ? 400 : Number(t.fontWeight));
+// A heading: among the largest sizes there are (when sizes differ), or bold.
+const headingsOf = list => {
+  const largest = Math.max(0, ...list.map(size)), smallest = Math.min(Infinity, ...list.map(size));
+  return t => (largest > smallest && size(t) >= largest * 0.8) || weight(t) >= 600;
+};
+const isHeading = headingsOf(chosen);
+const heading = chosen.filter(isHeading).sort((a, b) => size(b) - size(a))[0]?.characters.trim() || "A heading that sets the tone";
+const text = chosen.filter(t => !isHeading(t)).sort((a, b) => b.characters.length - a.characters.length)[0]?.characters.trim()
+  || "Text that people read for longer, in a size and weight that are easy on the eyes. Try a few pairs and see which one fits the voice of the design.";
+// The fonts the selected texts have now, to compare with.
+const nameOf = t => (t?.fontId && t.fontId !== "mixed" ? fonts.findById(t.fontId)?.name : null) ?? null;
+const now = [nameOf(chosen.filter(isHeading).sort((a, b) => size(b) - size(a))[0]), nameOf(chosen.filter(t => !isHeading(t))[0])];
+const variants = name => [...new Set(font(name)?.variants.filter(v => v.fontStyle === "normal").map(v => Number(v.fontWeight)) ?? [])].sort((a, b) => a - b);
+
+const win = createWindow({ title: "Font pairs", width: 620, height: 640 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 10px; display: grid; gap: 10px; align-content: start; }
+    .pair { border: 1px solid #8f9da355; border-radius: 10px; padding: 14px 16px; cursor: pointer; }
+    .pair[aria-checked=true] { border-color: #6911d4; box-shadow: 0 0 0 1px #6911d4; }
+    .pair h2 { margin: 0 0 6px; font-size: 26px; line-height: 1.15; }
+    .pair p { margin: 0 0 8px; font-size: 15px; line-height: 1.5; }
+    .pair small { opacity: .7; }
+    .pick { display: flex; gap: 8px; margin-bottom: 8px; }
+    .pick input { font: inherit; flex: 1; padding: 4px 8px; border: 1px solid #8f9da366; border-radius: 4px; background: transparent; color: inherit; min-width: 0; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: transparent; color: inherit; cursor: pointer; }
+    button.main { background: #6911d4; color: #fff; }
+    button:disabled { opacity: .5; cursor: default; }
+  \`));
+  const loaded = new Set();
+  const load = (name, weights) => {
+    if (loaded.has(name) || !weights.length) return;
+    loaded.add(name);
+    w.document.head.append(el("link", { rel: "stylesheet", href: \`https://fonts.googleapis.com/css2?family=\${encodeURIComponent(name)}:wght@\${weights.join(";")}&display=swap\` }));
+  };
+  const list = el("div", { class: "list" });
+  const status = el("span");
+  const apply = el("button", { class: "main" }, "Apply to selection");
+  const make = el("button", null, "Make typographies");
+  let current = null;
+  const cards = [];
+  const choose = (card, pair) => {
+    current = pair;
+    for (const c of cards) c.setAttribute("aria-checked", String(c === card));
+    status.textContent = \`\${pair[0]} + \${pair[1]}\`;
+    apply.disabled = make.disabled = false;
+  };
+  const card = (pair, data, extra) => {
+    const h = el("h2", { style: { fontFamily: \`"\${pair[0]}"\`, fontWeight: String(data.headingWeight(pair[0])) } }, data.heading);
+    const p = el("p", { style: { fontFamily: \`"\${pair[1]}"\`, fontWeight: "400" } }, data.text);
+    const label = el("small", null, \`\${pair[0]} + \${pair[1]}\`);
+    const c = el("div", { class: "pair", role: "radio", tabindex: "0", "aria-checked": "false" }, ...(extra ? [extra] : []), h, p, label);
+    c.onclick = () => choose(c, c.pair);
+    c.pair = pair;
+    c.show = next => {
+      c.pair = next;
+      load(next[0], data.weights[next[0]] ?? [400, 700]);
+      load(next[1], data.weights[next[1]] ?? [400]);
+      h.style.fontFamily = \`"\${next[0]}"\`;
+      h.style.fontWeight = String(data.headingWeight(next[0]));
+      p.style.fontFamily = \`"\${next[1]}"\`;
+      label.textContent = \`\${next[0]} + \${next[1]}\`;
+      if (current && c.getAttribute("aria-checked") === "true") choose(c, next);
+    };
+    cards.push(c);
+    return c;
+  };
+  w.onmessage = ({ data }) => {
+    if (data.done) {
+      status.textContent = data.done;
+      return;
+    }
+    data.headingWeight = name => {
+      const ws = data.weights[name] ?? [700];
+      return ws.includes(700) ? 700 : ws.filter(x => x >= 600)[0] ?? ws[ws.length - 1] ?? 700;
+    };
+    // Any two fonts, typed or picked; it starts with those the texts have now.
+    const options = el("datalist", { id: "fonts" }, ...data.all.map(n => el("option", { value: n })));
+    const a = el("input", { list: "fonts", value: data.now?.[0] ?? "Inter", "aria-label": "Heading font" });
+    const b = el("input", { list: "fonts", value: data.now?.[1] ?? "Inter", "aria-label": "Text font" });
+    const mine = card([a.value, b.value], data, el("div", { class: "pick" }, a, b));
+    const update = () => {
+      if (data.all.includes(a.value) && data.all.includes(b.value)) {
+        w.send({ weightsFor: [a.value, b.value] });
+      }
+    };
+    a.onchange = b.onchange = update;
+    w.onmessage = ({ data: more }) => {
+      if (more.done) {
+        status.textContent = more.done;
+        return;
+      }
+      Object.assign(data.weights, more.weights);
+      mine.show([a.value, b.value]);
+    };
+    list.append(options, mine, ...data.pairs.map(pair => card(pair, data)));
+    for (const c of cards) c.show(c.pair);
+    status.textContent = data.count ? \`Pick a pair for the \${data.count} selected texts.\` : "Pick a pair; select texts to apply it to.";
+    apply.disabled = make.disabled = true;
+    if (!data.count) apply.title = "Select texts in Penpot first";
+  };
+  apply.onclick = () => current && w.send({ apply: current });
+  make.onclick = () => current && w.send({ make: current });
+  w.document.body.append(list, el("div", { class: "bottom" }, status, make, apply));
+});
+win.send({
+  pairs: PAIRS, heading, text, count: chosen.length, now: now[0] || now[1] ? [now[0] ?? now[1], now[1] ?? now[0]] : null,
+  all: [...byName.keys()].sort((a, b) => a.localeCompare(b)),
+  weights: Object.fromEntries([...new Set([...PAIRS.flat(), ...now.filter(Boolean)])].map(n => [n, variants(n)])),
+});
+
+// The variant of a font nearest to a weight.
+const nearest = (f, wanted) => f.variants.filter(v => v.fontStyle === "normal").sort((x, y) => Math.abs(Number(x.fontWeight) - wanted) - Math.abs(Number(y.fontWeight) - wanted))[0];
+win.onmessage = ({ data }) => {
+  if (data.weightsFor) {
+    win.send({ weights: Object.fromEntries(data.weightsFor.map(n => [n, variants(n)])) });
+    return;
+  }
+  const [headingFont, textFont] = (data.apply ?? data.make).map(font);
+  if (!headingFont || !textFont) return;
+  if (data.apply) {
+    const live = penpot.selection.flatMap(s => (s.type === "text" ? [s] : penpotUtils.findShapes(x => x.type === "text", s)));
+    const isHead = headingsOf(live);
+    let headings = 0;
+    for (const t of live) {
+      const h = isHead(t);
+      const f = h ? headingFont : textFont;
+      f.applyToText(t, nearest(f, h ? Math.max(weight(t), 600) : weight(t)));
+      if (h) headings++;
+    }
+    const done = live.length ? \`\${headings} headings in \${headingFont.name}, \${live.length - headings} texts in \${textFont.name}.\` : "Select the texts first, then apply.";
+    print(done);
+    win.send({ done });
+  } else {
+    const lib = penpot.library.local;
+    const made = [["Heading", headingFont, 700, "32", "1.2"], ["Body", textFont, 400, "16", "1.5"]].map(([name, f, wanted, fontSize, lineHeight]) => {
+      const y = lib.createTypography();
+      y.name = name;
+      y.path = PATH;
+      y.setFont(f, nearest(f, wanted));
+      y.fontSize = fontSize;
+      y.lineHeight = lineHeight;
+      return \`\${name} (\${f.name})\`;
+    });
+    const done = \`Made \${made.join(" and ")} in "\${PATH}".\`;
+    print(done);
+    win.send({ done });
+  }
+};
+await win;
+return \`\${PAIRS.length} pairs to try\`;
+`;
+
+const layerCleanup = `// Finds what the page carries but doesn't need, in a window: groups with
+// just one layer in them, empty boards, masks that cut nothing away,
+// layers nobody can see (fully transparent, nothing to draw, or outside
+// the board that clips them) and hidden layers. A click on a name selects
+// the layer; tick what should go, then clean up, as one undo step.
+// Ungrouping keeps the layer where it is; a mask that cuts nothing goes
+// with its shape. Hidden layers are listed but not ticked: they are often
+// hidden on purpose. Copies of components are left alone.
+const WHERE = param("Where", "This page", { choices: ["This page", "The selection"] });
+
+const roots = WHERE === "The selection" ? selection() : penpot.currentPage.root.children;
+if (roots.length === 0) return WHERE === "The selection" ? "Select the layers to look through." : "This page is empty.";
+
+// Absolute bounds, and whether two overlap.
+const box = s => ({ x: s.x, y: s.y, r: s.x + s.width, b: s.y + s.height });
+const overlaps = (a, b) => a.x < b.r && b.x < a.r && a.y < b.b && b.y < a.b;
+const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.r <= b.r + 0.5 && a.b <= b.b + 0.5;
+const seen = paint => (paint ?? []).some(p => (p.fillOpacity ?? p.strokeOpacity ?? 1) > 0 && (p.strokeWidth === undefined || p.strokeWidth > 0));
+const plain = s => (s.opacity ?? 1) === 1 && (!s.blendMode || s.blendMode === "normal") && !(s.shadows ?? []).length && !s.blur;
+
+const found = [];
+const add = (s, kind, why, ticked = true) => found.push({ id: s.id, name: s.name, kind, why, ticked });
+function look(s, clip) {
+  if (isComponentCopy(s)) return;
+  const b = box(s);
+  if (s.hidden) return add(s, "hidden", "hidden", false);
+  if (clip && !overlaps(b, clip)) return add(s, "unseen", "outside the board that clips it");
+  if ((s.opacity ?? 1) === 0) return add(s, "unseen", "opacity 0");
+  const kids = s.children ?? [];
+  if (s.type === "board" && kids.length === 0 && !seen(s.fills) && !seen(s.strokes) && !(s.shadows ?? []).length) return add(s, "empty", "an empty board with nothing to draw");
+  if (["rectangle", "ellipse", "path"].includes(s.type) && !seen(s.fills) && !seen(s.strokes) && !(s.shadows ?? []).length) return add(s, "unseen", "no fill and no stroke");
+  if (s.type === "text" && !s.characters?.trim()) return add(s, "unseen", "a text with no characters");
+  if (s.type === "group" && s.isMask?.()) {
+    // The mask is the layer at the back; it cuts nothing if a plain
+    // rectangle holds everything else.
+    const [mask, ...rest] = kids;
+    if (mask?.type === "rectangle" && !mask.rotation && !mask.borderRadius && rest.length && rest.every(k => inside(box(k), box(mask)))) {
+      add(s, "mask", \`its mask "\${mask.name}" cuts nothing away\`);
+    }
+  } else if (s.type === "group" && kids.length === 1 && plain(s)) {
+    add(s, "single", \`only "\${kids[0].name}" in it\`);
+  }
+  const clipHere = s.type === "board" && s.clipContent !== false ? b : clip;
+  for (const k of kids) look(k, clipHere && clip ? { x: Math.max(clipHere.x, clip.x), y: Math.max(clipHere.y, clip.y), r: Math.min(clipHere.r, clip.r), b: Math.min(clipHere.b, clip.b) } : clipHere);
+}
+// The clip of a selected layer's boards above it.
+const clipAbove = s => {
+  let clip = null;
+  for (let p = s.parent; p && p.type !== "frame" && p.id !== penpot.currentPage.root.id; p = p.parent) {
+    if (p.type === "board" && p.clipContent !== false) {
+      const b = box(p);
+      clip = clip ? { x: Math.max(b.x, clip.x), y: Math.max(b.y, clip.y), r: Math.min(b.r, clip.r), b: Math.min(b.b, clip.b) } : b;
+    }
+  }
+  return clip;
+};
+for (const s of roots) look(s, WHERE === "The selection" ? clipAbove(s) : null);
+if (found.length === 0) return "Nothing to clean up here.";
+
+const TITLES = { single: "Groups with one layer (ungroup)", empty: "Empty boards", mask: "Masks that cut nothing", unseen: "Layers nobody can see", hidden: "Hidden layers" };
+const win = createWindow({ title: \`Clean up · \${found.length} found\`, width: 480, height: 560 }, w => {
+  const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 0 10px 10px; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 14px 2px 4px; }
+    .row { display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; align-items: center; padding: 4px 2px; }
+    .row a { cursor: pointer; text-decoration: underline; text-decoration-color: #8f9da388; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row small { grid-column: 2; opacity: .7; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+  \`));
+  const list = el("div", { class: "list" });
+  const status = el("span");
+  const clean = el("button");
+  const boxes = new Map();
+  const count = () => {
+    const n = [...boxes.values()].filter(b => b.checked).length;
+    clean.textContent = \`Clean up \${n}\`;
+    clean.disabled = n === 0;
+  };
+  w.onmessage = ({ data }) => {
+    if (data.done) {
+      status.textContent = data.done;
+      for (const b of boxes.values()) b.disabled = true;
+      clean.disabled = true;
+      return;
+    }
+    for (const [kind, title] of Object.entries(data.titles)) {
+      const some = data.found.filter(f => f.kind === kind);
+      if (some.length === 0) continue;
+      list.append(el("h3", null, \`\${title} (\${some.length})\`));
+      for (const f of some) {
+        const on = el("input", { type: "checkbox", "aria-label": \`Clean up \${f.name}\`, onchange: count });
+        on.checked = f.ticked;
+        boxes.set(f.id, on);
+        list.append(el("div", { class: "row" }, on, el("a", { onclick: () => w.send({ select: f.id }) }, f.name), el("small", null, f.why)));
+      }
+    }
+    count();
+    status.textContent = "Click a name to select it.";
+  };
+  clean.onclick = () => w.send({ clean: [...boxes].filter(([, b]) => b.checked).map(([id]) => id) });
+  w.document.body.append(list, el("div", { class: "bottom" }, status, clean));
+});
+win.send({ found, titles: TITLES });
+win.onmessage = ({ data }) => {
+  const get = id => penpot.currentPage.getShapeById(id);
+  if (data.select) {
+    const s = get(data.select);
+    if (s) {
+      penpot.selection = [s];
+      viewport.focus(s);
+    }
+    return;
+  }
+  if (!data.clean) return;
+  const done = { single: 0, empty: 0, mask: 0, unseen: 0, hidden: 0 };
+  const failed = [];
+  for (const id of data.clean) {
+    const f = found.find(x => x.id === id), s = get(id);
+    if (!f || !s) continue;
+    try {
+      if (f.kind === "single") penpot.ungroup(s);
+      else if (f.kind === "mask") {
+        const mask = s.children[0];
+        s.removeMask();
+        mask.remove();
+      } else s.remove();
+      done[f.kind]++;
+    } catch (e) {
+      failed.push(\`\${f.name}: \${e.message}\`);
+    }
+  }
+  if (failed.length) print(\`Not cleaned:\\n\${failed.join("\\n")}\`);
+  const parts = [
+    done.single && \`\${done.single} ungrouped\`, done.mask && \`\${done.mask} masks removed\`,
+    done.empty + done.unseen + done.hidden && \`\${done.empty + done.unseen + done.hidden} layers deleted\`,
+  ].filter(Boolean);
+  const text = parts.length ? \`\${parts.join(", ")}.\` : "Nothing changed.";
+  print(text);
+  win.send({ done: text });
+};
+await win;
+return \`\${found.length} found\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -4234,6 +5529,136 @@ if (font.more) print(\`\${font.more} more characters left out: at most \${MAX} b
 const units = ["1000", "2048", "4096"].includes(String(font.units)) ? font.units : \`\${[1000, 2048, 4096].reduce((a, b) => (Math.abs(b - font.units) < Math.abs(a - font.units) ? b : a))} (the font has \${font.units})\`;
 print(\`For "Make a font from boards": Font name = \${font.family}, Baseline above the bottom = \${baseline}, Em size = \${EM}, Units per em = \${units}\`);
 return \`\${boards.length} boards from \${font.family} \${font.style}, \${height} px high; the boards are selected\`;
+`;
+
+const deviceMockup = `// Puts the selected board into a device on a background, as a picture for
+// slides, a portfolio or a post: a phone for narrow boards and a browser
+// window for wide ones (or the one you choose), with a soft shadow, in a
+// common size. The picture goes next to the board (at half size, so it
+// stays sharp) and is saved as a PNG. Drawn in this browser; running it
+// again replaces the picture.
+const DEVICE = param("Device", "Auto", { choices: ["Auto", "Phone", "Browser", "None"] });
+const SIZE = param("Picture size", "1600 × 1200", { choices: ["1600 × 1200", "1920 × 1080", "1080 × 1350", "1200 × 630", "1080 × 1080"] });
+const BACKGROUND = param("Background", "Soft gradient", { choices: ["Soft gradient", "Dark", "Light", "Transparent"] });
+const COLOUR = param("Gradient colour", "#6911d4");
+const ADDRESS = param("Address in the browser bar", "example.com");
+const SAVE = param("Save as a file", true);
+const KEY = "mockup-of";
+
+const board = selection().find(s => s.type === "board") ?? selection()[0];
+if (!board) return "Select the board to show in a device.";
+const [W, H] = SIZE.split(" × ").map(Number);
+const device = DEVICE === "Auto" ? (board.width / board.height < 0.8 ? "Phone" : "Browser") : DEVICE;
+
+// The screen takes about three quarters of the picture: export at that size.
+const fit = Math.min((W * 0.75) / board.width, (H * 0.75) / board.height);
+const scale = Math.max(0.25, Math.min(4, fit));
+let png;
+for (let tries = 0; !png; tries++) {
+  try {
+    png = await board.export({ type: "png", scale });
+  } catch (e) {
+    if (tries >= 4) throw e;
+    await sleep(1500);
+  }
+}
+
+const w = createWorker(w => {
+  w.onrequest = async ({ data: o }) => {
+    const shot = await createImageBitmap(new Blob([o.png], { type: "image/png" }));
+    const c = new OffscreenCanvas(o.W, o.H), g = c.getContext("2d");
+    // "#6911d4", "6911d4" or "#61d"; anything else is purple.
+    const hex = h => {
+      let t = String(h).trim().replace(/^#/, "");
+      if (t.length === 3) t = t.replace(/(.)/g, "$1$1");
+      const v = [0, 2, 4].map(i => parseInt(t.slice(i, i + 2), 16));
+      return /^[0-9a-f]{6}$/i.test(t) ? v : [105, 17, 212];
+    };
+    const mix = (h, t) => \`rgb(\${hex(h).map(v => Math.round(v + (255 - v) * t)).join(",")})\`;
+    // The background.
+    if (o.background !== "Transparent") {
+      let paint;
+      if (o.background === "Soft gradient") {
+        paint = g.createLinearGradient(0, 0, o.W, o.H);
+        paint.addColorStop(0, mix(o.colour, 0.88));
+        paint.addColorStop(1, mix(o.colour, 0.5));
+      } else if (o.background === "Dark") {
+        paint = g.createRadialGradient(o.W / 2, o.H / 3, 0, o.W / 2, o.H / 2, Math.max(o.W, o.H) * 0.75);
+        paint.addColorStop(0, "#2b2b38");
+        paint.addColorStop(1, "#111116");
+      } else paint = "#f1f3f5";
+      g.fillStyle = paint;
+      g.fillRect(0, 0, o.W, o.H);
+    }
+    // The device around a screen of the board's shape, as large as fits.
+    const sw0 = shot.width, sh0 = shot.height;
+    const parts = { Phone: { side: 0.045, top: 0.045, bottom: 0.045, radius: 0.15 }, Browser: { side: 0, top: 0.055, bottom: 0, radius: 0.012 }, None: { side: 0, top: 0, bottom: 0, radius: 0.015 } }[o.device];
+    const bar = o.device === "Browser" ? Math.max(28, Math.min(72, sw0 * parts.top)) : 0;
+    const bezel = sw0 * parts.side;
+    const outerW = sw0 + 2 * bezel, outerH = sh0 + 2 * bezel + bar;
+    const k = Math.min((o.W * 0.84) / outerW, (o.H * 0.84) / outerH);
+    const dw = outerW * k, dh = outerH * k, dx = (o.W - dw) / 2, dy = (o.H - dh) / 2;
+    const radius = (o.device === "Phone" ? dw * parts.radius : Math.max(10, dw * parts.radius));
+    g.save();
+    g.shadowColor = o.background === "Dark" ? "rgba(0,0,0,0.55)" : "rgba(20,20,40,0.28)";
+    g.shadowBlur = Math.max(20, dw * 0.06);
+    g.shadowOffsetY = Math.max(8, dw * 0.02);
+    g.fillStyle = o.device === "Phone" ? "#1b1b1f" : o.device === "Browser" ? "#e9ecef" : "#ffffff";
+    g.beginPath();
+    g.roundRect(dx, dy, dw, dh, radius);
+    g.fill();
+    g.restore();
+    // The screen: the picture, inside the bezel or under the browser's bar.
+    const sx = dx + bezel * k, sy = dy + (bezel + bar) * k, sw = sw0 * k, sh = sh0 * k;
+    const inner = o.device === "Phone" ? Math.max(0, radius - bezel * k) : o.device === "Browser" ? 0 : radius;
+    g.save();
+    g.beginPath();
+    if (o.device === "Browser") g.roundRect(sx, sy, sw, sh, [0, 0, radius, radius]);
+    else g.roundRect(sx, sy, sw, sh, inner);
+    g.clip();
+    g.drawImage(shot, sx, sy, sw, sh);
+    g.restore();
+    if (o.device === "Phone") {
+      // The camera's pill at the top.
+      g.fillStyle = "#0d0d10";
+      const pw = sw * 0.28, ph = Math.max(6, sw * 0.075);
+      g.beginPath();
+      g.roundRect(sx + (sw - pw) / 2, sy + sw * 0.03, pw, ph, ph / 2);
+      g.fill();
+    } else if (o.device === "Browser") {
+      // Three dots, and the address in a field.
+      const by = dy + (bar * k) / 2, r = (bar * k) * 0.12;
+      ["#ff5f57", "#febc2e", "#28c840"].forEach((col, i) => {
+        g.fillStyle = col;
+        g.beginPath();
+        g.arc(dx + bar * k * 0.55 + i * r * 3.4, by, r, 0, Math.PI * 2);
+        g.fill();
+      });
+      const fw = dw * 0.46, fh = bar * k * 0.56;
+      g.fillStyle = "#ffffff";
+      g.beginPath();
+      g.roundRect(dx + (dw - fw) / 2, by - fh / 2, fw, fh, fh / 2);
+      g.fill();
+      g.fillStyle = "#495057";
+      g.font = \`\${Math.round(fh * 0.5)}px system-ui, -apple-system, "Segoe UI", sans-serif\`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText(o.address, dx + dw / 2, by + 1, fw - fh);
+    }
+    return new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+  };
+});
+const picture = await w.request({ png, W, H, device, background: BACKGROUND, colour: COLOUR, address: ADDRESS });
+w.terminate();
+
+// Next to the board, at half size; an earlier one for this board goes.
+for (const old of penpot.currentPage.root.children.filter(s => s.getPluginData(KEY) === board.id)) old.remove();
+const image = await penpot.uploadMediaData(\`\${board.name} mockup\`, picture, "image/png");
+const rect = Rectangle({ name: \`Mockup · \${board.name}\`, x: Math.round(board.x + board.width + 120), y: Math.round(board.y), width: W / 2, height: H / 2, fills: [{ fillOpacity: 1, fillImage: image }] });
+rect.setPluginData(KEY, board.id);
+viewport.focus([board, rect]);
+if (SAVE) download(\`\${board.name} mockup.png\`, picture);
+return \`\${device === "None" ? "A picture" : \`A \${device.toLowerCase()}\`} of "\${board.name}", \${W} × \${H}\${SAVE ? ", saved" : ""}\`;
 `;
 
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
@@ -7118,6 +8543,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:watch-selection", name: "Watch the selection (live)", group: "Penpot", lang: "js", code: watchSelection },
   { id: "example:sync-icons", name: "Sync icon components with SVG files", group: "Penpot", lang: "js", code: syncIcons },
   { id: "example:excalidraw", name: "Excalidraw drawing or library into Penpot", group: "Penpot", lang: "js", code: excalidraw },
+  { id: "example:html-import", name: "HTML and CSS into layers", group: "Penpot", lang: "js", code: htmlImport },
   { id: "example:file-overview", name: "File overview: versions, libraries, people", group: "Penpot", lang: "js", code: fileOverview },
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
@@ -7127,10 +8553,15 @@ export const EXAMPLES: Example[] = [
   { id: "example:csv-merge", name: "Fill a template from a CSV table", group: "Penpot", lang: "js", code: csvMerge },
   { id: "example:wireframe-swap", name: "Turn a wireframe into library components", group: "Penpot", lang: "js", code: wireframeSwap },
   { id: "example:prototype-check", name: "Check the prototype: links that go nowhere", group: "Penpot", lang: "js", code: prototypeCheck },
+  { id: "example:flow-map", name: "Flow map of the prototype, on a page of its own", group: "Penpot", lang: "js", code: flowMap },
   { id: "example:a11y-check", name: "Check accessibility: contrast, target and text size", group: "Penpot", lang: "js", code: a11yCheck },
   { id: "example:tokens-export", name: "Export design tokens (CSS, SCSS, Tailwind, JSON)", group: "Penpot", lang: "js", code: tokensExport },
+  { id: "example:board-to-code", name: "Board to code: HTML, CSS, React, with a preview", group: "Penpot", lang: "js", code: boardToCode },
   { id: "example:tokens-infer", name: "Make tokens from the colours, radii and spacing in use", group: "Penpot", lang: "js", code: tokensInfer },
+  { id: "example:typography-infer", name: "Make typographies from the text styles in use", group: "Penpot", lang: "js", code: typographyInfer },
+  { id: "example:font-pairs", name: "Try font pairs and apply one", group: "Penpot", lang: "js", code: fontPairs },
   { id: "example:library-cleanup", name: "Library: what nothing uses, and remove it", group: "Penpot", lang: "js", code: libraryCleanup },
+  { id: "example:layer-cleanup", name: "Clean up layers: single groups, empty, unseen", group: "Penpot", lang: "js", code: layerCleanup },
   { id: "example:style-guide", name: "Style guide board from the library and tokens", group: "Penpot", lang: "js", code: styleGuide },
   { id: "example:responsive-preview", name: "Responsive preview: a board at several widths", group: "Penpot", lang: "js", code: responsivePreview },
   { id: "example:dark-mode", name: "Dark mode copy of a board", group: "Penpot", lang: "js", code: darkMode },
@@ -7187,6 +8618,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:font-to-boards", name: "Font to boards: a board per glyph, to edit", group: "Images", lang: "js", code: fontToBoards },
   { id: "example:icons-export", name: "Export icons for code: SVGs, a sprite, React components", group: "Images", lang: "js", code: iconsExport },
   { id: "example:app-icons", name: "App icons and favicons from a board", group: "Images", lang: "js", code: appIcons },
+  { id: "example:device-mockup", name: "A board in a phone or browser, as a picture", group: "Images", lang: "js", code: deviceMockup },
   { id: "example:vectorize", name: "Vectorize an image (openvector)", group: "Images", lang: "js", code: vectorizeImage },
   { id: "example:redraw-svg", name: "Redraw as SVG with AI (Unlimited-SVG)", group: "Images", lang: "js", code: redrawSvg },
   { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },

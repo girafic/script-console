@@ -589,6 +589,8 @@ return JSON.stringify(1);`,
     "example:responsive-preview": select("loopBoard"),
     "example:dark-mode": select("loopBoard"),
     "example:theme-previews": select("loopBoard"),
+    "example:board-to-code": select("loopBoard"),
+    "example:device-mockup": select("loopBoard"),
     "example:handoff-spec": select("loopBoard"),
     "example:font-from-boards": select("loopBoard"),
     "example:icons-export": select("loopBoard"),
@@ -653,6 +655,10 @@ return JSON.stringify(1);`,
     }
     if (id === "example:glyph-template") {
       report(true, `example ${id}: checked below, with three characters (it lays out a board for each of about 70)`);
+      continue;
+    }
+    if (id === "example:flow-map") {
+      report(true, `example ${id}: checked below (it draws on a page of its own and goes there)`);
       continue;
     }
     if (id === "example:contents-board") {
@@ -1676,12 +1682,199 @@ return JSON.stringify({ themes: cat.themes.filter(t => t.group === "e2e4 Mode").
       { themed, out: r.output.replace(/\n/g, " | ").slice(0, 160) },
     );
 
+    // --- code, clean-up, typographies, font pairs, a mockup, HTML in, a flow map ---
+    const scWin = () => frame.frameLocator(".sc-window-frame").first();
+    const closeScWin = () => frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+
+    // A board as HTML, CSS and React.
+    await u.json(`const card = Board({ name: "e2e4 Sign-in card", x: 9000, y: 5000, width: 320, height: 200, fills: [fill("#ffffff")] });
+card.borderRadius = 12;
+const l = card.addFlexLayout(); l.dir = "column"; l.rowGap = 12; l.topPadding = 24; l.leftPadding = 24;
+l.appendChild(Text("Hello there", { fontSize: "24", fontWeight: "700" }));
+const b = Rectangle({ name: "Button", width: 120, height: 40, fills: [fill("#3d5afe")] }); b.borderRadius = 8; l.appendChild(b);
+penpot.selection = [card];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(1500);
+    await u.pick("example:board-to-code");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator("iframe[title=Preview]").waitFor();
+    const previewDoc = await scWin().locator("iframe[title=Preview]").getAttribute("srcdoc");
+    await scWin().getByRole("tab", { name: "HTML" }).click();
+    const codeHtml = await scWin().locator("pre").innerText();
+    await scWin().getByRole("tab", { name: "React" }).click();
+    const codeReact = await scWin().locator("pre").innerText();
+    const [codeZip] = await Promise.all([page.waitForEvent("download", { timeout: 30_000 }), scWin().getByRole("button", { name: "Download zip" }).click()]);
+    const codeFiles = unzipSync(new Uint8Array(readFileSync(await codeZip.path())));
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    report(
+      r.ok && /Hello there/.test(previewDoc) && /Hello there/.test(codeHtml) && (codeHtml.match(/button-/g) ?? []).length === 1 && /export function E2e4SignInCard\(\)/.test(codeReact)
+        && Object.keys(codeFiles).sort().join() === "E2e4SignInCard.jsx,index.html,styles.css" && /className=/.test(new TextDecoder().decode(codeFiles["E2e4SignInCard.jsx"])),
+      "Board to code: a live preview, the HTML once, a React component, and all three in a zip",
+      { files: Object.keys(codeFiles), html: codeHtml.slice(0, 120) },
+    );
+
+    // Layer clean-up, on the selection.
+    await u.json(`const X = 9000, Y = 5400;
+const single = Group(Rectangle({ name: "e2e4 alone", x: X, y: Y, width: 40, height: 40, fills: [fill("#3d5afe")] })); single.name = "e2e4 one-layer group";
+const empty = Board({ name: "e2e4 empty board", x: X + 60, y: Y, width: 40, height: 40, fills: [] });
+const masked = Group(Rectangle({ name: "e2e4 big mask", x: X + 120, y: Y, width: 100, height: 100, fills: [fill("#000000")] }), Ellipse({ name: "e2e4 dot", x: X + 140, y: Y + 20, width: 30, height: 30, fills: [fill("#e03131")] }));
+masked.name = "e2e4 masked"; masked.makeMask();
+const none = Rectangle({ name: "e2e4 nothing to draw", x: X + 240, y: Y, width: 40, height: 40, fills: [], strokes: [] });
+const hid = Rectangle({ name: "e2e4 hidden one", x: X + 300, y: Y, width: 40, height: 40, fills: [fill("#2f9e44")] }); hid.hidden = true;
+const clip = Board({ name: "e2e4 clipping board", x: X, y: Y + 200, width: 100, height: 100, fills: [fill("#f1f3f5")] });
+clip.appendChild(Rectangle({ name: "e2e4 keep me", x: X + 10, y: Y + 210, width: 30, height: 30, fills: [fill("#212529")] }));
+const far = Rectangle({ name: "e2e4 far away", x: X + 10, y: Y + 210, width: 30, height: 30, fills: [fill("#f59f00")] });
+clip.appendChild(far); far.x = X + 300;
+penpot.selection = [single, empty, masked, none, hid, clip];
+return JSON.stringify(penpot.selection.length);`);
+    await page.waitForTimeout(1000);
+    await u.pick("example:layer-cleanup");
+    await settings.getByLabel("Where").selectOption("The selection");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator(".row").first().waitFor();
+    const cleanList = (await scWin().locator("body").innerText()).replace(/\n/g, " | ");
+    await scWin().getByRole("button", { name: /^Clean up \d/ }).click();
+    await scWin().locator(".bottom span", { hasText: /ungrouped|deleted|removed/ }).waitFor({ timeout: 15_000 });
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    await settings.getByLabel("Where").selectOption("This page");
+    const cleaned = await u.json(`const names = penpotUtils.findShapes(() => true, penpot.currentPage.root).map(s => s.name);
+return JSON.stringify(["alone", "one-layer group", "empty board", "big mask", "dot", "masked", "nothing to draw", "hidden one", "keep me", "far away"].map(n => [n, names.includes("e2e4 " + n)]));`);
+    report(
+      r.ok && JSON.stringify(cleaned) === JSON.stringify([["alone", true], ["one-layer group", false], ["empty board", false], ["big mask", false], ["dot", true], ["masked", true], ["nothing to draw", false], ["hidden one", true], ["keep me", true], ["far away", false]])
+        && /Hidden layers \(1\)/i.test(cleanList),
+      "Clean up layers: ungroups a single layer, deletes empty and unseen ones, drops a mask that cuts nothing; hidden ones stay",
+      { cleaned, list: cleanList.slice(0, 200) },
+    );
+
+    // Typographies from the text styles of the selected texts.
+    await u.json(`const X = 9000, Y = 5800;
+const t = (chars, y, size, weight) => { const x = Text(chars, { name: "e2e4 typo " + chars, x: X, y: Y + y, fontSize: String(size), fontWeight: weight }); x.setPluginData("e2e4", "typo"); return x; };
+penpot.selection = [t("Big welcome heading", 0, 32, "700"), t("Body text number one, quite long", 60, 16, "400"), t("Body text number two, also long", 90, 16, "400"),
+  t("Body text three", 120, 16, "400"), t("A bold body line", 150, 16, "700"), t("tiny caption", 180, 12, "400")];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(1000);
+    await u.pick("example:typography-infer");
+    await settings.getByLabel("Where").selectOption("The selection");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator(".row").first().waitFor();
+    const typoNames = await scWin().locator(".row input[type=text]").evaluateAll((els) => els.map((e) => e.value));
+    await scWin().getByRole("button", { name: "Create and apply" }).click();
+    await scWin().locator(".bottom span", { hasText: "new typographies" }).waitFor({ timeout: 15_000 });
+    const typoDone = await scWin().locator(".bottom span").innerText();
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    await settings.getByLabel("Where").selectOption("This page");
+    report(
+      r.ok && JSON.stringify(typoNames) === JSON.stringify(["Heading 1", "Body", "Body Bold", "Small"]) && /new typographies in "Text", applied to 6 texts/.test(typoDone),
+      "Typographies from the text styles in use: Heading 1, Body, Body Bold, Small; made and applied",
+      { typoNames, typoDone },
+    );
+
+    // Font pairs: a heading font and a text font, applied to the selection.
+    await u.json(`const texts = penpotUtils.findShapes(s => s.getPluginData("e2e4") === "typo", penpot.currentPage.root);
+penpot.selection = texts.filter(t => ["Big welcome heading", "Body text number one, quite long"].includes(t.characters));
+return JSON.stringify(penpot.selection.length);`);
+    await u.pick("example:font-pairs");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator(".pair").nth(1).waitFor();
+    const pairCount = await scWin().locator(".pair").count();
+    const pairLabel = await scWin().locator(".pair").nth(1).locator("small").innerText();
+    await scWin().locator(".pair").nth(1).click();
+    await scWin().getByRole("button", { name: "Apply to selection" }).click();
+    await scWin().locator(".bottom span", { hasText: "headings in" }).waitFor({ timeout: 15_000 });
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    const paired = await u.json(`const texts = penpotUtils.findShapes(s => s.getPluginData("e2e4") === "typo", penpot.currentPage.root);
+const f = c => texts.find(t => t.characters === c);
+return JSON.stringify([f("Big welcome heading").fontFamily, f("Big welcome heading").fontWeight, f("Body text number one, quite long").fontFamily]);`);
+    const [pairA, pairB] = pairLabel.split(" + ");
+    report(
+      r.ok && pairCount >= 5 && JSON.stringify(paired) === JSON.stringify([pairA, "700", pairB]),
+      "Font pairs: a list of pairs; the heading gets the heading font in bold, the text the text font",
+      { pairCount, pairLabel, paired },
+    );
+
+    // A board in a phone, as a picture.
+    await u.json(`const b = Board({ name: "e2e4 Phone screen", x: 9000, y: 6200, width: 375, height: 812, fills: [fill("#e7f5ff")] },
+  Rectangle({ name: "Hero", x: 9000, y: 6200, width: 375, height: 300, fills: [fill("#3d5afe")] }));
+penpot.selection = [b];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(2500);
+    await u.pick("example:device-mockup");
+    const [mockupPng, mockupRun] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.done(await u.start(), 120_000)]);
+    const mockupBytes = readFileSync(await mockupPng.path());
+    // (The examples loop left one for its own board.)
+    const mockup = await u.json(`return JSON.stringify(penpot.currentPage.root.children.filter(s => s.getPluginData("mockup-of") && s.name.includes("e2e4")).map(s => [s.name, s.width, s.height, !!s.fills[0]?.fillImage]));`);
+    report(
+      mockupRun.ok && [mockupBytes.readUInt32BE(16), mockupBytes.readUInt32BE(20)].join() === "1600,1200" && JSON.stringify(mockup) === JSON.stringify([["Mockup · e2e4 Phone screen", 800, 600, true]]),
+      "Mockup: a narrow board in a phone, a 1600 × 1200 PNG saved and placed next to it at half size",
+      { mockup, out: mockupRun.output.replace(/\n/g, " | ").slice(0, 120) },
+    );
+
+    // HTML into layers: the sample card.
+    await u.pick("example:html-import");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().getByRole("button", { name: "Import" }).click();
+    r = await u.done(started, 120_000);
+    const imported = await u.json(`const root = penpot.currentPage.root.children.find(s => s.name === "HTML");
+const card = root && penpotUtils.findShapes(s => s.name === "div.card", root)[0];
+const texts = root ? penpotUtils.findShapes(s => s.type === "text", root) : [];
+const p = texts.find(t => t.characters.startsWith("Paste"));
+const at = p ? p.characters.indexOf("bold") : -1;
+if (root) root.setPluginData("e2e4", "html");
+return JSON.stringify({ card: card && [card.flex?.dir, card.flex?.rowGap, card.borderRadiusTopLeft, card.shadows?.length], texts: texts.map(t => t.characters), bold: p && at >= 0 ? p.getRange(at, at + 4).fontWeight : null,
+  tag: root ? penpotUtils.findShapes(s => s.name === "span.tag", root)[0]?.fills[0]?.fillColorGradient?.stops?.length ?? 0 : 0 });`);
+    report(
+      r.ok && JSON.stringify(imported.card) === JSON.stringify(["column", 12, 16, 1]) && imported.texts.includes("Hello from HTML") && imported.texts.includes("Get started") && imported.bold === "700" && imported.tag === 2,
+      "HTML into layers: a flex card with its gap, radius and shadow, a gradient, texts with a bold word",
+      imported,
+    );
+
+    // The prototype as a map, on a page of its own (then back, and the page goes).
+    const flowPage = await u.json(`const X = 9000, Y = 7200;
+const mk = (name, i, colour) => Board({ name, x: X + i * 420, y: Y, width: 375, height: 667, fills: [fill(colour)] }, Text(name, { x: X + i * 420 + 24, y: Y + 40, fontSize: "28" }));
+const a = mk("e2e4 Home", 0, "#e7f5ff"), b = mk("e2e4 Details", 1, "#fff4e6"), c = mk("e2e4 Checkout", 2, "#ebfbee");
+const btn = Rectangle({ name: "Buy", x: X + 24, y: Y + 500, width: 200, height: 48, fills: [fill("#3d5afe")] }); a.appendChild(btn);
+btn.addInteraction("click", { type: "navigate-to", destination: b });
+b.addInteraction("after-delay", { type: "navigate-to", destination: c }, 2000);
+const back = Rectangle({ name: "Back home", x: X + 864, y: Y + 500, width: 200, height: 48, fills: [fill("#212529")] }); c.appendChild(back);
+back.addInteraction("click", { type: "navigate-to", destination: a });
+a.addInteraction("mouse-enter", { type: "open-overlay", destination: c });
+return JSON.stringify(penpot.currentPage.name);`);
+    await page.waitForTimeout(3000);
+    await u.pick("example:flow-map");
+    r = await u.done(await u.start(), 240_000);
+    const flow = await u.json(`const g = penpot.currentPage.root.children.find(s => s.getPluginData("flow-map"));
+const kids = g ? g.children : [];
+const result = { page: penpot.currentPage.name, pictures: kids.filter(c => c.type === "rectangle").map(c => c.name).filter(n => n.startsWith("e2e4 ")).sort(),
+  arrows: kids.filter(c => c.type === "path").map(c => c.name).filter(n => n.startsWith("e2e4 ")).sort(), labels: kids.filter(c => c.type === "text" && c.name.startsWith("link · e2e4")).map(c => c.characters).sort() };
+const map = penpot.currentPage;
+await penpot.openPage(penpot.currentFile.pages.find(p => p.name === ${JSON.stringify(flowPage)}));
+for (let i = 0; i < 40 && penpot.currentPage.id === map.id; i++) await sleep(100);
+map.remove();
+return JSON.stringify(result);`);
+    report(
+      // Boards of earlier tests with links come along; these three must be there.
+      r.ok && flow.page === `Flow map · ${flowPage}` && ["e2e4 Checkout", "e2e4 Details", "e2e4 Home"].every((n) => flow.pictures.includes(n))
+        && ["e2e4 Checkout → e2e4 Home", "e2e4 Details → e2e4 Checkout", "e2e4 Home → e2e4 Checkout", "e2e4 Home → e2e4 Details"].every((n) => flow.arrows.includes(n))
+        && ["Click · Buy", "After 2000 ms", "Click · Back home", "Hover"].every((l) => flow.labels.includes(l)),
+      "Flow map: a page with a picture per board and a labelled arrow per link (dashed for an overlay)",
+      { flow, out: r.output.replace(/\n/g, " | ").slice(0, 160) },
+    );
+
     // Tidy up.
-    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || /^Diff · e2e4 /.test(s.name))) s.remove();
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || /^Diff · e2e4 /.test(s.name))) s.remove();
 const lib = penpot.library.local;
 for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
 for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name))) c.remove?.();
-for (const t of lib.typographies.filter(t => /^e2e4 /.test(t.name))) t.remove?.();
+for (const t of lib.typographies.filter(t => /^e2e4 /.test(t.name) || t.path === "Text")) t.remove?.();
 for (const t of lib.tokens.themes.filter(t => t.group === "e2e4 Mode")) t.remove();
 for (const set of lib.tokens.sets.filter(set => /^(e2e4 (Brand|Guide|Light|Dark)|Inferred)$/.test(set.name))) set.remove();
 return JSON.stringify(1);`);
