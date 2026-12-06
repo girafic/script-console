@@ -7452,6 +7452,232 @@ viewport.focus(group);
 return \`\${count} notes in \${columns.length} \${columns.length === 1 ? "column" : "columns"}\${tagColour.size ? \`, \${tagColour.size} tags\` : ""}\`;
 `;
 
+const translateLocal = `// Translates the texts of the selected boards with a translation model
+// that runs in this browser (Opus-MT, CC-BY 4.0, through Transformers.js):
+// nothing is sent anywhere. Each board gets a translated copy next to it
+// ("Home · de"), or the texts change where they are; selected texts on
+// their own change where they are. The first run of a language pair
+// downloads its model (about 110 MB) and the browser keeps it. Line breaks
+// stay; lines without letters (numbers, prices) are left alone. A text
+// with mixed styles takes the style of its first letter.
+const PAIR = param("Languages", "English → German", {
+  choices: ["English → German", "German → English", "English → French", "French → English", "English → Spanish", "Spanish → English",
+    "English → Italian", "Italian → English", "English → Dutch", "Dutch → English", "English → Swedish", "English → Russian", "Russian → English",
+    "English → Ukrainian", "English → Chinese", "Chinese → English", "English → Japanese", "Japanese → English", "German → French", "French → German", "Polish → English"],
+});
+const WHERE = param("Put the translation", "Into copies of the boards", { choices: ["Into copies of the boards", "In place"] });
+
+const CODES = { English: "en", German: "de", French: "fr", Spanish: "es", Italian: "it", Dutch: "nl", Swedish: "sv", Russian: "ru", Ukrainian: "uk", Chinese: "zh", Japanese: "ja", Polish: "pl" };
+const [from, to] = PAIR.split(" → ").map(n => CODES[n]);
+// Opus-MT calls Japanese "jap" as a target.
+const model = \`Xenova/opus-mt-\${from}-\${to === "ja" ? "jap" : to}\`;
+
+const chosen = selection();
+if (chosen.length === 0) return "Select the boards (or texts) to translate.";
+const textsIn = s => (s.type === "text" ? [s] : penpotUtils.findShapes(x => x.type === "text", s));
+const all = chosen.flatMap(textsIn);
+if (all.length === 0) return "No texts in the selection.";
+
+// The lines to translate, each once.
+const worth = line => /\\p{L}{2,}/u.test(line);
+const lines = [...new Set(all.flatMap(t => t.characters.split("\\n").map(l => l.trim()).filter(worth)))];
+print(\`\${lines.length} lines to translate, \${PAIR}… (the first run of a language pair loads its model)\`);
+
+const w = createWorker(async w => {
+  const { pipeline } = await w.import("@huggingface/transformers@4.3.2");
+  // Transformers.js warns that Opus-MT's tokenizer has no fast version; it works.
+  const warn = console.warn;
+  console.warn = (...args) => { if (!/MarianTokenizer/.test(String(args[0]))) warn(...args); };
+  const size = bytes => (bytes >= 1e6 ? \`\${Math.round(bytes / 1e6)} MB\` : \`\${Math.round(bytes / 1e3)} KB\`);
+  w.onrequest = async ({ data: { model, lines } }) => {
+    let shown = 0;
+    const translate = await pipeline("translation", model, {
+      dtype: "q8",
+      progress_callback: p => {
+        if (p.status === "progress_total" && p.total > 1e6 && p.progress - shown >= 20) {
+          shown = p.progress;
+          console.log(\`Loading the model… \${size(p.loaded)} of \${size(p.total)}\`);
+        }
+      },
+    });
+    const out = [];
+    for (let i = 0; i < lines.length; i += 8) {
+      const batch = await translate(lines.slice(i, i + 8), { max_new_tokens: 256 });
+      out.push(...batch.map(r => r.translation_text));
+      if (lines.length > 16) console.log(\`\${out.length} of \${lines.length} lines\`);
+    }
+    return out;
+  };
+});
+const translated = await w.request({ model, lines }).catch(e => ({ error: e.message }));
+w.terminate();
+if (translated.error) return \`Could not translate: \${translated.error}\`;
+// The model sometimes doubles the end mark ("vergessen??"): as many as the original has.
+const tidy = (source, text) => (/([?!.])\\1$/.test(source) ? text : text.replace(/([?!.])\\1+$/, "$1"));
+const map = new Map(lines.map((l, i) => [l, tidy(l, translated[i])]));
+// A text's translation: line by line, the spaces around each kept.
+const translate = text => text.split("\\n").map(line => {
+  const core = line.trim();
+  return map.has(core) ? line.replace(core, () => map.get(core)) : line;
+}).join("\\n");
+const mixed = t => [t.fontFamily, t.fontSize, t.fontWeight, t.fills].includes("mixed");
+
+// The board a text is in, at the top of the page.
+const boardOf = t => {
+  let b = t.parent;
+  while (b && b.parent && b.parent.id !== penpot.currentPage.root.id) b = b.parent;
+  return b && b.type === "board" ? b : null;
+};
+let changed = 0, mixedCount = 0, wrapped = 0;
+const set = t => {
+  const before = t.characters;
+  const next = translate(before);
+  if (next === before) return;
+  if (mixed(t)) mixedCount++;
+  t.characters = next;
+  changed++;
+  // Much longer than before and on one growing line: it wraps inside its
+  // board instead of running out of it, with the same margin on the right.
+  const board = boardOf(t);
+  if (t.growType === "auto-width" && next.length > before.length * 1.15 && board) {
+    const room = board.x + board.width - t.x - Math.max(0, t.x - board.x);
+    if (room > 20) {
+      t.growType = "auto-height";
+      t.resize(room, t.height);
+      wrapped++;
+    }
+  }
+};
+const made = [];
+for (const s of chosen) {
+  if (WHERE === "Into copies of the boards" && s.type === "board") {
+    // A copy right of the board and of copies made before.
+    const right = penpot.currentPage.root.children.filter(x => x.id === s.id || x.name.startsWith(\`\${s.name} · \`)).reduce((m, x) => Math.max(m, x.x + x.width), s.x + s.width);
+    const copy = s.clone();
+    copy.name = \`\${s.name} · \${to}\`;
+    copy.x = right + 80;
+    copy.y = s.y;
+    textsIn(copy).forEach(set);
+    made.push(copy);
+  } else textsIn(s).forEach(set);
+}
+if (made.length) {
+  penpot.selection = made;
+  viewport.focus(made);
+}
+if (mixedCount) print(\`\${mixedCount} texts had mixed styles; they now have the style of their first letter.\`);
+if (wrapped) print(\`\${wrapped} longer \${wrapped === 1 ? "text now wraps" : "texts now wrap"} inside their board.\`);
+return \`\${changed} \${changed === 1 ? "text" : "texts"} in \${PAIR.split(" → ")[1]}\${made.length ? \`, in \${made.length} board \${made.length === 1 ? "copy" : "copies"}\` : ""}\`;
+`;
+
+const depthBlur = `// Blurs a photo's background by how far away things are, as a portrait
+// camera does: what is in the middle of the picture (or the nearest part)
+// and everything nearer stays sharp, the rest blurs. An AI model (Depth Anything V2 small, Apache-2.0, through
+// Transformers.js) estimates the depth of every pixel in this browser;
+// nothing is uploaded. Or get the depth map itself (white is near), or let
+// the distance fade into a colour (haze). The first run downloads the
+// model (about 27 MB) and the browser keeps it. The result is a new layer
+// next to the original.
+const EFFECT = param("Effect", "Blur the background", { choices: ["Blur the background", "Depth map", "Haze in the distance"] });
+const BLUR = param("Blur (px)", 12, { min: 1, max: 60, step: 1 });
+const FOCUS = param("In focus", "What is in the middle", { choices: ["What is in the middle", "The nearest third", "The nearest half"] });
+const HAZE = param("Haze colour", "#dbe4ff");
+const SCALE = param("Scale", 1, { min: 0.5, max: 3, step: 0.5 });
+
+const layer = selection(0);
+if (!layer) return "Select a photo (or any layer) first.";
+let png;
+for (let tries = 0; !png; tries++) {
+  try {
+    png = await layer.export({ type: "png", scale: SCALE });
+  } catch (e) {
+    if (tries >= 4) throw e;
+    await sleep(1500);
+  }
+}
+
+const worker = createWorker(async w => {
+  const { pipeline, RawImage } = await w.import("@huggingface/transformers@4.3.2");
+  const size = bytes => (bytes >= 1e6 ? \`\${Math.round(bytes / 1e6)} MB\` : \`\${Math.round(bytes / 1e3)} KB\`);
+  let shown = 0;
+  const estimate = await pipeline("depth-estimation", "onnx-community/depth-anything-v2-small", {
+    dtype: "q8",
+    progress_callback: p => {
+      if (p.status === "progress_total" && p.total > 1e6 && p.progress - shown >= 20) {
+        shown = p.progress;
+        console.log(\`Loading the model… \${size(p.loaded)} of \${size(p.total)}\`);
+      }
+    },
+  });
+  w.onrequest = async ({ data: o }) => {
+    const blob = new Blob([o.png], { type: "image/png" });
+    const image = await RawImage.fromBlob(blob);
+    const W = image.width, H = image.height;
+    let { depth } = await estimate(image);
+    if (depth.width !== W || depth.height !== H) depth = await depth.resize(W, H);
+    // Depth 0..1, 1 the nearest.
+    const raw = depth.data, step = depth.channels ?? 1;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < raw.length; i += step) { lo = Math.min(lo, raw[i]); hi = Math.max(hi, raw[i]); }
+    const near = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) near[i] = (raw[i * step] - lo) / Math.max(1, hi - lo);
+    const canvas = new OffscreenCanvas(W, H), g = canvas.getContext("2d");
+    const bitmap = await createImageBitmap(blob);
+    g.drawImage(bitmap, 0, 0);
+    const out = g.getImageData(0, 0, W, H), px = out.data;
+    if (o.effect === "Depth map") {
+      for (let i = 0; i < W * H; i++) { const v = Math.round(near[i] * 255); px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v; px[i * 4 + 3] = 255; }
+    } else if (o.effect === "Haze in the distance") {
+      const [hr, hg, hb] = o.haze;
+      for (let i = 0; i < W * H; i++) {
+        const k = Math.pow(1 - near[i], 1.6) * 0.85;
+        px[i * 4] += (hr - px[i * 4]) * k; px[i * 4 + 1] += (hg - px[i * 4 + 1]) * k; px[i * 4 + 2] += (hb - px[i * 4 + 2]) * k;
+      }
+    } else {
+      // The sharp part: as near as the middle of the picture (its median
+      // depth there) or nearer; or the nearest share of the picture.
+      let edge;
+      if (o.focus === "What is in the middle") {
+        const middle = [];
+        for (let y = Math.floor(H * 0.3); y < H * 0.7; y += 4) for (let x = Math.floor(W * 0.35); x < W * 0.65; x += 4) middle.push(near[y * W + x]);
+        middle.sort((a, b) => a - b);
+        edge = (middle[Math.floor(middle.length / 2)] ?? 0.5) - 0.06;
+      } else {
+        const sample = [];
+        for (let i = 0; i < W * H; i += 16) sample.push(near[i]);
+        sample.sort((a, b) => a - b);
+        edge = sample[Math.floor(sample.length * (1 - (o.focus === "The nearest half" ? 0.5 : 1 / 3)))] ?? 0.5;
+      }
+      const blurred = new OffscreenCanvas(W, H), b = blurred.getContext("2d");
+      b.filter = \`blur(\${o.blur}px)\`;
+      b.drawImage(bitmap, 0, 0);
+      const soft = b.getImageData(0, 0, W, H).data;
+      for (let i = 0; i < W * H; i++) {
+        // Smoothly from blurred (far) to sharp (near) around the edge.
+        const t = Math.min(1, Math.max(0, (near[i] - (edge - 0.08)) / 0.12));
+        const sharp = t * t * (3 - 2 * t);
+        for (let k = 0; k < 3; k++) px[i * 4 + k] = px[i * 4 + k] * sharp + soft[i * 4 + k] * (1 - sharp);
+      }
+    }
+    g.putImageData(out, 0, 0);
+    return new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+  };
+});
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.replace(/^#?/, "#").slice(i, i + 2), 16) || 0);
+print(\`\${EFFECT}… (the first run loads the model)\`);
+const result = await worker.request({ png, effect: EFFECT, blur: Math.round(BLUR * SCALE), focus: FOCUS, haze: rgb(HAZE) }).catch(e => ({ error: e.message }));
+worker.terminate();
+if (result.error) return \`Could not do it: \${result.error}\`;
+
+const name = \`\${layer.name} (\${{ "Blur the background": "background blurred", "Depth map": "depth", "Haze in the distance": "haze" }[EFFECT]})\`;
+const image = await penpot.uploadMediaData(name, result, "image/png");
+// Right of the photo, and of what was made from it before.
+const right = penpot.currentPage.root.children.filter(s => s.id === layer.id || s.name.startsWith(\`\${layer.name} (\`)).reduce((m, s) => Math.max(m, s.x + s.width), layer.x + layer.width);
+const copy = Rectangle({ name, x: right + 24, y: layer.y, width: layer.width, height: layer.height, fills: [{ fillOpacity: 1, fillImage: image }] });
+penpot.selection = [copy];
+return copy;
+`;
+
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
 const find = await prompt("Find", "");
 if (!find) return "Nothing to find.";
@@ -10403,6 +10629,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:photos", name: "Photos into the selection", group: "HTTP", lang: "js", code: photosIntoSelection },
   { id: "example:token-api", name: "An API with your own token (GitHub)", group: "HTTP", lang: "js", code: tokenApi },
   { id: "example:remove-background", name: "Remove the background with AI (in the browser)", group: "Images", lang: "js", code: removeBackgroundAi },
+  { id: "example:depth-blur", name: "Blur the background by depth (AI, in the browser)", group: "Images", lang: "js", code: depthBlur },
   { id: "example:remove-plain-background", name: "Remove a plain background (no download)", group: "Images", lang: "js", code: removePlainBackground },
   { id: "example:adjust-image", name: "Brightness, contrast, saturation", group: "Images", lang: "js", code: adjustImage },
   { id: "example:image-filters", name: "Filters: duotone, sepia, invert, posterize", group: "Images", lang: "js", code: imageFilters },
@@ -10448,6 +10675,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:contrast", name: "Check text contrast (WCAG)", group: "Misc", lang: "js", code: contrastCheck },
   { id: "example:pseudo-translate", name: "Pseudo-translate texts (test longer languages)", group: "Misc", lang: "js", code: pseudoTranslate },
   { id: "example:translate-texts", name: "Translations: export the texts, import them back", group: "Misc", lang: "js", code: translateTexts },
+  { id: "example:translate-local", name: "Translate texts in the browser (AI, offline)", group: "Misc", lang: "js", code: translateLocal },
   { id: "example:spell-check", name: "Check the spelling (English, German)", group: "Misc", lang: "js", code: spellCheck },
   { id: "example:chart-from-table", name: "Chart from a table: bars, lines, donut", group: "Misc", lang: "js", code: chartFromTable },
   { id: "example:sticky-notes", name: "Sticky notes from a list", group: "Misc", lang: "js", code: stickyNotes },

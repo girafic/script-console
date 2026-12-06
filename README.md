@@ -104,7 +104,7 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 149 in eight groups:
+- **Examples**, 151 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
   - *Penpot* (58): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
@@ -186,7 +186,7 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
-  - *Images* (25), all in the browser: export the selection or every board
+  - *Images* (26), all in the browser: export the selection or every board
     as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO,
     text as paths if you like) or PDF (all in one), several files as a zip;
     optimise an SVG in a window with every SVGO setting, text as paths, a
@@ -218,17 +218,22 @@ change that once took an AI session is a script you can keep, rerun and share.
     side or stacked, as a picture; icon boards on keylines (circle, square,
     rectangles, live area, a pixel grid) that the icons export leaves out;
     backgrounds drawn as pictures (mesh gradients, aurora, grain, dot and
-    line grids); halftone, dithering and ASCII art (as a text layer).
+    line grids); halftone, dithering and ASCII art (as a text layer); a
+    photo's background blurred by how far away things are, its depth map,
+    or haze in the distance (an AI depth model, Depth Anything V2,
+    Apache-2.0, about 27 MB once; nothing is uploaded).
   - *Workers* (9): worker basics, npm libraries in a worker, a colour chart
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
     search over layer names.
-  - *Misc* (20): Poisson-disc scatter, sunflower spiral, arrange the
+  - *Misc* (21): Poisson-disc scatter, sunflower spiral, arrange the
     selection in a grid, random colours, sort layers by name, find and
     replace in text layers, check text contrast (WCAG), pseudo-translate
     texts (accents, about 35 % longer, brackets, and back) to see where a
     translation would break the layout; the texts out as CSV or JSON for a
-    translation and the translations back, into copies of the boards; check
+    translation and the translations back, into copies of the boards, or
+    translated in the browser by an AI model (Opus-MT, CC-BY 4.0, about
+    110 MB per language pair once; nothing is sent anywhere); check
     the spelling (English or German, in the browser with nspell and
     Hunspell dictionaries, with suggestions to click); a chart from a table
     (bars, bars on their side, lines or a donut, as layers you can edit, in

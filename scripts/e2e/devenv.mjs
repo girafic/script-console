@@ -612,7 +612,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export|font-to-boards|text-on-circle)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export|font-to-boards|text-on-circle|translate-local|depth-blur)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -2068,6 +2068,29 @@ return JSON.stringify(notes.map(n => n.fills[0]?.fillColor));`);
     const safe = await u.json(`const b = penpot.currentPage.root.children.find(s => s.name === "e2e4 iPhone"); const g = b.children.find(c => c.getPluginData("safe-areas"));
 return JSON.stringify(g ? [g.getPluginData("safe-areas"), g.blocked, g.children.some(c => c.name === "Dynamic Island"), g.children.some(c => c.name === "home indicator")] : null);`);
     report(r.ok && JSON.stringify(safe) === JSON.stringify(["island", true, true, true]), "Safe areas: a locked group with the Dynamic Island and the home indicator", safe);
+
+    // --- AI in the browser: a translation, a depth map (each loads its model) ----------
+    await u.json(`penpot.selection = [Board({ name: "e2e4 Hello", x: 11200, y: 9600, width: 300, height: 140, fills: [fill("#ffffff")] },
+  Text("Welcome back", { name: "title", x: 11220, y: 9620, fontSize: "24" }), Text("12,99 €", { name: "price", x: 11220, y: 9680, fontSize: "16" }))]; return JSON.stringify(1);`);
+    await page.waitForTimeout(1000);
+    await u.pick("example:translate-local");
+    r = await u.done(await u.start(), 600_000);
+    const translatedTexts = await u.json(`const c = penpot.currentPage.root.children.find(s => s.name === "e2e4 Hello · de");
+return JSON.stringify(c ? penpotUtils.findShapes(s => s.type === "text", c).map(t => [t.name, t.characters]).sort() : null);`);
+    report(
+      r.ok && translatedTexts?.find((t) => t[0] === "title")?.[1] !== "Welcome back" && translatedTexts?.find((t) => t[0] === "price")?.[1] === "12,99 €",
+      "Translate in the browser: a German copy of the board, the price left alone",
+      { translatedTexts, out: r.output.replace(/\n/g, " | ").slice(-160) },
+    );
+    await u.json(`penpot.selection = [Board({ name: "e2e4 depth photo", x: 11600, y: 9600, width: 240, height: 160, fills: [{ fillOpacity: 1, fillColorGradient: { type: "linear", startX: 0, startY: 0, endX: 0, endY: 1, width: 1, stops: [{ color: "#a5d8ff", offset: 0 }, { color: "#2b8a3e", offset: 1 }] } }] },
+  Ellipse({ x: 11680, y: 9650, width: 80, height: 100, fills: [fill("#e8590c")] }))]; return JSON.stringify(1);`);
+    await page.waitForTimeout(2500);
+    await u.pick("example:depth-blur");
+    await setting("Effect", "Depth map");
+    r = await u.done(await u.start(), 600_000);
+    await setting("Effect", "Blur the background");
+    const depthMap = await u.json(`const d = penpot.currentPage.root.children.find(s => s.name === "e2e4 depth photo (depth)"); return JSON.stringify(d ? [Math.round(d.width), !!d.fills[0]?.fillImage] : null);`);
+    report(r.ok && JSON.stringify(depthMap) === "[240,true]", "Depth in the browser: the depth map as a picture next to the layer", { depthMap, out: r.output.replace(/\n/g, " | ").slice(-160) });
 
     // Tidy up.
     await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || s.getPluginData("isometric-of") || /^(Diff · e2e4 |Markdown · e2e4 )/.test(s.name))) s.remove();
