@@ -591,6 +591,8 @@ return JSON.stringify(1);`,
     "example:theme-previews": select("loopBoard"),
     "example:board-to-code": select("loopBoard"),
     "example:device-mockup": select("loopBoard"),
+    "example:image-effects": select("loopBoard"),
+    "example:isometric": select("loopBoard"),
     "example:handoff-spec": select("loopBoard"),
     "example:font-from-boards": select("loopBoard"),
     "example:icons-export": select("loopBoard"),
@@ -610,7 +612,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export|font-to-boards)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export|font-to-boards|text-on-circle)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -655,6 +657,10 @@ return JSON.stringify(1);`,
     }
     if (id === "example:glyph-template") {
       report(true, `example ${id}: checked below, with three characters (it lays out a board for each of about 70)`);
+      continue;
+    }
+    if (id === "example:colour-scale") {
+      report(true, `example ${id}: checked below (its window would make library colours and tokens here)`);
       continue;
     }
     if (id === "example:flow-map") {
@@ -1869,14 +1875,208 @@ return JSON.stringify(result);`);
       { flow, out: r.output.replace(/\n/g, " | ").slice(0, 160) },
     );
 
+    // --- a colour scale, colours replaced, a style pasted, DESIGN.md -------------------
+    await u.pick("example:colour-scale");
+    await settings.getByLabel("Name").fill("e2e4 sea");
+    await settings.getByLabel("Token set").fill("e2e4 Scale");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator(".row").first().waitFor();
+    const scaleHexes = await scWin().locator(".row code").allInnerTexts();
+    await scWin().getByRole("button", { name: "Create" }).click();
+    await scWin().locator(".bottom span", { hasText: "Made" }).waitFor({ timeout: 15_000 });
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    await settings.getByLabel("Name").fill("blue");
+    await settings.getByLabel("Token set").fill("Colours");
+    const scaleMade = await u.json(`const lib = penpot.library.local;
+return JSON.stringify([lib.colors.filter(c => c.path === "e2e4-sea").length, lib.tokens.sets.find(s => s.name === "e2e4 Scale")?.tokens.filter(t => /^color\\.e2e4-sea\\.\\d+$/.test(t.name)).length ?? 0]);`);
+    report(
+      r.ok && scaleHexes.length === 11 && scaleHexes.includes("#3d5afe") && JSON.stringify(scaleMade) === "[11,11]",
+      "Colour scale: 11 steps (the colour itself among them) as library colours and tokens",
+      { scaleHexes, scaleMade },
+    );
+
+    // Replace colours in the selection: one to a library colour (linked), one to a new hex.
+    await u.json(`const lib = penpot.library.local;
+const blue = lib.createColor(); blue.path = "e2e4 Replace"; blue.name = "e2e4 Blue"; blue.color = "#3d5afe"; blue.opacity = 1;
+const X = 9000, Y = 8200;
+const a = Rectangle({ name: "e2e4 red fill", x: X, y: Y, width: 40, height: 40, fills: [fill("#ff0000", 0.5)] });
+const b = Rectangle({ name: "e2e4 red stroke", x: X + 50, y: Y, width: 40, height: 40, fills: [fill("#ffffff")] }); b.strokes = [stroke("#ff0000", 2)];
+const c = Rectangle({ name: "e2e4 red shadow", x: X + 100, y: Y, width: 40, height: 40, fills: [fill("#ffffff")] });
+c.shadows = [{ style: "drop-shadow", offsetX: 0, offsetY: 4, blur: 8, spread: 0, color: { color: "#ff0000", opacity: 0.3 }, hidden: false }];
+const t = Text("Hello red world", { name: "e2e4 red words", x: X, y: Y + 60, fontSize: "20" }); t.fills = [fill("#212529")]; t.getRange(6, 9).fills = [fill("#ff0000")];
+const g = Rectangle({ name: "e2e4 green fill", x: X + 150, y: Y, width: 40, height: 40, fills: [fill("#00ff00")] });
+penpot.selection = [a, b, c, t, g];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(1000);
+    await u.pick("example:colour-replace");
+    await settings.getByLabel("Where").selectOption("The selection");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator(".row").first().waitFor();
+    await scWin().getByRole("combobox", { name: "Library colour for #ff0000" }).selectOption({ label: "→ e2e4 Replace / e2e4 Blue (#3d5afe)" });
+    await scWin().getByRole("textbox", { name: "New colour for #00ff00", exact: true }).fill("#123456");
+    await scWin().getByRole("button", { name: /^Replace 2$/ }).click();
+    await scWin().locator(".bottom span", { hasText: "replaced" }).waitFor({ timeout: 15_000 });
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    await settings.getByLabel("Where").selectOption("This page");
+    const replaced = await u.json(`const get = n => penpotUtils.findShapes(s => s.name === n, penpot.currentPage.root)[0];
+const blue = penpot.library.local.colors.find(c => c.name === "e2e4 Blue");
+const t = get("e2e4 red words");
+return JSON.stringify([get("e2e4 red fill").fills[0].fillColor, get("e2e4 red fill").fills[0].fillColorRefId === blue.id, get("e2e4 red fill").fills[0].fillOpacity,
+  get("e2e4 red stroke").strokes[0].strokeColor, get("e2e4 red shadow").shadows[0].color.color, t.getRange(6, 9).fills[0]?.fillColor, t.getRange(0, 5).fills[0]?.fillColor, get("e2e4 green fill").fills[0].fillColor]);`);
+    report(
+      r.ok && JSON.stringify(replaced) === JSON.stringify(["#3d5afe", true, 0.5, "#3d5afe", "#3d5afe", "#3d5afe", "#212529", "#123456"]),
+      "Replace colours: fills linked to a library colour (opacity kept), strokes, shadows and coloured words; another to a new hex",
+      replaced,
+    );
+
+    // Paste a style: the first selected layer's onto the others, then onto one more alone.
+    await u.json(`const set = penpot.library.local.tokens.addSet({ name: "e2e4 Paste", active: true });
+const tok = set.addToken({ type: "color", name: "e2e4.paste.accent", value: "#e03131" });
+const X = 9000, Y = 8400;
+const src = Rectangle({ name: "e2e4 style source", x: X, y: Y, width: 80, height: 60, fills: [fill("#cccccc")] });
+src.strokes = [stroke("#212529", 2)]; src.borderRadius = 12; src.opacity = 0.8;
+src.shadows = [{ style: "drop-shadow", offsetX: 0, offsetY: 4, blur: 12, spread: 0, color: { color: "#000000", opacity: 0.2 }, hidden: false }];
+tok.applyToShapes([src], ["fill"]);
+const a = Rectangle({ name: "e2e4 style rect", x: X + 100, y: Y, width: 40, height: 40, fills: [fill("#ffffff")] });
+const b = Board({ name: "e2e4 style board", x: X + 160, y: Y, width: 40, height: 40, fills: [fill("#ffffff")] });
+Rectangle({ name: "e2e4 style later", x: X + 220, y: Y, width: 40, height: 40, fills: [fill("#ffffff")] });
+penpot.selection = [src, a, b];
+return JSON.stringify(1);`);
+    await page.waitForTimeout(1500);
+    await u.pick("example:paste-style");
+    r = await u.run();
+    await u.json(`penpot.selection = penpotUtils.findShapes(s => s.name === "e2e4 style later", penpot.currentPage.root); return JSON.stringify(1);`);
+    await u.pick("example:paste-style");
+    const pastedAlone = await u.run();
+    const pasted = await u.json(`const get = n => penpotUtils.findShapes(s => s.name === n, penpot.currentPage.root)[0];
+return JSON.stringify(["e2e4 style rect", "e2e4 style board", "e2e4 style later"].map(n => { const s = get(n); return [s.fills[0]?.fillColor, s.tokens?.fill ?? null, s.strokes[0]?.strokeWidth, s.borderRadiusTopLeft, s.shadows.length, s.opacity]; }));`);
+    report(
+      r.ok && pastedAlone.ok && /The style of \\?"e2e4 style source\\?" \(fill, stroke, corners, shadows, opacity\) on 2 layers/.test(r.output)
+        && pasted.every((x) => JSON.stringify(x) === JSON.stringify(["#e03131", "e2e4.paste.accent", 2, 12, 1, 0.8])),
+      "Paste a style: fill with its token, stroke, corners, shadow and opacity onto the others; kept for one more layer",
+      { pasted, out: r.output.replace(/\n/g, " | ").slice(0, 160) },
+    );
+
+    // DESIGN.md of this file.
+    await u.pick("example:design-md");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 180_000 });
+    await scWin().locator("pre").waitFor();
+    const designShown = await scWin().locator("pre").innerText();
+    const [designDl] = await Promise.all([page.waitForEvent("download", { timeout: 30_000 }), scWin().getByRole("button", { name: "Save DESIGN.md" }).click()]);
+    const designSaved = readFileSync(await designDl.path(), "utf8");
+    await closeScWin();
+    r = await u.done(started, 30_000);
+    report(
+      r.ok && designDl.suggestedFilename() === "DESIGN.md" && designSaved === designShown && /^---\nname: /.test(designSaved) && /\ncolors:\n/.test(designSaved)
+        && /e2e4-replace-e2e4-blue: "#3d5afe"/.test(designSaved) && /## Colours\n\n\| Name \| Value \| Token \| Used \|/.test(designSaved) && /## Components\n/.test(designSaved),
+      "DESIGN.md: front matter and tables from the library, the tokens and the pages, saved as shown",
+      designSaved.slice(0, 200),
+    );
+
+    // --- icons on keylines, text on a circle, shapes, backgrounds, print effects, an
+    // --- isometric picture, Markdown, sticky notes, safe areas -----------------------
+    const setting = async (label, value) => {
+      const exact = settings.getByLabel(label, { exact: true });
+      const field = (await exact.count()) ? exact : settings.getByLabel(label).first();
+      if (typeof value === "boolean") await field.setChecked(value);
+      else if ((await field.evaluate((e) => e.tagName)) === "SELECT") await field.selectOption(value);
+      else await field.fill(String(value));
+    };
+    await u.pick("example:icon-grid");
+    await setting("Icon names", "e2e4 a, e2e4 b");
+    r = await u.run();
+    await setting("Icon names", "home, search, settings, user, heart, star, bell, mail");
+    const iconGrid = await u.json(`return JSON.stringify(penpot.currentPage.root.children.filter(s => /^e2e4 [ab]/.test(s.name) && s.getPluginData("icon-grid")).map(s => [s.name, s.blocked, s.children.length, s.guides?.length ?? 0]).sort((a, b) => a[0] < b[0] ? -1 : 1));`);
+    report(
+      r.ok && JSON.stringify(iconGrid) === JSON.stringify([["e2e4 a", false, 0, 0], ["e2e4 a · keylines", true, 7, 1], ["e2e4 b", false, 0, 0], ["e2e4 b · keylines", true, 7, 1]]),
+      "Icon grid: an empty board per name on locked keylines with a pixel grid",
+      iconGrid,
+    );
+
+    await u.json(`viewport.center = { x: 9000, y: 9000 }; return JSON.stringify(1);`);
+    await u.pick("example:text-on-circle");
+    await setting("Text (when no text is selected)", "E2E4 RING · ");
+    r = await u.done(await u.start(), 120_000);
+    await setting("Text (when no text is selected)", "SCRIPT CONSOLE · MADE IN PENPOT · ");
+    const ring = await u.json(`const g = penpot.currentPage.root.children.find(s => s.name === "Text on a circle · E2E4 RING ·");
+if (g) g.setPluginData("e2e4", "ring");
+return JSON.stringify(g ? [g.children.length, Math.round(g.width / 10), Math.round(g.height / 10)] : null);`);
+    report(r.ok && ring?.[0] === 9 && Math.abs(ring[1] - ring[2]) <= 1, "Text on a circle: a path per letter, round", { ring, out: r.output.replace(/\n/g, " | ").slice(0, 120) });
+
+    await u.json(`penpot.selection = [Rectangle({ name: "e2e4 shape box", x: 9000, y: 9400, width: 160, height: 120, fills: [fill("#e03131")] })]; return JSON.stringify(1);`);
+    await u.pick("example:shape-generator");
+    r = await u.run();
+    const squircle = await u.json(`const s = penpotUtils.findShapes(x => x.name === "e2e4 shape box", penpot.currentPage.root)[0]; return JSON.stringify([s?.type, Math.round(s?.width), Math.round(s?.height), s?.fills[0]?.fillColor]);`);
+    report(r.ok && JSON.stringify(squircle) === JSON.stringify(["path", 160, 120, "#e03131"]), "Shapes: a squircle takes a rectangle's place, size and fill", squircle);
+
+    await u.json(`penpot.selection = [Board({ name: "e2e4 bg board", x: 9000, y: 9600, width: 400, height: 240, fills: [fill("#ffffff")] })]; return JSON.stringify(1);`);
+    await u.pick("example:backgrounds");
+    r = await u.done(await u.start(), 120_000);
+    const background = await u.json(`const b = penpot.currentPage.root.children.find(s => s.name === "e2e4 bg board"); return JSON.stringify(b.children.map(c => [c.name, !!c.fills[0]?.fillImage, Math.round(c.width)]));`);
+    report(r.ok && JSON.stringify(background) === JSON.stringify([["Mesh gradient", true, 400]]), "Backgrounds: a mesh gradient as the board's backmost layer", background);
+
+    await u.json(`penpot.selection = [Board({ name: "e2e4 photo", x: 9500, y: 9600, width: 160, height: 100, fills: [fill("#868e96")] }, Ellipse({ x: 9540, y: 9610, width: 80, height: 80, fills: [fill("#212529")] }))]; return JSON.stringify(1);`);
+    await page.waitForTimeout(2500);
+    await u.pick("example:image-effects");
+    r = await u.done(await u.start(), 120_000);
+    const halftone = await u.json(`const h = penpot.currentPage.root.children.find(s => s.name === "e2e4 photo (halftone)"); return JSON.stringify(h ? [h.type, !!h.fills[0]?.fillImage] : null);`);
+    report(r.ok && JSON.stringify(halftone) === JSON.stringify(["rectangle", true]), "Print effects: a halftone picture next to the layer", halftone);
+
+    await u.json(`penpot.selection = [Board({ name: "e2e4 iso one", x: 10000, y: 9600, width: 200, height: 400, fills: [fill("#3d5afe")] }), Board({ name: "e2e4 iso two", x: 10250, y: 9600, width: 200, height: 400, fills: [fill("#f59f00")] })]; return JSON.stringify(1);`);
+    await page.waitForTimeout(2500);
+    await u.pick("example:isometric");
+    const [isoDl, isoRun] = await Promise.all([page.waitForEvent("download", { timeout: 120_000 }), u.done(await u.start(), 120_000)]);
+    const isoPng = readFileSync(await isoDl.path());
+    report(isoRun.ok && [isoPng.readUInt32BE(16), isoPng.readUInt32BE(20)].join() === "1920,1080", "Isometric: two boards as a 1920 × 1080 picture, saved", isoRun.output.replace(/\n/g, " | ").slice(0, 120));
+
+    await u.pick("example:markdown-import");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator("textarea").fill("# e2e4 Notes\n\nSome **bold** words.\n\n- one\n- two\n\n> A quote");
+    await scWin().getByRole("button", { name: "Make layers" }).click();
+    r = await u.done(started, 60_000);
+    const markdown = await u.json(`const b = penpot.currentPage.root.children.find(s => s.name === "Markdown · e2e4 Notes");
+const kids = b ? [...b.children].sort((a, c) => a.y - c.y) : [];
+const p = kids.find(k => k.type === "text" && k.characters.startsWith("Some"));
+return JSON.stringify({ kinds: kids.map(k => k.type === "text" ? "text" : k.name), bold: p ? p.getRange(5, 9).fontWeight : null, list: kids.find(k => k.type === "text" && k.characters.startsWith("•"))?.characters ?? null });`);
+    report(
+      r.ok && JSON.stringify(markdown.kinds) === JSON.stringify(["text", "text", "text", "quote"]) && markdown.bold === "700" && markdown.list === "•  one\n•  two",
+      "Markdown: a heading, a paragraph with a bold word, a list and a quote as text layers",
+      markdown,
+    );
+
+    await u.pick("example:sticky-notes");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().locator("textarea").fill("# e2e4 Column\nFirst note #tag\nSecond note #tag\nThird note");
+    await scWin().getByRole("button", { name: "Make notes" }).click();
+    r = await u.done(started, 60_000);
+    const stickies = await u.json(`const g = penpot.currentPage.root.children.find(s => s.name === "Sticky notes · 3");
+if (g) g.setPluginData("e2e4", "notes");
+const notes = g ? g.children.filter(c => c.type === "board").sort((a, b) => a.y - b.y || a.x - b.x) : [];
+return JSON.stringify(notes.map(n => n.fills[0]?.fillColor));`);
+    report(r.ok && stickies.length === 3 && stickies[0] === stickies[1] && stickies[2] !== stickies[0], "Sticky notes: a note a line; the same tag, the same colour", stickies);
+
+    await u.json(`penpot.selection = [Board({ name: "e2e4 iPhone", x: 10600, y: 9600, width: 393, height: 852, fills: [fill("#ffffff")] })]; return JSON.stringify(1);`);
+    await u.pick("example:safe-areas");
+    r = await u.run();
+    const safe = await u.json(`const b = penpot.currentPage.root.children.find(s => s.name === "e2e4 iPhone"); const g = b.children.find(c => c.getPluginData("safe-areas"));
+return JSON.stringify(g ? [g.getPluginData("safe-areas"), g.blocked, g.children.some(c => c.name === "Dynamic Island"), g.children.some(c => c.name === "home indicator")] : null);`);
+    report(r.ok && JSON.stringify(safe) === JSON.stringify(["island", true, true, true]), "Safe areas: a locked group with the Dynamic Island and the home indicator", safe);
+
     // Tidy up.
-    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || /^Diff · e2e4 /.test(s.name))) s.remove();
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || s.getPluginData("isometric-of") || /^(Diff · e2e4 |Markdown · e2e4 )/.test(s.name))) s.remove();
 const lib = penpot.library.local;
 for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
-for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name))) c.remove?.();
+for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name) || c.path === "e2e4-sea")) c.remove?.();
 for (const t of lib.typographies.filter(t => /^e2e4 /.test(t.name) || t.path === "Text")) t.remove?.();
 for (const t of lib.tokens.themes.filter(t => t.group === "e2e4 Mode")) t.remove();
-for (const set of lib.tokens.sets.filter(set => /^(e2e4 (Brand|Guide|Light|Dark)|Inferred)$/.test(set.name))) set.remove();
+for (const set of lib.tokens.sets.filter(set => /^(e2e4 (Brand|Guide|Light|Dark|Scale|Paste)|Inferred)$/.test(set.name))) set.remove();
 return JSON.stringify(1);`);
   }
 

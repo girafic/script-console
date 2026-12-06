@@ -104,9 +104,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 136 in eight groups:
+- **Examples**, 149 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (52): check the design (colours from no library; colours,
+  - *Penpot* (58): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -120,17 +120,25 @@ change that once took an AI session is a script you can keep, rerun and share.
     arrow for each link); export the design tokens as CSS or SCSS
     variables, Tailwind (3 or 4) or DTCG JSON, with references kept; a
     board as HTML, CSS and a React component, with a live preview and a
-    zip; make tokens from the colours, radii and spacing a page uses (alike
-    colours merged, names to edit, applied to the layers); make library
+    zip; the design system written down as DESIGN.md (colours, typographies,
+    tokens and components with how often they are used, and what the pages
+    use without them), for developers and AI coding tools; a colour scale
+    from 50 to 950 out of one colour, in OKLCH, with its contrast against
+    white and black, as library colours or tokens; make tokens from the
+    colours, radii and spacing a page uses (alike colours merged, names to
+    edit, applied to the layers); make library
     typographies from the text styles in use (named Heading, Body, Small…,
     applied to the texts); try font pairs on your own words and apply one;
     list what the library has that nothing in the file uses (colours,
     typographies, components, tokens) and remove it; clean up layers
     (groups with one layer, empty boards, masks that cut nothing, layers
-    nobody can see); a style guide board
-    from the library and the tokens (colours with their hex values, colour
-    tokens, typographies as samples, spacing and radii, one copy of each
-    component) in flex layouts; a board at several widths side by side; a
+    nobody can see); replace colours everywhere (fills, strokes, shadows,
+    gradients, coloured words) or link them to library colours; give layers
+    the style of another (fill, stroke, corners, shadows, text style, flex
+    layout, with their tokens); a style guide board from the library and
+    the tokens (colours with their hex values, colour tokens, typographies
+    as samples, spacing and radii, one copy of each component) in flex
+    layouts; a board at several widths side by side; a
     dark mode copy of a board; a board in every token theme (Light and
     Dark, brands, every combination) as pictures side by side; notes for
     handoff on a board (sizes, colours with their token or library name,
@@ -160,7 +168,11 @@ change that once took an AI session is a script you can keep, rerun and share.
     greys as a plain wireframe; HTML and CSS into layers (pasted or from a
     file, laid out by the browser at the width you set: boxes with their
     colours, gradients, borders, corners and shadows, text in the nearest
-    font Penpot has, inline SVG, flex boxes as flex layouts).
+    font Penpot has, inline SVG, flex boxes as flex layouts); Markdown into
+    text layers (headings, paragraphs, lists, quotes, code, with bold,
+    italic and links, in the library's typographies where it has them);
+    a phone's or tablet's status bar, notch or Dynamic Island and home
+    indicator over boards of a device's size, with the unsafe areas tinted.
   - *Basics* (15): timers and Stop, `storage`, the console, a loop that
     never ends, shapes in one call, `find`/`visit`, animation with easing,
     the data helpers, timeouts and cancelling, errors and `assert`,
@@ -174,7 +186,7 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
-  - *Images* (21), all in the browser: export the selection or every board
+  - *Images* (25), all in the browser: export the selection or every board
     as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO,
     text as paths if you like) or PDF (all in one), several files as a zip;
     optimise an SVG in a window with every SVGO setting, text as paths, a
@@ -202,12 +214,16 @@ change that once took an AI session is a script you can keep, rerun and share.
     React components (one colour becomes `currentColor`); app icons and
     favicons from one board (favicon.ico, Apple, iOS, PWA with a manifest,
     Android); a board in a phone or browser window on a background, as a
-    picture for slides or a post.
+    picture for slides or a post; boards in a three-quarter view, side by
+    side or stacked, as a picture; icon boards on keylines (circle, square,
+    rectangles, live area, a pixel grid) that the icons export leaves out;
+    backgrounds drawn as pictures (mesh gradients, aurora, grain, dot and
+    line grids); halftone, dithering and ASCII art (as a text layer).
   - *Workers* (9): worker basics, npm libraries in a worker, a colour chart
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy
     search over layer names.
-  - *Misc* (17): Poisson-disc scatter, sunflower spiral, arrange the
+  - *Misc* (20): Poisson-disc scatter, sunflower spiral, arrange the
     selection in a grid, random colours, sort layers by name, find and
     replace in text layers, check text contrast (WCAG), pseudo-translate
     texts (accents, about 35 % longer, brackets, and back) to see where a
@@ -218,7 +234,11 @@ change that once took an AI session is a script you can keep, rerun and share.
     (bars, bars on their side, lines or a donut, as layers you can edit, in
     the colours of the tokens); a Lorem ipsum generator (Latin,
     German or English; each text keeps its length, or a new text layer),
-    random gradients, Truchet tiles, a maze, shuffle positions, a dot grid.
+    random gradients, Truchet tiles, a maze, shuffle positions, a dot grid;
+    text on a circle as outlines (the font's own glyphs and kerning, read
+    with fontkit); shapes Penpot has no tool for (squircles with smooth
+    corners, blobs, wave dividers, stars and polygons with rounded points);
+    sticky notes from a list, in titled columns, coloured by tag.
 
   <p>
     <img src="docs/script-console-svgo.png" width="49%" alt="Optimise an SVG: preview, sizes before and after, every SVGO setting">

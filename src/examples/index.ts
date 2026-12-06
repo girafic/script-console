@@ -980,12 +980,14 @@ const ONLY_ACTIVE = param("Only active sets", true);
 const PREFIX = param("Prefix (CSS, SCSS)", "");
 
 const catalog = penpot.library.local.tokens;
+// Numbers in names sort as numbers (50 before 100); localeCompare's options don't work here.
+const natural = new Intl.Collator(undefined, { numeric: true }).compare;
 const byName = new Map();
 for (const set of catalog.sets) {
   if (ONLY_ACTIVE && !set.active) continue;
   for (const t of set.tokens) byName.set(t.name, t);
 }
-const tokens = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const tokens = [...byName.values()].sort((a, b) => natural(a.name, b.name));
 if (tokens.length === 0) return ONLY_ACTIVE ? "No tokens in the active sets." : "This file has no tokens.";
 
 const PX = new Set(["dimension", "spacing", "sizing", "borderRadius", "borderWidth", "fontSizes", "letterSpacing"]);
@@ -1838,7 +1840,9 @@ const MAX_COMPONENTS = param("At most components", 60, { min: 0, max: 500, step:
 const KEY = "style-guide";
 
 const lib = penpot.library.local;
-const byPath = (a, b) => (a.path ?? "").localeCompare(b.path ?? "") || a.name.localeCompare(b.name, undefined, { numeric: true });
+// Numbers in names sort as numbers (50 before 100); localeCompare's options don't work here.
+const natural = new Intl.Collator(undefined, { numeric: true }).compare;
+const byPath = (a, b) => (a.path ?? "").localeCompare(b.path ?? "") || natural(a.name, b.name);
 const colours = [...lib.colors].sort(byPath);
 // Typographies from the largest; spacing and radii from the smallest.
 const typographies = [...lib.typographies].sort((a, b) => (a.path ?? "").localeCompare(b.path ?? "") || Number(b.fontSize) - Number(a.fontSize) || a.name.localeCompare(b.name));
@@ -1846,7 +1850,7 @@ const components = [...lib.components].sort(byPath);
 // Tokens of the active sets; a later set wins, as in Penpot.
 const tokens = new Map();
 for (const set of lib.tokens.sets) if (set.active) for (const t of set.tokens) tokens.set(t.name, t);
-const ofType = (...types) => [...tokens.values()].filter(t => types.includes(t.type)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const ofType = (...types) => [...tokens.values()].filter(t => types.includes(t.type)).sort((a, b) => natural(a.name, b.name));
 const colourTokens = ofType("color");
 const typeTokens = ofType("typography");
 const bySize = list => list.filter(t => Number.isFinite(Number(t.resolvedValue))).sort((a, b) => Number(a.resolvedValue) - Number(b.resolvedValue));
@@ -3417,6 +3421,928 @@ win.onmessage = ({ data }) => {
 };
 await win;
 return \`\${found.length} found\`;
+`;
+
+const colourScale = `// Makes a colour scale from one colour, 50 to 950, in OKLCH: each step a
+// little darker than the last, at even steps for the eye, with the colour
+// as rich as the screen can show. The colour you give takes the step
+// nearest to it. A window shows the scale with its contrast against white
+// and black; then it becomes library colours ("blue / 500"), tokens
+// ("color.blue.500") or both. Running it again with the same name updates
+// them.
+const BASE = param("Colour", "#3d5afe");
+const NAME = param("Name", "blue");
+const STEPS = param("Steps", "50 to 950", { choices: ["50 to 950", "100 to 900"] });
+const SET = param("Token set", "Colours");
+
+// sRGB and OKLCH (Björn Ottosson's OKLab).
+const lin = c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const gam = c => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+const parse = hex => {
+  let t = String(hex).trim().replace(/^#/, "");
+  if (t.length === 3) t = t.replace(/(.)/g, "$1$1");
+  if (!/^[0-9a-f]{6}$/i.test(t)) return null;
+  return [0, 2, 4].map(i => lin(parseInt(t.slice(i, i + 2), 16) / 255));
+};
+function oklch([r, g, b]) {
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return { L, C: Math.hypot(a, bb), h: Math.atan2(bb, a) };
+}
+function linear(L, C, h) {
+  const a = C * Math.cos(h), b = C * Math.sin(h);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
+}
+const fits = rgb => rgb.every(v => v >= -1e-4 && v <= 1 + 1e-4);
+// The colour at that lightness and hue, as rich as sRGB allows.
+function colour(L, C, h) {
+  if (!fits(linear(L, C, h))) {
+    let lo = 0, hi = C;
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2;
+      if (fits(linear(L, mid, h))) lo = mid;
+      else hi = mid;
+    }
+    C = lo;
+  }
+  const rgb = linear(L, C, h).map(v => Math.min(1, Math.max(0, v)));
+  return { hex: \`#\${rgb.map(v => Math.round(gam(v) * 255).toString(16).padStart(2, "0")).join("")}\`, rgb };
+}
+const luminance = rgb => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+const base = parse(BASE);
+if (!base) return \`"\${BASE}" is not a colour: write it as #3d5afe.\`;
+const name = NAME.trim().replace(/[\\s/.]+/g, "-").toLowerCase() || "colour";
+// Lightness per step (close to Tailwind's), and how much of the colour's
+// chroma each keeps: little at the light and dark ends.
+const ALL = [[50, 0.97, 0.1], [100, 0.932, 0.22], [200, 0.882, 0.42], [300, 0.809, 0.68], [400, 0.707, 0.9], [500, 0.63, 1], [600, 0.555, 1], [700, 0.49, 0.92], [800, 0.425, 0.8], [900, 0.38, 0.68], [950, 0.282, 0.52]];
+const steps = STEPS === "100 to 900" ? ALL.slice(1, -1) : ALL;
+const { L, C, h } = oklch(base);
+const nearest = steps.reduce((best, s) => (Math.abs(s[1] - L) < Math.abs(best[1] - L) ? s : best));
+const scale = steps.map(([step, l, k]) => {
+  const c = step === nearest[0] ? { hex: \`#\${String(BASE).trim().replace(/^#/, "").replace(/^(.)(.)(.)$/, "$1$1$2$2$3$3").toLowerCase()}\`, rgb: base } : colour(l, C * k, h);
+  const lum = luminance(c.rgb);
+  return { step, hex: c.hex, base: step === nearest[0], onWhite: Math.round(contrast(lum, 1) * 100) / 100, onBlack: Math.round(contrast(lum, 0) * 100) / 100 };
+});
+
+const win = createWindow({ title: \`Colour scale · \${name}\`, width: 460, height: 620 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 10px; }
+    .row { display: grid; grid-template-columns: 44px 64px 1fr auto auto; gap: 10px; align-items: center; padding: 3px 0; font-variant-numeric: tabular-nums; }
+    .chip { height: 34px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; font-weight: 600; }
+    .row b { font-weight: 600; }
+    .tag { font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid #8f9da355; white-space: nowrap; }
+    .tag.ok { border-color: #2f9e44; color: #2f9e44; }
+    .bottom { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; flex-wrap: wrap; }
+    .bottom span { flex: 1; opacity: .8; min-width: 120px; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+  \`));
+  const list = el("div", { class: "list" });
+  const status = el("span");
+  const asColours = el("input", { type: "checkbox", checked: true });
+  const asTokens = el("input", { type: "checkbox", checked: true });
+  const make = el("button", null, "Create");
+  w.onmessage = ({ data }) => {
+    if (data.done) {
+      status.textContent = data.done;
+      return;
+    }
+    for (const s of data.scale) {
+      // Text on the swatch in whichever of white or black reads better.
+      const ink = s.onWhite >= s.onBlack ? "#ffffff" : "#000000";
+      const tag = (label, ratio) => el("span", { class: \`tag\${ratio >= 4.5 ? " ok" : ""}\`, title: \`\${ratio}:1\` }, \`\${label} \${ratio >= 7 ? "AAA" : ratio >= 4.5 ? "AA" : ratio >= 3 ? "AA large" : "–"}\`);
+      list.append(el("div", { class: "row" },
+        el("b", null, String(s.step)),
+        el("div", { class: "chip", style: { background: s.hex, color: ink, outline: s.base ? "2px solid #6911d4" : "none", outlineOffset: "2px" } }, s.base ? "yours" : ""),
+        el("code", null, s.hex),
+        tag("on white", s.onWhite), tag("on black", s.onBlack)));
+    }
+    status.textContent = \`\${data.name}: \${data.scale.length} steps\`;
+  };
+  make.onclick = () => w.send({ create: { colours: asColours.checked, tokens: asTokens.checked } });
+  w.document.body.append(list, el("div", { class: "bottom" }, status,
+    el("label", null, asColours, " Library colours"), el("label", null, asTokens, " Tokens"), make));
+});
+win.send({ scale, name });
+win.onmessage = ({ data }) => {
+  if (!data.create) return;
+  const lib = penpot.library.local;
+  let colours = 0, tokens = 0;
+  if (data.create.colours) {
+    for (const s of scale) {
+      const there = lib.colors.find(c => c.path?.trim() === name && c.name === String(s.step));
+      const c = there ?? lib.createColor();
+      c.path = name;
+      c.name = String(s.step);
+      c.color = s.hex;
+      c.opacity = 1;
+      colours++;
+    }
+  }
+  if (data.create.tokens) {
+    const catalog = lib.tokens;
+    const set = catalog.sets.find(x => x.name === SET) ?? catalog.addSet({ name: SET, active: true });
+    if (!set.active) set.toggleActive();
+    for (const s of scale) {
+      const tokenName = \`color.\${name}.\${s.step}\`;
+      const there = set.tokens.find(t => t.name === tokenName);
+      if (there) there.value = s.hex;
+      else set.addToken({ type: "color", name: tokenName, value: s.hex });
+      tokens++;
+    }
+  }
+  const done = [colours && \`\${colours} library colours in "\${name}"\`, tokens && \`\${tokens} tokens in "\${SET}"\`].filter(Boolean).join(" and ") || "Nothing ticked.";
+  print(done);
+  win.send({ done: \`Made \${done}.\` });
+};
+await win;
+return scale.map(s => \`\${s.step} \${s.hex}\`).join(" · ");
+`;
+
+const designMd = `// Writes this file's design system down as DESIGN.md: a spec in Markdown
+// for developers and AI coding tools, from what the file really has. YAML
+// at the top (colours, typography, spacing, radii, components) and then
+// tables: library colours and colour tokens with how often they are used,
+// typographies, spacing and radius tokens, components with their size,
+// variants and copies, and what the pages use without a library item or
+// token (colours and text sizes) to tidy up. Shown in a window to copy,
+// or saved as a file. It reads every page; it changes nothing.
+const TITLE = param("Title", penpot.currentFile?.name ?? "Design system");
+
+const lib = penpot.library.local;
+// Numbers in names sort as numbers (50 before 100); localeCompare's options don't work here.
+const natural = new Intl.Collator(undefined, { numeric: true }).compare;
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "item";
+const px = v => (v === undefined || v === null || v === "" ? "" : /^-?[\\d.]+$/.test(String(v)) ? \`\${v}px\` : String(v));
+const hexOf = c => String(c ?? "").toLowerCase();
+const count = (n, one, many = \`\${one}s\`) => \`\${n} \${n === 1 ? one : many}\`;
+// A font by its name ("Source Sans Pro"), not Penpot's id for it ("sourcesanspro").
+const fontName = y => penpot.fonts.findById(y.fontId)?.name ?? y.fontFamily;
+const cell = v => String(v ?? "").replace(/\\|/g, "\\\\|").replace(/\\n/g, " ");
+const table = (head, rows) => rows.length ? \`| \${head.join(" | ")} |\\n|\${head.map(() => " --- ").join("|")}|\\n\${rows.map(r => \`| \${r.map(cell).join(" | ")} |\`).join("\\n")}\\n\` : "_None._\\n";
+
+// --- what the pages use ------------------------------------------------------------
+let rested = Date.now();
+const breathe = async () => {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+};
+const pages = penpotUtils.getPages();
+const colourUse = new Map(), libUse = new Map(), copies = new Map(), textSizes = new Map(), boardsPer = [];
+const bump = (map, k, n = 1) => map.set(k, (map.get(k) ?? 0) + n);
+for (const p of pages) {
+  const page = penpotUtils.getPageById(p.id);
+  if (!page) continue;
+  print(\`\${p.name}…\`);
+  const all = penpotUtils.findShapes(() => true, page.root);
+  boardsPer.push([p.name, page.root.children.filter(s => s.type === "board").length, all.length]);
+  for (const s of all) {
+    await breathe();
+    const paints = [...(Array.isArray(s.fills) ? s.fills : []), ...(s.strokes ?? []).map(st => ({ fillColor: st.strokeColor, fillColorRefId: st.strokeColorRefId }))];
+    for (const f of paints) {
+      if (!f.fillColor) continue;
+      if (f.fillColorRefId) bump(libUse, f.fillColorRefId);
+      else if (!s.tokens?.fill) bump(colourUse, hexOf(f.fillColor));
+    }
+    if (s.type === "text" && s.fontSize !== "mixed") bump(textSizes, Number(s.fontSize));
+    // A copy of a component counts once, at its root. (A copy whose main
+    // component is gone makes Penpot throw: it is not counted.)
+    try {
+      if (s.isComponentCopyInstance() && s.isComponentRoot()) {
+        const c = s.component();
+        if (c) bump(copies, c.id);
+      }
+    } catch {}
+  }
+}
+
+// --- the library and the tokens ------------------------------------------------------
+const byPath = (a, b) => (a.path ?? "").localeCompare(b.path ?? "") || natural(a.name, b.name);
+const colours = lib.colors.filter(c => c.color).sort(byPath);
+const typographies = [...lib.typographies].sort((a, b) => Number(b.fontSize) - Number(a.fontSize));
+const components = [...lib.components].sort(byPath);
+const tokens = new Map();
+for (const set of lib.tokens.sets) if (set.active) for (const t of set.tokens) tokens.set(t.name, t);
+const ofType = (...types) => [...tokens.values()].filter(t => types.includes(t.type)).sort((a, b) => natural(a.name, b.name));
+const colourTokens = ofType("color"), spacing = ofType("spacing", "dimension", "sizing"), radii = ofType("borderRadius");
+const typeTokens = ofType("typography"), shadows = ofType("shadow"), others = ofType("opacity", "borderWidth", "fontSizes", "fontWeights", "fontFamilies", "lineHeight", "letterSpacing", "number");
+const tokenFor = hex => colourTokens.find(t => hexOf(t.resolvedValue) === hex)?.name ?? "";
+const libraryHexes = new Set([...colours.map(c => hexOf(c.color)), ...colourTokens.map(t => hexOf(t.resolvedValue))]);
+const typoSizes = new Set(typographies.map(y => Number(y.fontSize)));
+const name = c => [c.path, c.name].filter(Boolean).join(" / ");
+const size = c => {
+  const main = c.mainInstance?.();
+  return main ? \`\${Math.round(main.width)} × \${Math.round(main.height)}\` : "";
+};
+const variants = c => Object.entries(c.variantProps ?? {}).map(([k, v]) => \`\${k}=\${v}\`).join(", ");
+
+// --- DESIGN.md ---------------------------------------------------------------------
+// Plain where YAML reads it as text (a word first); quoted otherwise ("#3d5afe" would be a comment).
+const yaml = v => (/^[A-Za-z][\\w .()-]*$/.test(String(v)) && !/\\s$/.test(String(v)) ? String(v) : JSON.stringify(String(v)));
+const front = [
+  "---",
+  \`name: \${yaml(TITLE)}\`,
+  \`generated: \${new Date().toISOString().slice(0, 10)}\`,
+  "colors:",
+  ...(colours.length || colourTokens.length ? [...colours.map(c => \`  \${slug(name(c))}: \${yaml(hexOf(c.color))}\`), ...colourTokens.map(t => \`  \${slug(t.name)}: \${yaml(hexOf(t.resolvedValue))}\`)] : ["  {}"]),
+  "typography:",
+  ...(typographies.length ? typographies.map(y => \`  \${slug(name(y))}: { fontFamily: \${yaml(fontName(y))}, fontSize: \${px(y.fontSize)}, fontWeight: \${y.fontWeight}, lineHeight: \${y.lineHeight}\${Number(y.letterSpacing) ? \`, letterSpacing: \${px(y.letterSpacing)}\` : ""} }\`) : ["  {}"]),
+  "spacing:",
+  ...(spacing.length ? spacing.map(t => \`  \${slug(t.name)}: \${px(t.resolvedValue)}\`) : ["  {}"]),
+  "rounded:",
+  ...(radii.length ? radii.map(t => \`  \${slug(t.name)}: \${px(t.resolvedValue)}\`) : ["  {}"]),
+  "components:",
+  ...(components.length ? components.map(c => \`  \${slug(name(c))}: { size: \${yaml(size(c))}, copies: \${copies.get(c.id) ?? 0}\${variants(c) ? \`, variant: \${yaml(variants(c))}\` : ""} }\`) : ["  {}"]),
+  "---",
+].join("\\n");
+
+const loose = [...colourUse].filter(([hex]) => !libraryHexes.has(hex)).sort((a, b) => b[1] - a[1]);
+const looseSizes = [...textSizes].filter(([v]) => !typoSizes.has(v)).sort((a, b) => b[1] - a[1]);
+const md = \`\${front}
+
+# \${TITLE}
+
+## Overview
+
+\${pages.length} \${pages.length === 1 ? "page" : "pages"}: \${boardsPer.map(([n, b, all]) => \`\${n} (\${b} boards, \${all} layers)\`).join(", ")}.
+The library has \${count(colours.length, "colour")}, \${count(typographies.length, "typography", "typographies")} and \${count(components.length, "component")}; the active token sets have \${count(tokens.size, "token")}.
+
+## Colours
+
+\${table(["Name", "Value", "Token", "Used"], colours.map(c => [name(c), \`\\\`\${hexOf(c.color)}\\\`\${c.opacity !== undefined && c.opacity < 1 ? \` at \${Math.round(c.opacity * 100)} %\` : ""}\`, tokenFor(hexOf(c.color)), libUse.get(c.id) ?? 0]))}
+\${colourTokens.length ? \`### Colour tokens\\n\\n\${table(["Token", "Value", "Resolves to"], colourTokens.map(t => [\`\\\`\${t.name}\\\`\`, \`\\\`\${t.value}\\\`\`, \`\\\`\${t.resolvedValue}\\\`\`]))}\` : ""}
+## Typography
+
+\${table(["Name", "Font", "Weight", "Size / line height", "Letter spacing", "Case"], typographies.map(y => [name(y), fontName(y), y.fontWeight, \`\${px(y.fontSize)} / \${y.lineHeight}\`, px(y.letterSpacing || 0), y.textTransform ?? ""]))}
+\${typeTokens.length ? \`### Typography tokens\\n\\n\${table(["Token", "Value"], typeTokens.map(t => [\`\\\`\${t.name}\\\`\`, \`\\\`\${JSON.stringify(t.resolvedValue)}\\\`\`]))}\` : ""}
+## Spacing and radii
+
+\${table(["Token", "Kind", "Value"], [...spacing.map(t => [\`\\\`\${t.name}\\\`\`, t.type, px(t.resolvedValue)]), ...radii.map(t => [\`\\\`\${t.name}\\\`\`, "radius", px(t.resolvedValue)])])}
+\${shadows.length || others.length ? \`### Other tokens\\n\\n\${table(["Token", "Kind", "Value"], [...shadows, ...others].map(t => [\`\\\`\${t.name}\\\`\`, t.type, \`\\\`\${t.resolvedValueString ?? t.value}\\\`\`]))}\` : ""}
+## Components
+
+\${table(["Component", "Size", "Variant", "Copies", "Notes"], components.map(c => [name(c), size(c), variants(c), copies.get(c.id) ?? 0, c.annotation ?? ""]))}
+## In use without a library item or token
+
+\${loose.length ? \`Colours: \${loose.slice(0, 20).map(([hex, n]) => \`\\\`\${hex}\\\` (\${n})\`).join(", ")}\${loose.length > 20 ? \` and \${loose.length - 20} more\` : ""}.\` : "Every colour comes from the library or a token."}
+\${looseSizes.length ? \`Text sizes no typography has: \${looseSizes.map(([v, n]) => \`\${v}px (\${n})\`).join(", ")}.\` : "Every text size has a typography."}
+
+## Using this file
+
+Use the colours, typographies and tokens above by their names; when code and design differ, this file reflects the design as of the date at the top. Values listed under "In use without a library item or token" are not part of the system yet.
+\`;
+
+const win = createWindow({ title: "DESIGN.md", width: 720, height: 640 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    pre { flex: 1; margin: 0; padding: 12px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: transparent; color: inherit; cursor: pointer; }
+    button.main { background: #6911d4; color: #fff; }
+  \`));
+  const pre = el("pre");
+  const status = el("span");
+  w.onmessage = ({ data }) => {
+    pre.textContent = data.md;
+    status.textContent = \`\${data.md.split("\\n").length} lines\`;
+  };
+  const copyButton = el("button", {
+    onclick: async () => {
+      try {
+        await w.window.navigator.clipboard.writeText(pre.textContent);
+      } catch {
+        const area = el("textarea", { style: { position: "fixed", opacity: "0" } }, pre.textContent);
+        w.document.body.append(area);
+        area.select();
+        w.document.execCommand("copy");
+        area.remove();
+      }
+      status.textContent = "Copied.";
+    },
+  }, "Copy");
+  w.document.body.append(pre, el("div", { class: "bottom" }, status, copyButton, el("button", { class: "main", onclick: () => w.send({ save: true }) }, "Save DESIGN.md")));
+});
+win.send({ md });
+win.onmessage = ({ data }) => {
+  if (data.save) download("DESIGN.md", md);
+};
+await win;
+return \`DESIGN.md: \${count(colours.length, "colour")}, \${count(typographies.length, "typography", "typographies")}, \${count(tokens.size, "token")}, \${count(components.length, "component")}\`;
+`;
+
+const colourReplace = `// Replaces colours everywhere at once: every colour the page (or the
+// selection) uses is listed in a window, most used first, with where it
+// is used (fills, strokes, shadows, gradients, coloured words in texts).
+// Give any of them a new colour, or a library colour to link it to, and
+// replace them all in one step: for a new brand colour, a palette that
+// changed, or loose colours that should be the library's. The opacity of
+// each use stays. Copies of components are left alone.
+const WHERE = param("Where", "This page", { choices: ["This page", "The selection"] });
+const LONGEST = 3000;
+
+const roots = WHERE === "The selection" ? selection() : penpot.currentPage.root.children;
+if (roots.length === 0) return WHERE === "The selection" ? "Select the layers to look through." : "This page is empty.";
+const inCopy = s => {
+  for (let p = s; p; p = p.parent) if (isComponentCopy(p)) return true;
+  return false;
+};
+const shapes = roots.flatMap(r => [r, ...penpotUtils.findShapes(() => true, r)]).filter(s => !inCopy(s));
+const key = c => (c ? String(c).toLowerCase() : null);
+
+// Every use of every colour.
+const uses = new Map();
+const note = (hex, use) => {
+  const k = key(hex);
+  if (!k) return;
+  uses.set(k, [...(uses.get(k) ?? []), use]);
+};
+let long = 0;
+for (const s of shapes) {
+  if (s.type === "text" && s.fills === "mixed") {
+    // Coloured words: runs of characters with the same fills.
+    const length = s.characters.length;
+    if (length > LONGEST) {
+      long++;
+      continue;
+    }
+    let start = 0, last = null;
+    for (let i = 0; i <= length; i++) {
+      const here = i < length ? JSON.stringify(s.getRange(i, i + 1).fills) : null;
+      if (here !== last) {
+        if (last !== null) JSON.parse(last).forEach((f, j) => note(f.fillColor, { id: s.id, kind: "words", start, end: i, index: j }));
+        start = i;
+        last = here;
+      }
+    }
+    continue;
+  }
+  if (Array.isArray(s.fills)) {
+    s.fills.forEach((f, i) => {
+      if (f.fillColor) note(f.fillColor, { id: s.id, kind: s.type === "text" ? "text" : "fill", index: i });
+      f.fillColorGradient?.stops.forEach((st, j) => note(st.color, { id: s.id, kind: "gradient", index: i, stop: j }));
+    });
+  }
+  (s.strokes ?? []).forEach((st, i) => note(st.strokeColor, { id: s.id, kind: "stroke", index: i }));
+  (s.shadows ?? []).forEach((sh, i) => note(sh.color?.color, { id: s.id, kind: "shadow", index: i }));
+}
+if (uses.size === 0) return "No colours here.";
+const lib = penpot.library.local;
+const library = lib.colors.filter(c => c.color).map(c => ({ id: c.id, label: [c.path, c.name].filter(Boolean).join(" / "), hex: key(c.color) }))
+  .sort((a, b) => a.label.localeCompare(b.label));
+const WORDS = { fill: "fills", text: "texts", words: "coloured words", stroke: "strokes", shadow: "shadows", gradient: "gradient stops" };
+const rows = [...uses].sort((a, b) => b[1].length - a[1].length).map(([hex, list]) => {
+  const kinds = {};
+  for (const u of list) kinds[u.kind] = (kinds[u.kind] ?? 0) + 1;
+  return { hex, count: list.length, kinds: Object.entries(kinds).map(([k, n]) => \`\${n} \${WORDS[k]}\`).join(", "), library: library.find(c => c.hex === hex)?.label ?? null };
+});
+print(\`\${uses.size} colours in \${shapes.length} layers\${long ? \`; \${long} long texts with coloured words left out\` : ""}\`);
+
+const win = createWindow({ title: \`Replace colours · \${rows.length}\`, width: 520, height: 600 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 6px 10px 10px; }
+    .row { display: grid; grid-template-columns: 26px 1fr 26px 92px; grid-template-rows: auto auto; gap: 2px 8px; align-items: center; padding: 7px 2px; border-bottom: 1px solid #8f9da322; }
+    .chip { width: 24px; height: 24px; border-radius: 5px; border: 1px solid #8f9da366; grid-row: span 2; }
+    .row small { grid-column: 2 / 5; opacity: .7; }
+    .row select { grid-column: 2; font: inherit; min-width: 0; background: transparent; color: inherit; border: 1px solid #8f9da366; border-radius: 4px; padding: 2px 4px; }
+    .row input[type=color] { width: 26px; height: 24px; padding: 0; border: 0; background: none; }
+    .row input[type=text] { font: 12px ui-monospace, monospace; padding: 3px 5px; border: 1px solid #8f9da366; border-radius: 4px; background: transparent; color: inherit; width: 80px; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+  \`));
+  const list = el("div", { class: "list" });
+  const status = el("span");
+  const go = el("button", null, "Replace");
+  const fields = [];
+  const count = () => {
+    const n = fields.filter(f => f.target()).length;
+    go.textContent = n ? \`Replace \${n}\` : "Replace";
+    go.disabled = n === 0;
+  };
+  w.onmessage = ({ data }) => {
+    if (data.done) {
+      status.textContent = data.done;
+      return;
+    }
+    for (const r of data.rows) {
+      const hexInput = el("input", { type: "text", placeholder: "new #hex", "aria-label": \`New colour for \${r.hex}\` });
+      const picker = el("input", { type: "color", value: r.hex, "aria-label": \`Pick a new colour for \${r.hex}\` });
+      const pick = el("select", { "aria-label": \`Library colour for \${r.hex}\` },
+        el("option", { value: "" }, r.library ? \`\${r.hex} · \${r.library}\` : \`\${r.hex} · not in the library\`),
+        ...data.library.map(c => el("option", { value: c.id }, \`→ \${c.label} (\${c.hex})\`)));
+      picker.oninput = () => { hexInput.value = picker.value; pick.value = ""; count(); };
+      hexInput.oninput = () => { pick.value = ""; count(); };
+      pick.onchange = () => { hexInput.value = ""; count(); };
+      const target = () => (pick.value ? { library: pick.value } : /^#?[0-9a-f]{6}$/i.test(hexInput.value.trim()) ? { hex: \`#\${hexInput.value.trim().replace(/^#/, "").toLowerCase()}\` } : null);
+      fields.push({ hex: r.hex, target });
+      list.append(el("div", { class: "row" }, el("div", { class: "chip", style: { background: r.hex } }), pick, picker, hexInput,
+        el("small", null, \`\${r.count} \${r.count === 1 ? "use" : "uses"}: \${r.kinds}\`)));
+    }
+    count();
+    status.textContent = "Pick a new colour or a library colour.";
+  };
+  go.onclick = () => w.send({ replace: fields.map(f => ({ hex: f.hex, to: f.target() })).filter(f => f.to) });
+  w.document.body.append(list, el("div", { class: "bottom" }, status, go));
+});
+win.send({ rows, library });
+
+win.onmessage = ({ data }) => {
+  if (!data.replace) return;
+  // What each old colour becomes: a hex, or a library colour (linked).
+  const to = new Map(data.replace.map(r => [r.hex, r.to.library ? { lib: lib.colors.find(c => c.id === r.to.library) } : { hex: r.to.hex }]));
+  // Without keys that have no value: Penpot takes those as wrong.
+  const clean = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
+  const fillFor = (t, opacity) => clean(t.lib ? { ...t.lib.asFill(), fillOpacity: opacity ?? 1 } : { fillColor: t.hex, fillOpacity: opacity ?? 1 });
+  const hexOf = t => (t.lib ? t.lib.color : t.hex);
+  const byShape = new Map();
+  for (const [hex, list] of uses) {
+    if (!to.has(hex)) continue;
+    for (const u of list) byShape.set(u.id, [...(byShape.get(u.id) ?? []), { ...u, target: to.get(hex) }]);
+  }
+  let changed = 0, tokensLost = 0;
+  const failed = [];
+  for (const [id, list] of byShape) {
+    const s = penpot.currentPage.getShapeById(id);
+    if (!s) continue;
+    try {
+      if (list.some(u => ["fill", "text", "gradient"].includes(u.kind)) && s.tokens?.fill) tokensLost++;
+      // Fills and gradient stops.
+      if (list.some(u => ["fill", "text", "gradient"].includes(u.kind))) {
+        s.fills = s.fills.map((f, i) => {
+          const mine = list.filter(u => u.index === i && ["fill", "text", "gradient"].includes(u.kind));
+          if (mine.length === 0) return f;
+          const plain = mine.find(u => u.kind !== "gradient");
+          if (plain) return fillFor(plain.target, f.fillOpacity);
+          const stops = f.fillColorGradient.stops.map((st, j) => {
+            const u = mine.find(x => x.stop === j);
+            return u ? { ...st, color: hexOf(u.target) } : st;
+          });
+          return { fillOpacity: f.fillOpacity, fillColorGradient: { ...f.fillColorGradient, stops } };
+        });
+      }
+      const strokes = list.filter(u => u.kind === "stroke");
+      if (strokes.length) {
+        s.strokes = s.strokes.map((st, i) => {
+          const u = strokes.find(x => x.index === i);
+          if (!u) return st;
+          const { strokeColorRefId, strokeColorRefFile, ...rest } = st;
+          if (!u.target.lib) return clean({ ...rest, strokeColor: u.target.hex });
+          const linked = u.target.lib.asStroke();
+          return clean({ ...rest, strokeColor: linked.strokeColor, strokeColorRefId: linked.strokeColorRefId, strokeColorRefFile: linked.strokeColorRefFile });
+        });
+      }
+      const shadows = list.filter(u => u.kind === "shadow");
+      if (shadows.length) {
+        s.shadows = s.shadows.map((sh, i) => {
+          const u = shadows.find(x => x.index === i);
+          return u ? clean({ ...sh, color: { color: hexOf(u.target), opacity: sh.color?.opacity ?? 1 } }) : sh;
+        });
+      }
+      // Coloured words, run by run.
+      for (const u of list.filter(x => x.kind === "words")) {
+        const range = s.getRange(u.start, u.end);
+        const fills = range.fills;
+        if (Array.isArray(fills)) range.fills = fills.map((f, i) => (i === u.index ? fillFor(u.target, f.fillOpacity) : f));
+      }
+      changed++;
+    } catch (e) {
+      failed.push(\`\${s.name}: \${e.message}\`);
+    }
+  }
+  if (failed.length) print(\`Not changed:\\n\${failed.join("\\n")}\`);
+  if (tokensLost) print(\`\${tokensLost} layers had a colour token on their fill; it is replaced by the new colour.\`);
+  const done = \`\${data.replace.length} colours replaced in \${changed} layers.\`;
+  print(done);
+  win.send({ done });
+};
+await win;
+return \`\${uses.size} colours\`;
+`;
+
+const pasteStyle = `// Gives layers the style of another: select the layer to copy from first,
+// then the others (shift-click), and run. Ticked in the settings is what
+// comes along: fill (a text's colour), stroke, corners, shadows and blur,
+// opacity, the text style, the flex layout, the size. Tokens applied to
+// those come along as tokens. The style is kept: with one layer selected
+// it is pasted onto that one, or copied from it ("With one layer").
+const FILL = param("Fill", true);
+const STROKE = param("Stroke", true);
+const RADIUS = param("Corner radius", true);
+const SHADOW = param("Shadows and blur", true);
+const OPACITY = param("Opacity and blend mode", true);
+const TEXT = param("Text style", true);
+const LAYOUT = param("Flex layout (direction, gaps, padding)", true);
+const SIZE = param("Size", false);
+const ONE = param("With one layer", "Paste the last style onto it", { choices: ["Paste the last style onto it", "Copy its style"] });
+
+const chosen = selection();
+if (chosen.length === 0) return "Select the layer to copy from first, then the layers to give its style (shift-click).";
+
+const TEXT_PROPS = ["fontSize", "lineHeight", "letterSpacing", "textTransform", "textDecoration", "align"];
+const CORNERS = ["borderRadiusTopLeft", "borderRadiusTopRight", "borderRadiusBottomRight", "borderRadiusBottomLeft"];
+const LAYOUT_PROPS = ["dir", "wrap", "rowGap", "columnGap", "alignItems", "justifyContent", "topPadding", "rightPadding", "bottomPadding", "leftPadding", "horizontalSizing", "verticalSizing"];
+const read = s => ({
+  name: s.name,
+  type: s.type,
+  fills: Array.isArray(s.fills) ? s.fills : null,
+  strokes: s.strokes ?? [],
+  corners: CORNERS.every(k => typeof s[k] === "number") ? CORNERS.map(k => s[k]) : null,
+  shadows: s.shadows ?? [],
+  blur: s.blur ?? null,
+  opacity: s.opacity ?? 1,
+  blendMode: s.blendMode ?? "normal",
+  text: s.type === "text" ? { fontId: s.fontId, fontWeight: s.fontWeight, fontStyle: s.fontStyle, ...Object.fromEntries(TEXT_PROPS.map(k => [k, s[k]])) } : null,
+  layout: s.flex ? Object.fromEntries(LAYOUT_PROPS.map(k => [k, s.flex[k]])) : null,
+  size: [s.width, s.height],
+  tokens: { ...(s.tokens ?? {}) },
+});
+
+let style, targets;
+if (chosen.length === 1 && ONE === "Copy its style") {
+  storage.pasteStyle = read(chosen[0]);
+  return \`Copied the style of "\${chosen[0].name}". Select the layers to give it, and run again.\`;
+}
+if (chosen.length === 1) {
+  style = storage.pasteStyle;
+  if (!style) return \`No style copied yet: select the layer to copy from together with "\${chosen[0].name}" (that one first), or set "With one layer" to copy.\`;
+  targets = chosen;
+} else {
+  style = read(chosen[0]);
+  storage.pasteStyle = style;
+  targets = chosen.slice(1);
+}
+
+// Which token properties belong to which setting.
+const group = prop => {
+  if (prop === "fill") return FILL;
+  if (/^stroke/.test(prop)) return STROKE;
+  if (/^borderRadius/.test(prop)) return RADIUS;
+  if (prop === "shadow") return SHADOW;
+  if (prop === "opacity") return OPACITY;
+  if (/^(font|letterSpacing|lineHeight|textCase|textDecoration|typography)/.test(prop)) return TEXT;
+  if (/^(padding|rowGap|columnGap|gap)/.test(prop)) return LAYOUT;
+  if (/^(width|height|sizing|min|max)/i.test(prop)) return SIZE;
+  return false;
+};
+const tokens = new Map();
+for (const set of penpot.library.local.tokens.sets) if (set.active) for (const t of set.tokens) tokens.set(t.name, t);
+
+let done = 0;
+const failed = [];
+for (const t of targets) {
+  try {
+    if (FILL && style.fills) t.fills = style.fills;
+    if (STROKE) t.strokes = style.strokes;
+    if (RADIUS && style.corners && ["rectangle", "board"].includes(t.type)) CORNERS.forEach((k, i) => { t[k] = style.corners[i]; });
+    if (SHADOW) {
+      t.shadows = style.shadows;
+      if (style.blur) t.blur = style.blur;
+    }
+    if (OPACITY) {
+      t.opacity = style.opacity;
+      t.blendMode = style.blendMode;
+    }
+    if (TEXT && style.text && t.type === "text") {
+      const font = style.text.fontId !== "mixed" ? penpot.fonts.findById(style.text.fontId) : null;
+      if (font) font.applyToText(t, font.variants.find(v => v.fontWeight === style.text.fontWeight && v.fontStyle === (style.text.fontStyle || "normal")) ?? font.variants[0]);
+      for (const k of TEXT_PROPS) if (style.text[k] && style.text[k] !== "mixed") t[k] = style.text[k];
+    }
+    if (LAYOUT && style.layout && t.type === "board") {
+      const flex = t.flex ?? t.addFlexLayout();
+      for (const k of LAYOUT_PROPS) if (style.layout[k] !== undefined) flex[k] = style.layout[k];
+    }
+    if (SIZE) t.resize(style.size[0], style.size[1]);
+    // Tokens last, so the values stay linked to them.
+    for (const [prop, name] of Object.entries(style.tokens)) {
+      if (group(prop) && tokens.has(name)) tokens.get(name).applyToShapes([t], [prop]);
+    }
+    done++;
+  } catch (e) {
+    failed.push(\`\${t.name}: \${e.message}\`);
+  }
+}
+if (failed.length) print(\`Not changed:\\n\${failed.join("\\n")}\`);
+// What came along, of what the source has.
+const what = [FILL && style.fills && "fill", STROKE && "stroke", RADIUS && style.corners && "corners", SHADOW && "shadows", OPACITY && "opacity",
+  TEXT && style.text && "text style", LAYOUT && style.layout && "layout", SIZE && "size"].filter(Boolean);
+return \`The style of "\${style.name}" (\${what.join(", ")}) on \${done} \${done === 1 ? "layer" : "layers"}\`;
+`;
+
+const markdownImport = `// Turns Markdown into text layers: paste it (or choose an .md file) and
+// headings, paragraphs, lists, quotes, code blocks and rules become a
+// board of texts in a flex layout, with **bold**, *italic*, \`code\` and
+// [links](…) kept inside the lines. Library typographies named like
+// "Heading 1", "H2", "Body" or "Code" are used where there are some;
+// otherwise a plain set of sizes.
+const WIDTH = param("Width (px)", 720, { min: 240, max: 2000, step: 10 });
+
+const SAMPLE = \`# Release notes
+
+Script Console **1.4** brings *seven* new examples and a faster editor.
+
+## What's new
+
+- Turn HTML into layers, or a board into \\\`HTML\\\`, CSS and React
+- Draw the prototype as a [flow map](https://penpot.app)
+- Try font pairs on your own words
+
+> Every example is a script you can read, change and keep.
+
+\\\`\\\`\\\`
+penpot.selection.forEach(s => s.opacity = 0.5);
+\\\`\\\`\\\`
+
+---
+
+Questions? Write in the forum.\`;
+
+const win = createWindow({ title: "Markdown to layers", width: 560, height: 520 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    textarea { flex: 1; margin: 10px; padding: 8px; font: 12px/1.5 ui-monospace, Menlo, monospace; border: 1px solid #8f9da366; border-radius: 6px; background: transparent; color: inherit; resize: none; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: transparent; color: inherit; cursor: pointer; }
+    button.main { background: #6911d4; color: #fff; }
+  \`));
+  const area = el("textarea", { "aria-label": "Markdown", spellcheck: "false" });
+  const input = el("input", { type: "file", accept: ".md,.markdown,.txt", style: { display: "none" } });
+  input.onchange = async () => {
+    if (input.files[0]) area.value = await input.files[0].text();
+  };
+  w.onmessage = ({ data }) => { area.value = data.sample; };
+  w.document.body.append(area, el("div", { class: "bottom" }, el("span", null, "Paste Markdown, or choose a file."), input,
+    el("button", { onclick: () => input.click() }, "Choose a file…"),
+    el("button", { class: "main", onclick: () => w.send({ md: area.value }) }, "Make layers")));
+});
+win.send({ sample: SAMPLE });
+const md = (await win.recv().catch(() => null))?.md;
+win.close();
+if (!md || !md.trim()) return "Nothing to make.";
+
+// --- blocks ---------------------------------------------------------------------
+const blocks = [];
+const lines = md.replace(/\\r\\n?/g, "\\n").split("\\n");
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  if (/^\`\`\`/.test(line)) {
+    const code = [];
+    for (i++; i < lines.length && !/^\`\`\`/.test(lines[i]); i++) code.push(lines[i]);
+    blocks.push({ kind: "code", text: code.join("\\n") });
+  } else if (/^\\s*(---|\\*\\*\\*|___)\\s*$/.test(line)) blocks.push({ kind: "hr" });
+  else if (/^#{1,6}\\s/.test(line)) blocks.push({ kind: \`h\${line.match(/^#+/)[0].length}\`, text: line.replace(/^#+\\s*/, "").replace(/\\s*#+\\s*$/, "") });
+  else if (/^\\s*([-*+]|\\d+[.)])\\s+/.test(line)) {
+    const items = [];
+    for (; i < lines.length && /^\\s*([-*+]|\\d+[.)])\\s+/.test(lines[i]); i++) items.push(lines[i]);
+    i--;
+    blocks.push({ kind: "list", items: items.map((item, n) => ({ mark: /^\\s*\\d/.test(item) ? \`\${n + 1}.\` : "•", text: item.replace(/^\\s*([-*+]|\\d+[.)])\\s+/, "") })) });
+  } else if (/^>\\s?/.test(line)) {
+    const quote = [];
+    for (; i < lines.length && /^>\\s?/.test(lines[i]); i++) quote.push(lines[i].replace(/^>\\s?/, ""));
+    i--;
+    blocks.push({ kind: "quote", text: quote.join(" ") });
+  } else if (line.trim()) {
+    const para = [];
+    for (; i < lines.length && lines[i].trim() && !/^(#{1,6}\\s|\`\`\`|>|\\s*([-*+]|\\d+[.)])\\s)/.test(lines[i]); i++) para.push(lines[i].trim());
+    i--;
+    blocks.push({ kind: "p", text: para.join(" ") });
+  }
+}
+
+// --- inline: **bold**, *italic*, \`code\`, [links](url) --------------------------------
+const INLINE = /\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*\\s][^*]*)\\*|_([^_\\s][^_]*)_|\`([^\`]+)\`|\\[([^\\]]+)\\]\\(([^)\\s]+)\\)/g;
+function inline(source, offset = 0) {
+  let text = "", last = 0;
+  const marks = [];
+  for (const m of source.matchAll(INLINE)) {
+    text += source.slice(last, m.index);
+    const [, b1, b2, i1, i2, code, label] = m;
+    const inner = b1 ?? b2 ?? i1 ?? i2 ?? code ?? label;
+    const kind = b1 || b2 ? "bold" : i1 || i2 ? "italic" : code ? "code" : "link";
+    marks.push({ kind, start: offset + text.length, end: offset + text.length + inner.length });
+    text += inner;
+    last = m.index + m[0].length;
+  }
+  return { text: text + source.slice(last), marks };
+}
+
+// --- styles: library typographies by name, else defaults -------------------------------
+const typo = (...names) => penpot.library.local.typographies.find(y => names.includes(y.name.trim().toLowerCase()));
+const STYLES = {
+  h1: { names: ["h1", "heading 1", "display", "title"], size: 36, weight: "700", line: 1.2 },
+  h2: { names: ["h2", "heading 2", "heading"], size: 28, weight: "700", line: 1.25 },
+  h3: { names: ["h3", "heading 3", "subheading"], size: 22, weight: "600", line: 1.3 },
+  h4: { names: ["h4", "heading 4"], size: 18, weight: "600", line: 1.35 },
+  h5: { names: ["h5", "heading 5"], size: 16, weight: "600", line: 1.4 },
+  h6: { names: ["h6", "heading 6"], size: 14, weight: "600", line: 1.4 },
+  p: { names: ["body", "paragraph", "text", "p"], size: 16, weight: "400", line: 1.6 },
+  quote: { names: ["quote", "body"], size: 18, weight: "400", line: 1.6, colour: "#495057" },
+  code: { names: ["code", "mono"], size: 14, weight: "400", line: 1.5, mono: true },
+};
+const MONO = ["Source Code Pro", "Roboto Mono", "JetBrains Mono", "IBM Plex Mono"].map(n => penpot.fonts.all.find(f => f.name === n)).find(Boolean);
+const variant = (font, weight, italic) => font.variants.filter(v => v.fontStyle === (italic ? "italic" : "normal")).concat(font.variants)
+  .sort((a, b) => Math.abs(Number(a.fontWeight) - Number(weight)) - Math.abs(Number(b.fontWeight) - Number(weight)))[0];
+const FILL = new Set();
+function text(chars, style, marks = []) {
+  const t = Text(chars || " ", { name: (chars || "text").slice(0, 40) });
+  const y = typo(...STYLES[style].names);
+  if (y) y.applyToText(t);
+  else {
+    const s = STYLES[style];
+    const font = s.mono && MONO ? MONO : penpot.fonts.findById(t.fontId);
+    if (font) font.applyToText(t, variant(font, s.weight, false));
+    t.fontSize = String(s.size);
+    t.lineHeight = String(s.line);
+    t.fills = [fill(s.colour ?? "#212529")];
+  }
+  // Bold, italic, code and links inside the line.
+  const base = penpot.fonts.findById(t.fontId);
+  for (const m of marks) {
+    const range = t.getRange(m.start, m.end);
+    if (m.kind === "bold" && base) base.applyToRange(range, variant(base, "700", false));
+    if (m.kind === "italic" && base) base.applyToRange(range, variant(base, t.fontWeight, true));
+    if (m.kind === "code" && MONO) MONO.applyToRange(range, variant(MONO, "400", false));
+    if (m.kind === "link") {
+      range.fills = [fill("#3d5afe")];
+      range.textDecoration = "underline";
+    }
+  }
+  t.growType = "auto-height";
+  FILL.add(t.id);
+  return t;
+}
+function box(name, dir, { gap = 0, pad = [0, 0, 0, 0], width = 0, background = null } = {}) {
+  const b = Board({ name, width: width || 100, height: 100, fills: background ? [fill(background)] : [] });
+  const l = b.addFlexLayout();
+  Object.assign(l, { dir, rowGap: gap, columnGap: gap, topPadding: pad[0], rightPadding: pad[1], bottomPadding: pad[2], leftPadding: pad[3], alignItems: "start", horizontalSizing: width ? "fix" : "auto", verticalSizing: "auto" });
+  return b;
+}
+const put = (parent, ...shapes) => {
+  for (const s of shapes) {
+    parent.flex.appendChild(s);
+    if (FILL.has(s.id)) s.layoutChild.horizontalSizing = "fill";
+  }
+  return parent;
+};
+
+// --- the board, right of everything on the page ------------------------------------------
+const onPage = penpot.currentPage.root.children;
+const X = onPage.length ? Math.round(Math.max(...onPage.map(s => s.x + s.width)) + 200) : 0;
+const Y = onPage.length ? Math.round(Math.min(...onPage.map(s => s.y))) : 0;
+const title = blocks.find(b => /^h\\d$/.test(b.kind))?.text.replace(INLINE, "$1$2$3$4$5$6") ?? "Markdown";
+const page = box(\`Markdown · \${title.slice(0, 40)}\`, "column", { gap: 14, pad: [48, 48, 48, 48], width: WIDTH, background: "#ffffff" });
+let rested = Date.now();
+for (const b of blocks) {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+  if (b.kind === "hr") {
+    const rule = Rectangle({ name: "rule", width: 100, height: 1, fills: [fill("#dee2e6")] });
+    FILL.add(rule.id);
+    put(page, rule);
+  } else if (b.kind === "code") {
+    const block = box("code", "column", { pad: [16, 16, 16, 16], background: "#f1f3f5" });
+    block.borderRadius = 8;
+    FILL.add(block.id);
+    put(page, put(block, text(b.text, "code")));
+  } else if (b.kind === "quote") {
+    // A bar on the left, as tall as the quote, then its text.
+    const { text: chars, marks } = inline(b.text);
+    const block = box("quote", "row", { gap: 14, pad: [2, 0, 2, 0] });
+    FILL.add(block.id);
+    const bar = Rectangle({ name: "bar", width: 3, height: 20, fills: [fill("#ced4da")] });
+    const words = text(chars, "quote", marks);
+    put(page, put(block, bar, words));
+    // The text sets the height; the bar fills it.
+    words.layoutChild.verticalSizing = "auto";
+    bar.layoutChild.verticalSizing = "fill";
+  } else if (b.kind === "list") {
+    // One text, an item a line, after its bullet or number.
+    let chars = "";
+    const marks = [];
+    b.items.forEach((item, n) => {
+      const prefix = \`\${item.mark}  \`;
+      const parsed = inline(item.text, chars.length + prefix.length);
+      chars += prefix + parsed.text + (n < b.items.length - 1 ? "\\n" : "");
+      marks.push(...parsed.marks);
+    });
+    put(page, text(chars, "p", marks));
+  } else {
+    const { text: chars, marks } = inline(b.text);
+    put(page, text(chars, b.kind, marks));
+  }
+}
+page.x = X;
+page.y = Y;
+viewport.focus(page);
+return \`\${blocks.length} blocks from Markdown in "\${page.name}"\`;
+`;
+
+const safeAreas = `// Puts a phone's or tablet's system parts over the selected boards (or
+// every board on the page of a known size): the status bar with the time,
+// the notch or Dynamic Island, the home indicator or Android's gesture
+// bar, and, if you like, the areas outside the safe area tinted. They are
+// a locked group on top of each board; running it again replaces them,
+// or takes them off ("Remove them"). The device comes from the board's
+// size (portrait); unknown sizes get the fallback you choose.
+const TINT = param("Tint the unsafe areas", true);
+const CONTENT = param("Status bar content (time, battery)", true);
+const STYLE = param("Indicators", "Dark", { choices: ["Dark", "Light"] });
+const FALLBACK = param("For other sizes", "Leave them", { choices: ["Leave them", "iPhone with Dynamic Island", "iPhone with notch", "Android"] });
+const REMOVE = param("Remove them", false);
+const KEY = "safe-areas";
+
+// Portrait sizes: [width, height, kind, status bar, bottom inset].
+const DEVICES = [
+  [375, 667, "home button", 20, 0], [414, 736, "home button", 20, 0],
+  [375, 812, "notch", 44, 34], [414, 896, "notch", 48, 34], [390, 844, "notch", 47, 34], [428, 926, "notch", 47, 34],
+  [393, 852, "island", 59, 34], [430, 932, "island", 59, 34], [402, 874, "island", 62, 34], [440, 956, "island", 62, 34],
+  [360, 640, "android", 24, 24], [360, 800, "android", 24, 24], [384, 854, "android", 24, 24], [393, 873, "android", 24, 24],
+  [412, 915, "android", 24, 24], [411, 914, "android", 24, 24], [412, 892, "android", 24, 24], [360, 780, "android", 24, 24],
+  [744, 1133, "tablet", 24, 20], [768, 1024, "tablet button", 20, 0], [810, 1080, "tablet button", 20, 0], [820, 1180, "tablet", 24, 20],
+  [834, 1194, "tablet", 24, 20], [1024, 1366, "tablet", 24, 20],
+];
+const FALLBACKS = { "iPhone with Dynamic Island": ["island", 59, 34], "iPhone with notch": ["notch", 47, 34], Android: ["android", 24, 24] };
+
+const chosen = selection().filter(s => s.type === "board");
+const boards = chosen.length ? chosen : penpot.currentPage.root.children.filter(s => s.type === "board");
+const ink = STYLE === "Dark" ? "#000000" : "#ffffff";
+const made = [], skipped = [];
+for (const board of boards) {
+  for (const old of board.children.filter(s => s.getPluginData(KEY))) old.remove();
+  if (REMOVE) continue;
+  const W = Math.round(board.width), H = Math.round(board.height);
+  const known = DEVICES.find(d => d[0] === W && d[1] === H);
+  const spec = known ? known.slice(2) : FALLBACKS[FALLBACK];
+  if (!spec) {
+    skipped.push(\`\${board.name} (\${W} × \${H})\`);
+    continue;
+  }
+  const [kind, status, bottom] = spec;
+  const X = board.x, Y = board.y;
+  const parts = [];
+  const shape = (s, name) => (s.name = name, parts.push(s), s);
+  if (TINT) {
+    shape(Rectangle({ x: X, y: Y, width: W, height: status, fills: [fill("#fa5252", 0.12)] }), "unsafe · top");
+    if (bottom) shape(Rectangle({ x: X, y: Y + H - bottom, width: W, height: bottom, fills: [fill("#fa5252", 0.12)] }), "unsafe · bottom");
+  }
+  if (kind === "island") shape(Rectangle({ x: X + (W - 125) / 2, y: Y + 11, width: 125, height: 37, fills: [fill("#000000")], borderRadius: 18.5 }), "Dynamic Island");
+  if (kind === "notch") {
+    const n = penpot.createPath();
+    const nw = 162, nh = 32, nx = X + (W - nw) / 2;
+    n.d = \`M\${nx - 6},\${Y} C\${nx},\${Y} \${nx},\${Y + 2} \${nx},\${Y + 6} L\${nx},\${Y + nh - 12} C\${nx},\${Y + nh} \${nx + 8},\${Y + nh} \${nx + 20},\${Y + nh} L\${nx + nw - 20},\${Y + nh} C\${nx + nw - 8},\${Y + nh} \${nx + nw},\${Y + nh} \${nx + nw},\${Y + nh - 12} L\${nx + nw},\${Y + 6} C\${nx + nw},\${Y + 2} \${nx + nw},\${Y} \${nx + nw + 6},\${Y} Z\`;
+    n.fills = [fill("#000000")];
+    n.strokes = [];
+    shape(n, "notch");
+  }
+  if (CONTENT) {
+    // The time on the left, a battery on the right, in the middle of the bar.
+    const android = kind === "android";
+    const size = android ? 14 : 17;
+    const middle = Y + (kind === "island" ? 11 + 37 / 2 : status / 2);
+    const time = Text(android ? "12:30" : "9:41", { x: X + (android ? 16 : kind === "home button" || kind.startsWith("tablet") ? 8 : Math.round(W * 0.14)), y: Math.round(middle - size * 0.62), fontSize: String(size), fontWeight: "600" });
+    time.fills = [fill(ink)];
+    shape(time, "time");
+    const bx = X + W - (android ? 16 : Math.round(W * 0.1)) - 25;
+    const battery = Rectangle({ x: bx, y: Math.round(middle - 6), width: 25, height: 12, fills: [], borderRadius: 3.5 });
+    battery.strokes = [{ strokeColor: ink, strokeOpacity: 0.4, strokeWidth: 1, strokeAlignment: "inner" }];
+    shape(battery, "battery");
+    shape(Rectangle({ x: bx + 2, y: Math.round(middle - 4), width: 18, height: 8, fills: [fill(ink)], borderRadius: 2 }), "battery level");
+  }
+  if (kind === "android") shape(Rectangle({ x: X + (W - 108) / 2, y: Y + H - 14, width: 108, height: 4, fills: [fill(ink, 0.8)], borderRadius: 2 }), "gesture bar");
+  else if (bottom) {
+    const width = kind.startsWith("tablet") ? 315 : 134;
+    shape(Rectangle({ x: X + (W - width) / 2, y: Y + H - 13, width, height: 5, fills: [fill(ink)], borderRadius: 2.5 }), "home indicator");
+  }
+  const group = Group({ name: "Safe areas" }, ...parts);
+  board.appendChild(group);
+  group.setPluginData(KEY, kind);
+  group.blocked = true;
+  made.push(\`\${board.name} (\${kind})\`);
+}
+if (skipped.length) print(\`No device of this size (left alone): \${skipped.join(", ")}\`);
+if (REMOVE) return \`Taken off \${boards.length} \${boards.length === 1 ? "board" : "boards"}.\`;
+return made.length ? \`Safe areas on \${made.join(", ")}\` : "No board of a known device size: select boards, or choose a device for other sizes.";
 `;
 
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
@@ -5659,6 +6585,871 @@ rect.setPluginData(KEY, board.id);
 viewport.focus([board, rect]);
 if (SAVE) download(\`\${board.name} mockup.png\`, picture);
 return \`\${device === "None" ? "A picture" : \`A \${device.toLowerCase()}\`} of "\${board.name}", \${W} × \${H}\${SAVE ? ", saved" : ""}\`;
+`;
+
+const imageEffects = `// Print effects for the selected layer as a picture: halftone (dots that
+// grow with the dark, as in newspapers; in ink or in the picture's own
+// colours), dithering (black and white, or a few colours, with
+// Floyd–Steinberg error diffusion) and ASCII art (a text layer of
+// characters in a monospace font, on a board). The result goes next to
+// the layer.
+const EFFECT = param("Effect", "Halftone", { choices: ["Halftone", "Dither: black and white", "Dither: few colours", "ASCII art"] });
+const CELL = param("Dot or character size (px)", 8, { min: 2, max: 64, step: 1 });
+const COLOURED = param("Halftone in the picture's colours", false);
+const LEVELS = param("Colour levels (few colours)", 4, { min: 2, max: 8, step: 1 });
+const INK = param("Ink", "#111111");
+const PAPER = param("Paper", "#ffffff");
+
+const layer = selection(0);
+if (!layer) return "Select a picture (or any layer) first.";
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.replace(/^#?/, "#").slice(i, i + 2), 16) || 0);
+
+if (EFFECT === "Halftone") {
+  return await editImage(layer, async (image, { cell, coloured, ink, paper }) => {
+    const { width, height, data } = image;
+    const canvas = new OffscreenCanvas(width, height), g = canvas.getContext("2d");
+    g.fillStyle = \`rgb(\${paper})\`;
+    g.fillRect(0, 0, width, height);
+    // A dot per cell, its area as dark as the cell, on a grid turned 45°.
+    const step = cell * 2;
+    const angle = Math.PI / 4, cos = Math.cos(angle), sin = Math.sin(angle);
+    const reach = Math.hypot(width, height);
+    for (let v = -reach; v < reach; v += step) {
+      for (let u = -reach; u < reach; u += step) {
+        const x = width / 2 + u * cos - v * sin, y = height / 2 + u * sin + v * cos;
+        if (x < -step || y < -step || x > width + step || y > height + step) continue;
+        const px = Math.min(width - 1, Math.max(0, Math.round(x))), py = Math.min(height - 1, Math.max(0, Math.round(y)));
+        const i = (py * width + px) * 4;
+        const alpha = data[i + 3] / 255;
+        const light = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+        const dark = (1 - light) * alpha;
+        if (dark < 0.02) continue;
+        g.fillStyle = coloured ? \`rgb(\${data[i]},\${data[i + 1]},\${data[i + 2]})\` : \`rgb(\${ink})\`;
+        g.beginPath();
+        g.arc(x, y, (step / 2) * Math.sqrt(coloured ? Math.max(dark, 0.35) : dark) * 1.15, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    return g.getImageData(0, 0, width, height);
+  }, { options: { cell: CELL * 2, coloured: COLOURED, ink: rgb(INK).join(","), paper: rgb(PAPER).join(",") }, name: \`\${layer.name} (halftone)\` });
+}
+
+if (EFFECT !== "ASCII art") {
+  // Dithering at the size of the dots: each pixel one "dot".
+  return await editImage(layer, (image, { levels, mono, ink, paper }) => {
+    const { width, height, data } = image;
+    const work = new Float32Array(width * height * 3);
+    for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
+      const a = data[i + 3] / 255;
+      for (let k = 0; k < 3; k++) work[j + k] = data[i + k] * a + 255 * (1 - a);
+    }
+    const step = 255 / (levels - 1);
+    const spread = (x, y, err, f) => {
+      if (x < 0 || x >= width || y >= height) return;
+      const j = (y * width + x) * 3;
+      for (let k = 0; k < 3; k++) work[j + k] += err[k] * f;
+    };
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const j = (y * width + x) * 3, i = (y * width + x) * 4;
+        let out;
+        if (mono) {
+          const light = 0.2126 * work[j] + 0.7152 * work[j + 1] + 0.0722 * work[j + 2];
+          const on = light < 128;
+          out = on ? ink : paper;
+          const err = [light - (on ? 0 : 255), light - (on ? 0 : 255), light - (on ? 0 : 255)];
+          spread(x + 1, y, err, 7 / 16); spread(x - 1, y + 1, err, 3 / 16); spread(x, y + 1, err, 5 / 16); spread(x + 1, y + 1, err, 1 / 16);
+        } else {
+          out = [0, 1, 2].map(k => Math.max(0, Math.min(255, Math.round(work[j + k] / step) * step)));
+          const err = [0, 1, 2].map(k => work[j + k] - out[k]);
+          spread(x + 1, y, err, 7 / 16); spread(x - 1, y + 1, err, 3 / 16); spread(x, y + 1, err, 5 / 16); spread(x + 1, y + 1, err, 1 / 16);
+        }
+        data[i] = out[0]; data[i + 1] = out[1]; data[i + 2] = out[2]; data[i + 3] = 255;
+      }
+    }
+  }, { options: { levels: LEVELS, mono: EFFECT === "Dither: black and white", ink: rgb(INK), paper: rgb(PAPER) }, scale: 2 / Math.max(1, CELL / 2), name: \`\${layer.name} (dithered)\` });
+}
+
+// ASCII art: the picture's lightness, a character per cell, in a text layer.
+let png;
+for (let tries = 0; !png; tries++) {
+  try {
+    png = await layer.export({ type: "png", scale: 1 });
+  } catch (e) {
+    if (tries >= 4) throw e;
+    await sleep(1500);
+  }
+}
+const columns = Math.max(4, Math.round(layer.width / (CELL * 0.6))), rows = Math.max(2, Math.round(layer.height / CELL));
+const w = createWorker(w => {
+  w.onrequest = async ({ data: { png, columns, rows } }) => {
+    const bitmap = await createImageBitmap(new Blob([png], { type: "image/png" }));
+    const g = new OffscreenCanvas(columns, rows).getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, columns, rows);
+    g.drawImage(bitmap, 0, 0, columns, rows);
+    const px = g.getImageData(0, 0, columns, rows).data;
+    const RAMP = " .:-=+*#%@";
+    const lines = [];
+    for (let y = 0; y < rows; y++) {
+      let line = "";
+      for (let x = 0; x < columns; x++) {
+        const i = (y * columns + x) * 4;
+        const light = (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+        line += RAMP[Math.min(RAMP.length - 1, Math.floor((1 - light) * RAMP.length))];
+      }
+      lines.push(line.replace(/\\s+$/, ""));
+    }
+    return lines.join("\\n");
+  };
+});
+const art = await w.request({ png, columns, rows });
+w.terminate();
+const mono = ["Source Code Pro", "Roboto Mono", "JetBrains Mono", "IBM Plex Mono", "Space Mono"].map(n => penpot.fonts.all.find(f => f.name === n)).find(Boolean);
+const board = Board({ name: \`\${layer.name} (ASCII)\`, x: Math.round(layer.x + layer.width + 40), y: Math.round(layer.y), width: Math.round(layer.width), height: Math.round(layer.height), fills: [fill(PAPER)] });
+const text = Text(art, { name: "ASCII art", x: board.x, y: board.y });
+if (mono) mono.applyToText(text, mono.variants.find(v => v.fontWeight === "400" && v.fontStyle === "normal") ?? mono.variants[0]);
+text.fontSize = String(CELL);
+text.lineHeight = "1";
+text.fills = [fill(INK)];
+board.appendChild(text);
+viewport.focus([layer, board]);
+print(art);
+return \`ASCII art of "\${layer.name}": \${columns} × \${rows} characters\${mono ? \` in \${mono.name}\` : ""}\`;
+`;
+
+const iconGrid = `// Lays out boards to draw icons in, on keylines: for each name an empty
+// board to draw in, on top of a locked board with the keylines (the
+// circle, square, upright and wide rectangles, the live area inside its
+// padding, centre lines and diagonals) and a one-pixel grid. The icon
+// boards hold only what you draw, so "Icons for code" exports them as they
+// are. Running it again keeps the boards something was drawn in.
+const NAMES = param("Icon names", "home, search, settings, user, heart, star, bell, mail");
+const SIZE = param("Size (px)", "24", { choices: ["16", "20", "24", "32", "48"] });
+const COLUMNS = param("Columns", 8, { min: 1, max: 30, step: 1 });
+const KEY = "icon-grid";
+
+const size = Number(SIZE), k = size / 24;
+const names = [...new Set(NAMES.split(/[,\\n]/).map(n => n.trim()).filter(Boolean))];
+if (names.length === 0) return "Write the names of the icons to make boards for.";
+
+// Earlier boards: kept where something was drawn, else made anew.
+const kept = [];
+for (const old of penpot.currentPage.root.children.filter(s => s.getPluginData(KEY))) {
+  if (old.getPluginData(KEY) === "icon" && old.children.length) kept.push(old.name);
+}
+for (const old of penpot.currentPage.root.children.filter(s => s.getPluginData(KEY))) {
+  const name = old.getPluginData(KEY) === "icon" ? old.name : old.getPluginData("keylines-of");
+  if (!kept.includes(name)) old.remove();
+}
+
+// The keylines of Material's 24 px grid, scaled to the size: [kind, x, y, w, h].
+const LINES = [
+  ["live area", 2, 2, 20, 20],
+  ["circle", 2, 2, 20, 20],
+  ["square", 3, 3, 18, 18],
+  ["upright", 4, 2, 16, 20],
+  ["wide", 2, 4, 20, 16],
+];
+const keyline = (name, d) => {
+  const p = penpot.createPath();
+  p.name = name;
+  p.d = d;
+  p.fills = [];
+  p.strokes = [{ strokeColor: name === "live area" ? "#fa5252" : "#4dabf7", strokeOpacity: name === "live area" ? 0.5 : 0.6, strokeWidth: 0.1 * Math.max(1, k), strokeAlignment: "center" }];
+  return p;
+};
+const n = v => Math.round(v * 1000) / 1000;
+const rect = (x, y, w, h) => \`M\${n(x)},\${n(y)} L\${n(x + w)},\${n(y)} L\${n(x + w)},\${n(y + h)} L\${n(x)},\${n(y + h)} Z\`;
+const circle = (cx, cy, r) => {
+  const c = r * 0.5523;
+  return \`M\${n(cx)},\${n(cy - r)} C\${n(cx + c)},\${n(cy - r)} \${n(cx + r)},\${n(cy - c)} \${n(cx + r)},\${n(cy)} C\${n(cx + r)},\${n(cy + c)} \${n(cx + c)},\${n(cy + r)} \${n(cx)},\${n(cy + r)} C\${n(cx - c)},\${n(cy + r)} \${n(cx - r)},\${n(cy + c)} \${n(cx - r)},\${n(cy)} C\${n(cx - r)},\${n(cy - c)} \${n(cx - c)},\${n(cy - r)} \${n(cx)},\${n(cy - r)} Z\`;
+};
+
+const step = size * 2.5;
+const todo = names.filter(name => !kept.includes(name));
+const centre = viewport.center;
+const X = Math.round(centre.x - (Math.min(COLUMNS, names.length) * step) / 2), Y = Math.round(centre.y - size);
+const made = [];
+names.forEach((name, i) => {
+  if (!todo.includes(name)) return;
+  const x = X + (i % COLUMNS) * step, y = Y + Math.floor(i / COLUMNS) * step;
+  // The keylines, locked, under the board to draw in.
+  const lines = Board({ name: \`\${name} · keylines\`, x, y, width: size, height: size, fills: [fill("#ffffff")] });
+  lines.guides = [{ type: "square", display: true, params: { size: 1, color: { color: "#868e96", opacity: 0.12 } } }];
+  for (const [kind, lx, ly, lw, lh] of LINES) {
+    lines.appendChild(keyline(kind, kind === "circle" ? circle(x + (lx + lw / 2) * k, y + (ly + lh / 2) * k, (lw / 2) * k) : rect(x + lx * k, y + ly * k, lw * k, lh * k)));
+  }
+  lines.appendChild(keyline("centre lines", \`M\${n(x + size / 2)},\${n(y)} L\${n(x + size / 2)},\${n(y + size)} M\${n(x)},\${n(y + size / 2)} L\${n(x + size)},\${n(y + size / 2)}\`));
+  lines.appendChild(keyline("diagonals", \`M\${n(x)},\${n(y)} L\${n(x + size)},\${n(y + size)} M\${n(x + size)},\${n(y)} L\${n(x)},\${n(y + size)}\`));
+  lines.setPluginData(KEY, "keylines");
+  lines.setPluginData("keylines-of", name);
+  lines.blocked = true;
+  const icon = Board({ name, x, y, width: size, height: size, fills: [] });
+  icon.setPluginData(KEY, "icon");
+  made.push(icon);
+});
+if (made.length) viewport.focus(made);
+if (kept.length) print(\`Kept, already drawn in: \${kept.join(", ")}\`);
+return \`\${made.length} icon \${made.length === 1 ? "board" : "boards"}, \${size} × \${size} px, on keylines (the live area is \${size - 4 * k} px)\`;
+`;
+
+const isometric = `// Shows the selected boards lying in a three-quarter view, as one picture
+// for a portfolio or a case study: side by side, or stacked like layers,
+// each with a little thickness and a soft shadow, on a background. The
+// picture goes next to the boards (at half size, so it stays sharp) and is
+// saved as a PNG. Drawn in this browser; running it again replaces it.
+const LAYOUT = param("Layout", "Side by side", { choices: ["Side by side", "Stacked"] });
+const SIZE = param("Picture size", "1920 × 1080", { choices: ["1920 × 1080", "1600 × 1200", "1080 × 1350", "1200 × 630", "1080 × 1080"] });
+const BACKGROUND = param("Background", "Soft gradient", { choices: ["Soft gradient", "Dark", "Light", "Transparent"] });
+const COLOUR = param("Gradient colour", "#6911d4");
+const SAVE = param("Save as a file", true);
+const KEY = "isometric-of";
+
+const boards = selection().filter(s => s.type === "board").sort((a, b) => a.x - b.x || a.y - b.y);
+if (boards.length === 0) return "Select the boards to show.";
+const [W, H] = SIZE.split(" × ").map(Number);
+// Pictures of the boards, the largest about 1200 px wide.
+const scale = Math.max(0.25, Math.min(2, 1200 / Math.max(...boards.map(b => b.width))));
+const shots = [];
+for (const b of boards) {
+  for (let tries = 0; ; tries++) {
+    try {
+      shots.push({ png: await b.export({ type: "png", scale }), w: b.width * scale, h: b.height * scale });
+      break;
+    } catch (e) {
+      if (tries >= 4) throw e;
+      await sleep(1500);
+    }
+  }
+}
+
+const w = createWorker(w => {
+  w.onrequest = async ({ data: o }) => {
+    const c = new OffscreenCanvas(o.W, o.H), g = c.getContext("2d");
+    let t = String(o.colour).replace(/^#/, "");
+    if (t.length === 3) t = t.replace(/(.)/g, "$1$1");
+    const base = /^[0-9a-f]{6}$/i.test(t) ? [0, 2, 4].map(i => parseInt(t.slice(i, i + 2), 16)) : [105, 17, 212];
+    const mix = k => \`rgb(\${base.map(v => Math.round(v + (255 - v) * k)).join(",")})\`;
+    if (o.background === "Soft gradient") {
+      const paint = g.createLinearGradient(0, 0, o.W, o.H);
+      paint.addColorStop(0, mix(0.9));
+      paint.addColorStop(1, mix(0.55));
+      g.fillStyle = paint;
+      g.fillRect(0, 0, o.W, o.H);
+    } else if (o.background === "Dark") {
+      const paint = g.createRadialGradient(o.W / 2, o.H / 3, 0, o.W / 2, o.H / 2, Math.max(o.W, o.H) * 0.75);
+      paint.addColorStop(0, "#2b2b38");
+      paint.addColorStop(1, "#111116");
+      g.fillStyle = paint;
+      g.fillRect(0, 0, o.W, o.H);
+    } else if (o.background === "Light") {
+      g.fillStyle = "#f1f3f5";
+      g.fillRect(0, 0, o.W, o.H);
+    }
+    // The view: turned 45°, then flattened (as rotateX(55°) rotateZ(-45°) in CSS).
+    const flat = Math.cos((55 * Math.PI) / 180), r = Math.SQRT1_2;
+    const M = [r, -r * flat, r, r * flat];
+    const to = (x, y) => [M[0] * x + M[2] * y, M[1] * x + M[3] * y];
+    const gap = Math.max(...o.shots.map(s => s.w)) * 0.12;
+    const depth = Math.max(...o.shots.map(s => s.h)) * 0.35;
+    // Where each board lies (before the view): in a row, or one above the other.
+    let along = 0;
+    const placed = o.shots.map((s, i) => {
+      const at = o.layout === "Side by side" ? { x: along, y: 0, lift: 0 } : { x: 0, y: 0, lift: i * depth };
+      along += s.w + gap;
+      return { ...s, ...at };
+    });
+    const corners = p => [[p.x, p.y], [p.x + p.w, p.y], [p.x + p.w, p.y + p.h], [p.x, p.y + p.h]].map(([x, y]) => { const q = to(x, y); return [q[0], q[1] - p.lift]; });
+    const all = placed.flatMap(corners);
+    const minX = Math.min(...all.map(q => q[0])), maxX = Math.max(...all.map(q => q[0]));
+    const minY = Math.min(...all.map(q => q[1])), maxY = Math.max(...all.map(q => q[1]));
+    const k = Math.min((o.W * 0.8) / (maxX - minX), (o.H * 0.78) / (maxY - minY));
+    const ox = (o.W - (maxX - minX) * k) / 2 - minX * k, oy = (o.H - (maxY - minY) * k) / 2 - minY * k;
+    // The boards' thickness, on screen.
+    const thick = Math.max(4, 12 * (o.W / 1920));
+    for (const p of placed) {
+      const pts = corners(p).map(([x, y]) => [ox + x * k, oy + y * k]);
+      const poly = (list, dy = 0) => {
+        g.beginPath();
+        list.forEach(([x, y], i) => (i ? g.lineTo(x, y + dy) : g.moveTo(x, y + dy)));
+        g.closePath();
+      };
+      // Shadow, then the two edges facing us, then the board.
+      g.save();
+      g.shadowColor = o.background === "Dark" ? "rgba(0,0,0,0.6)" : "rgba(20,20,60,0.3)";
+      g.shadowBlur = 40 * (o.W / 1920);
+      g.shadowOffsetY = 30 * (o.W / 1920);
+      g.fillStyle = "#cfd4da";
+      poly(pts, thick);
+      g.fill();
+      g.restore();
+      g.fillStyle = o.background === "Dark" ? "#3a3a48" : "#dee2e6";
+      g.beginPath();
+      g.moveTo(...pts[3]); g.lineTo(...pts[2]); g.lineTo(pts[2][0], pts[2][1] + thick); g.lineTo(pts[3][0], pts[3][1] + thick); g.closePath();
+      g.moveTo(...pts[0]); g.lineTo(...pts[3]); g.lineTo(pts[3][0], pts[3][1] + thick); g.lineTo(pts[0][0], pts[0][1] + thick); g.closePath();
+      g.fill();
+      const bitmap = await createImageBitmap(new Blob([p.png], { type: "image/png" }));
+      g.save();
+      g.setTransform(M[0] * k, M[1] * k, M[2] * k, M[3] * k, ox + to(p.x, p.y)[0] * k, oy + (to(p.x, p.y)[1] - p.lift) * k);
+      g.drawImage(bitmap, 0, 0, p.w, p.h);
+      g.restore();
+    }
+    return new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+  };
+});
+const picture = await w.request({ shots, W, H, layout: LAYOUT, background: BACKGROUND, colour: COLOUR });
+w.terminate();
+
+const key = boards.map(b => b.id).sort().join(",");
+for (const old of penpot.currentPage.root.children.filter(s => s.getPluginData(KEY) === key)) old.remove();
+const image = await penpot.uploadMediaData("isometric", picture, "image/png");
+const right = Math.max(...boards.map(b => b.x + b.width)), topY = Math.min(...boards.map(b => b.y));
+const rect = Rectangle({ name: \`Isometric · \${boards.map(b => b.name).join(", ").slice(0, 60)}\`, x: Math.round(right + 120), y: Math.round(topY), width: W / 2, height: H / 2, fills: [{ fillOpacity: 1, fillImage: image }] });
+rect.setPluginData(KEY, key);
+viewport.focus([...boards, rect]);
+if (SAVE) download("isometric.png", picture);
+return \`\${boards.length} \${boards.length === 1 ? "board" : "boards"} \${LAYOUT === "Stacked" ? "stacked" : "side by side"}, \${W} × \${H}\${SAVE ? ", saved" : ""}\`;
+`;
+
+const backgrounds = `// Paints backgrounds for boards, drawn in this browser as pictures: a mesh
+// gradient (soft blends of your colours), an aurora (light trails on a
+// dark ground), grain (noise over what is there, blended), or a dot or
+// line grid. Each selected board gets one as its backmost layer (grain on
+// top); with no board selected, a new board is made. Running it again on
+// a board replaces the one of the same kind. "Seed" 0 gives new shapes
+// each run.
+const KIND = param("Background", "Mesh gradient", { choices: ["Mesh gradient", "Aurora", "Grain", "Dot grid", "Line grid"] });
+const COLOURS = param("Colours", "#6911d4, #3d5afe, #f59f00, #ffffff");
+const SEED = param("Seed (0: new each run)", 0, { min: 0, max: 99999, step: 1 });
+const GRAIN = param("Grain (%)", 6, { min: 0, max: 40, step: 1 });
+const SPACING = param("Grid spacing (px)", 24, { min: 4, max: 200, step: 1 });
+const SIZE = param("New board", "1440 × 900", { choices: ["1440 × 900", "1920 × 1080", "1080 × 1350", "1200 × 630", "390 × 844"] });
+const KEY = "background";
+
+const colours = COLOURS.split(/[,\\s]+/).map(c => c.trim()).filter(c => /^#?[0-9a-f]{6}$/i.test(c)).map(c => \`#\${c.replace(/^#/, "")}\`);
+if (colours.length === 0) return "Write the colours as hex, e.g. #6911d4, #3d5afe.";
+let boards = selection().filter(s => s.type === "board");
+if (boards.length === 0) {
+  const [w, h] = SIZE.split(" × ").map(Number);
+  const c = viewport.center;
+  boards = [Board({ name: KIND, x: Math.round(c.x - w / 2), y: Math.round(c.y - h / 2), width: w, height: h, fills: [fill("#ffffff")] })];
+}
+
+const w = createWorker(w => {
+  w.onrequest = async ({ data: o }) => {
+    const canvas = new OffscreenCanvas(o.w, o.h), g = canvas.getContext("2d");
+    let seed = o.seed;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const big = Math.max(o.w, o.h);
+    const grain = amount => {
+      if (amount <= 0) return;
+      const img = g.getImageData(0, 0, o.w, o.h), px = img.data;
+      for (let i = 0; i < px.length; i += 4) {
+        const v = (random() - 0.5) * 255 * (amount / 100) * 2;
+        px[i] += v; px[i + 1] += v; px[i + 2] += v;
+      }
+      g.putImageData(img, 0, 0);
+    };
+    if (o.kind === "Mesh gradient") {
+      // A ground of the last colour, then soft spots of all of them, blurred together.
+      g.fillStyle = o.colours[o.colours.length - 1];
+      g.fillRect(0, 0, o.w, o.h);
+      g.filter = \`blur(\${Math.round(big / 12)}px)\`;
+      for (let i = 0; i < o.colours.length * 2; i++) {
+        const x = random() * o.w, y = random() * o.h, r = big * (0.25 + random() * 0.35);
+        const spot = g.createRadialGradient(x, y, 0, x, y, r);
+        spot.addColorStop(0, o.colours[i % o.colours.length]);
+        spot.addColorStop(1, \`\${o.colours[i % o.colours.length]}00\`);
+        g.fillStyle = spot;
+        g.fillRect(0, 0, o.w, o.h);
+      }
+      g.filter = "none";
+      grain(o.grain);
+    } else if (o.kind === "Aurora") {
+      // Light trails on a dark ground: long blurred ellipses, added up.
+      g.fillStyle = "#07071a";
+      g.fillRect(0, 0, o.w, o.h);
+      g.globalCompositeOperation = "lighter";
+      g.filter = \`blur(\${Math.round(big / 16)}px)\`;
+      g.globalAlpha = 0.55;
+      o.colours.slice(0, 4).forEach((c, i) => {
+        g.save();
+        g.translate(o.w * (0.2 + random() * 0.6), o.h * (0.25 + i * 0.15 + random() * 0.1));
+        g.rotate((random() - 0.5) * 0.8);
+        g.fillStyle = c;
+        g.beginPath();
+        g.ellipse(0, 0, o.w * (0.35 + random() * 0.25), o.h * (0.06 + random() * 0.08), 0, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      });
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = "source-over";
+      g.filter = "none";
+      grain(o.grain);
+    } else if (o.kind === "Grain") {
+      // Grey noise, to blend over the board ("overlay").
+      const img = g.createImageData(o.w, o.h), px = img.data;
+      for (let i = 0; i < px.length; i += 4) {
+        const v = random() * 255;
+        px[i] = px[i + 1] = px[i + 2] = v;
+        px[i + 3] = 255;
+      }
+      g.putImageData(img, 0, 0);
+    } else {
+      g.fillStyle = o.colours[0];
+      g.strokeStyle = o.colours[0];
+      g.globalAlpha = 0.35;
+      const s = o.spacing * o.scale;
+      if (o.kind === "Dot grid") {
+        for (let y = s / 2; y < o.h; y += s) for (let x = s / 2; x < o.w; x += s) {
+          g.beginPath();
+          g.arc(x, y, Math.max(1, s / 16), 0, Math.PI * 2);
+          g.fill();
+        }
+      } else {
+        g.lineWidth = Math.max(1, o.scale);
+        g.beginPath();
+        for (let x = 0; x <= o.w; x += s) { g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, o.h); }
+        for (let y = 0; y <= o.h; y += s) { g.moveTo(0, y + 0.5); g.lineTo(o.w, y + 0.5); }
+        g.stroke();
+      }
+    }
+    return new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+  };
+});
+
+const done = [];
+for (const board of boards) {
+  // Twice the size for sharpness, up to 4096 px.
+  const scale = Math.min(2, 4096 / Math.max(board.width, board.height));
+  const png = await w.request({
+    kind: KIND, colours, w: Math.round(board.width * scale), h: Math.round(board.height * scale), scale,
+    seed: SEED || Math.floor(Math.random() * 1e9), grain: KIND === "Grain" ? 100 : GRAIN, spacing: SPACING,
+  });
+  for (const old of board.children.filter(s => s.getPluginData(KEY) === KIND)) old.remove();
+  const image = await penpot.uploadMediaData(\`\${board.name} · \${KIND}\`, png, "image/png");
+  const layer = Rectangle({ name: KIND, x: board.x, y: board.y, width: board.width, height: board.height, fills: [{ fillOpacity: KIND === "Grain" ? Math.min(1, (GRAIN / 100) * 4) : 1, fillImage: image }] });
+  layer.setPluginData(KEY, KIND);
+  if (KIND === "Grain") {
+    board.appendChild(layer);
+    layer.blendMode = "overlay";
+  } else board.insertChild(0, layer);
+  done.push(board.name);
+}
+w.terminate();
+viewport.focus(boards);
+return \`\${KIND} on \${done.join(", ")}\`;
+`;
+
+const textOnCircle = `// Sets a text along a circle, as outlines: around the top, read clockwise,
+// or along the bottom, read left to right; for badges, stamps and logos.
+// Select a text to take its words, font, size and colour (it stays as it
+// is; the circle goes round its middle), or write them here. The glyphs
+// come from the font's own file, read with fontkit (MIT, from jsDelivr),
+// so its kerning and spacing are kept. "All the way round" spreads the
+// letters over the whole circle.
+const TEXT = param("Text (when no text is selected)", "SCRIPT CONSOLE · MADE IN PENPOT · ");
+const FONT = param("Font (when no text is selected)", "Work Sans");
+const WEIGHT = param("Weight (when no text is selected)", "700", { choices: ["300", "400", "500", "600", "700", "800", "900"] });
+const SIZE = param("Size (px, when no text is selected)", 22, { min: 4, max: 400, step: 1 });
+const RADIUS = param("Radius (px)", 110, { min: 10, max: 3000, step: 5 });
+const ALONG = param("Along", "the top, clockwise", { choices: ["the top, clockwise", "the bottom, left to right"] });
+const AT = param("Centred at (degrees from the top)", 0, { min: -180, max: 180, step: 5 });
+const SPACING = param("Letter spacing (px)", 0, { min: -20, max: 100, step: 0.5 });
+const ROUND = param("All the way round", true);
+const GUIDE = param("Draw the circle", false);
+
+// The words, the font and where: from the selected text, else the settings.
+const source = selection().find(s => s.type === "text");
+const fonts = penpot.fonts.all;
+let probe = source;
+if (!source) {
+  const font = fonts.find(f => f.name === FONT) ?? fonts.find(f => f.name.toLowerCase() === FONT.toLowerCase());
+  if (!font) return \`Penpot has no font called "\${FONT}".\`;
+  probe = Text("Ag", { x: viewport.center.x, y: viewport.center.y, fontSize: String(SIZE) });
+  font.applyToText(probe, font.variants.filter(v => v.fontStyle === "normal").sort((a, b) => Math.abs(Number(a.fontWeight) - Number(WEIGHT)) - Math.abs(Number(b.fontWeight) - Number(WEIGHT)))[0]);
+}
+const words = (source ? source.characters : TEXT).replace(/\\s*\\n\\s*/g, " ");
+const size = Number(probe.fontSize) || SIZE;
+const weight = Number(probe.fontWeight) || 400;
+const italic = probe.fontStyle === "italic";
+const colour = Array.isArray(probe.fills) && probe.fills[0]?.fillColor ? probe.fills[0] : fill("#212529");
+const css = await penpot.generateFontFaces([probe]);
+const centre = source ? { x: source.x + source.width / 2, y: source.y + source.height / 2 } : viewport.center;
+if (!source) probe.remove();
+
+// The font's files: its @font-face rules at this weight, and where else
+// they are (Penpot's own font has no CORS: @fontsource has it on jsDelivr).
+const faces = [];
+for (const block of css.match(/@font-face\\s*\\{[^}]*\\}/g) ?? []) {
+  const get = name => block.match(new RegExp(\`\${name}\\\\s*:\\\\s*([^;}]+)\`, "i"))?.[1].trim() ?? "";
+  const url = get("src").match(/url\\(\\s*['"]?([^'")]+)['"]?\\s*\\)/)?.[1];
+  if (!url) continue;
+  const w = Number(get("font-weight")) || (get("font-weight") === "bold" ? 700 : 400);
+  faces.push({ url, weight: w, italic: /italic/.test(get("font-style")) });
+}
+const best = Math.min(...faces.map(f => Math.abs(f.weight - weight) + (f.italic !== italic ? 1000 : 0)));
+const urls = faces.filter(f => Math.abs(f.weight - weight) + (f.italic !== italic ? 1000 : 0) === best).flatMap(f => {
+  const google = f.url.match(/\\/internal\\/gfonts\\/font\\/(.+)$/);
+  if (/sourcesanspro/i.test(f.url)) {
+    const w = [200, 300, 400, 600, 700, 900].reduce((a, b) => (Math.abs(b - f.weight) < Math.abs(a - f.weight) ? b : a));
+    return [\`https://cdn.jsdelivr.net/npm/@fontsource/source-sans-pro@5.3.0/files/source-sans-pro-latin-\${w}-\${f.italic ? "italic" : "normal"}.woff\`];
+  }
+  return [f.url, ...(google ? [\`https://fonts.gstatic.com/s/\${google[1]}\`] : [])];
+});
+if (urls.length === 0) return "Penpot gave no font file for this text.";
+
+// The glyphs, laid out by the font (kerning included), in px with y up.
+const w = createWorker(async w => {
+  const lib = await w.import("fontkit@3.0.0");
+  const fontkit = lib.create ? lib : lib.default;
+  w.onrequest = async ({ data }) => {
+    const loaded = [];
+    for (const url of data.urls) {
+      try {
+        const res = await fetch(url);
+        if (res.ok) loaded.push(fontkit.create(new Uint8Array(await res.arrayBuffer())));
+      } catch {}
+    }
+    if (loaded.length === 0) throw new Error("the font's files could not be loaded");
+    const glyphs = [];
+    // Runs of characters one font has, each laid out at once.
+    let run = "", runFont = null;
+    const flush = () => {
+      if (!run) return;
+      const s = data.size / runFont.unitsPerEm;
+      const layout = runFont.layout(run);
+      layout.glyphs.forEach((g, i) => {
+        const p = layout.positions[i];
+        glyphs.push({ advance: p.xAdvance * s, commands: g.path.commands.map(c => [c.command, ...c.args.map((v, j) => (j % 2 ? v * s : (v + p.xOffset) * s))]) });
+      });
+      run = "";
+    };
+    for (const ch of data.text) {
+      const f = loaded.find(x => x.hasGlyphForCodePoint(ch.codePointAt(0))) ?? loaded[0];
+      if (f !== runFont) flush();
+      runFont = f;
+      run += ch;
+    }
+    flush();
+    return glyphs;
+  };
+});
+const glyphs = await w.request({ urls, size, text: words }).catch(e => ({ error: e.message }));
+w.terminate();
+if (glyphs.error) return \`Could not set the text: \${glyphs.error}\`;
+
+// Each glyph turned to stand on the circle at its middle.
+const top = ALONG === "the top, clockwise";
+const R = RADIUS;
+const natural = glyphs.reduce((sum, g) => sum + g.advance, 0) + SPACING * glyphs.length;
+const extra = ROUND ? (2 * Math.PI * R - natural) / glyphs.length : 0;
+const total = natural + extra * glyphs.length;
+const at0 = (AT * Math.PI) / 180 + (top ? 0 : Math.PI);
+const N = v => Math.round(v * 100) / 100;
+const LETTERS = { moveTo: "M", lineTo: "L", quadraticCurveTo: "Q", bezierCurveTo: "C", closePath: "Z" };
+const paths = [];
+let along = ROUND ? 0 : -total / 2;
+for (const g of glyphs) {
+  const middle = along + g.advance / 2;
+  const angle = at0 + (top ? 1 : -1) * (middle / R);
+  const px = centre.x + R * Math.sin(angle), py = centre.y - R * Math.cos(angle);
+  // Along the circle, and up from it (outwards at the top, inwards at the bottom).
+  const tx = top ? Math.cos(angle) : -Math.cos(angle), ty = top ? Math.sin(angle) : -Math.sin(angle);
+  const ux = top ? Math.sin(angle) : -Math.sin(angle), uy = top ? -Math.cos(angle) : Math.cos(angle);
+  const place = (gx, gy) => \`\${N(px + (gx - g.advance / 2) * tx + gy * ux)},\${N(py + (gx - g.advance / 2) * ty + gy * uy)}\`;
+  const d = g.commands.map(([c, ...v]) => LETTERS[c] + v.reduce((out, value, j) => (j % 2 ? out : [...out, place(value, v[j + 1])]), []).join(" ")).join(" ");
+  if (g.commands.length) {
+    const p = penpot.createPath();
+    p.d = d;
+    p.fills = [colour];
+    p.strokes = [];
+    p.name = "glyph";
+    paths.push(p);
+  }
+  along += g.advance + SPACING + extra;
+}
+if (GUIDE) {
+  const ring = Ellipse({ name: "circle", x: centre.x - R, y: centre.y - R, width: 2 * R, height: 2 * R, fills: [] });
+  ring.strokes = [stroke("#adb5bd", 1)];
+  paths.unshift(ring);
+}
+const group = Group({ name: \`Text on a circle · \${words.trim().slice(0, 40)}\` }, ...paths);
+viewport.focus(group);
+return \`"\${words.trim()}" on a circle of \${R} px, \${paths.length - (GUIDE ? 1 : 0)} glyphs\`;
+`;
+
+const shapeGenerator = `// Makes shapes Penpot has no tool for, as editable paths: a squircle (a
+// rectangle with smooth corners, as on iOS app icons), an organic blob, a
+// wave to divide two sections, or a star or polygon with rounded points.
+// With rectangles selected, a squircle, blob or star takes each one's
+// place (its fill, stroke and shadow kept); with a board selected, the
+// shape goes inside it (a wave along its bottom). Otherwise it appears in
+// the middle of the view. "Seed" 0 gives a new blob or wave each run.
+const SHAPE = param("Shape", "Squircle", { choices: ["Squircle", "Blob", "Wave divider", "Star or polygon"] });
+const WIDTH = param("Width (px)", 240, { min: 4, max: 4000, step: 1 });
+const HEIGHT = param("Height (px)", 240, { min: 4, max: 4000, step: 1 });
+const RADIUS = param("Corner radius (px)", 56, { min: 0, max: 2000, step: 1 });
+const SMOOTHING = param("Corner smoothing (squircle)", 0.6, { min: 0, max: 1, step: 0.05 });
+const POINTS = param("Points (star, blob)", 5, { min: 3, max: 40, step: 1 });
+const INNER = param("Inner radius % (star; 100: a polygon)", 45, { min: 5, max: 100, step: 1 });
+const WAVES = param("Waves", 3, { min: 1, max: 20, step: 1 });
+const WOBBLE = param("Wobble % (blob, wave)", 35, { min: 0, max: 100, step: 1 });
+const SEED = param("Seed (0: new each run)", 0, { min: 0, max: 99999, step: 1 });
+const COLOUR = param("Colour", "#6911d4");
+
+// A seeded random number generator (mulberry32).
+let seed = SEED || Math.floor(Math.random() * 1e9);
+const random = () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const n = v => Math.round(v * 100) / 100;
+const pt = p => \`\${n(p[0])},\${n(p[1])}\`;
+const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const len = v => Math.hypot(v[0], v[1]);
+
+// A squircle: each corner a circular arc between two curves that ease into
+// the straight sides; "smoothing" sets how far the easing reaches (0: a
+// plain rounded rectangle).
+function squircle(x, y, w, h, radius, smoothing) {
+  const budget = Math.min(w, h) / 2;
+  const r = Math.min(radius, budget);
+  if (r <= 0) return \`M\${pt([x, y])} L\${pt([x + w, y])} L\${pt([x + w, y + h])} L\${pt([x, y + h])} Z\`;
+  let s = smoothing, p = (1 + s) * r;
+  if (p > budget) {
+    s = Math.max(0, Math.min(s, budget / r - 1));
+    p = Math.min(p, budget);
+  }
+  const rad = d => (d * Math.PI) / 180;
+  const arcMeasure = 90 * (1 - s);
+  const arc = Math.sin(rad(arcMeasure / 2)) * r * Math.SQRT2;
+  const alpha = (90 - arcMeasure) / 2;
+  const p3p4 = r * Math.tan(rad(alpha / 2));
+  const beta = 45 * s;
+  const c = p3p4 * Math.cos(rad(beta));
+  const d = c * Math.tan(rad(beta));
+  const b = (p - arc - c - d) / 3, a = 2 * b;
+  const k = (4 / 3) * Math.tan(rad(arcMeasure) / 4) * r;
+  // Corners clockwise from the top right: the corner, the way in, the way out.
+  const corners = [[[x + w, y], [1, 0], [0, 1]], [[x + w, y + h], [0, 1], [-1, 0]], [[x, y + h], [-1, 0], [0, -1]], [[x, y], [0, -1], [1, 0]]];
+  let path = \`M\${pt(add(corners[3][0], corners[3][2], p))}\`;
+  for (const [C, u, v] of corners) {
+    const S = add(C, u, -p);
+    const P1 = add(add(S, u, a + b + c), v, d);
+    const P2 = add(add(P1, u, arc), v, arc);
+    const E = add(C, v, p);
+    const O = add(add(C, u, -r), v, r);
+    // The arc as one curve: tangents at its ends, pointing along the way.
+    const tangent = P => {
+      const q = sub(P, O);
+      const t = [-q[1] / r, q[0] / r];
+      return t[0] * (u[0] + v[0]) + t[1] * (u[1] + v[1]) >= 0 ? t : [-t[0], -t[1]];
+    };
+    path += \` L\${pt(S)} C\${pt(add(S, u, a))} \${pt(add(S, u, a + b))} \${pt(P1)}\`;
+    if (arc > 0.001) path += \` C\${pt(add(P1, tangent(P1), k))} \${pt(add(P2, tangent(P2), -k))} \${pt(P2)}\`;
+    path += \` C\${pt(add(add(P2, u, d), v, c))} \${pt(add(add(P2, u, d), v, b + c))} \${pt(E)}\`;
+  }
+  return \`\${path} Z\`;
+}
+
+// A smooth closed (or open) curve through points (Catmull-Rom as cubics).
+function smooth(points, closed) {
+  const at = i => points[closed ? (i + points.length) % points.length : Math.max(0, Math.min(points.length - 1, i))];
+  let d = \`M\${pt(points[0])}\`;
+  const last = closed ? points.length : points.length - 1;
+  for (let i = 0; i < last; i++) {
+    const p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+    d += \` C\${pt(add(p1, sub(p2, p0), 1 / 6))} \${pt(add(p2, sub(p3, p1), -1 / 6))} \${pt(p2)}\`;
+  }
+  return closed ? \`\${d} Z\` : d;
+}
+function blob(x, y, w, h, count, wobble) {
+  const points = [];
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * 2 * Math.PI + (random() - 0.5) * (Math.PI / count) * (wobble / 100);
+    const r = 0.5 * (1 - (wobble / 100) * 0.45 * random());
+    points.push([x + w / 2 + Math.cos(angle) * r * w, y + h / 2 + Math.sin(angle) * r * h]);
+  }
+  return smooth(points, true);
+}
+function wave(x, y, w, h, waves, wobble) {
+  const steps = waves * 2, amp = (h / 2) * Math.max(0.05, wobble / 100);
+  const points = [];
+  for (let i = 0; i <= steps; i++) {
+    const jitter = 1 + (random() - 0.5) * (wobble / 100);
+    points.push([x + (w * i) / steps, y + h / 2 + (i % 2 ? amp : -amp) * jitter]);
+  }
+  return \`\${smooth(points, false)} L\${pt([x + w, y + h])} L\${pt([x, y + h])} Z\`;
+}
+function star(x, y, w, h, count, inner, radius) {
+  const polygon = inner >= 100;
+  const total = polygon ? count : count * 2;
+  const vertices = [];
+  for (let i = 0; i < total; i++) {
+    const angle = -Math.PI / 2 + (i / total) * 2 * Math.PI;
+    const r = polygon || i % 2 === 0 ? 0.5 : 0.5 * (inner / 100);
+    vertices.push([x + w / 2 + Math.cos(angle) * r * w, y + h / 2 + Math.sin(angle) * r * h]);
+  }
+  // Each point rounded: cut back along both sides, a curve through the corner.
+  let d = "";
+  vertices.forEach((V, i) => {
+    const P = vertices[(i - 1 + total) % total], N = vertices[(i + 1) % total];
+    const cut = Math.min(radius, len(sub(P, V)) / 2, len(sub(N, V)) / 2);
+    const A = add(V, sub(P, V), cut / len(sub(P, V))), B = add(V, sub(N, V), cut / len(sub(N, V)));
+    d += \`\${i ? " L" : "M"}\${pt(A)} C\${pt(add(A, sub(V, A), 2 / 3))} \${pt(add(B, sub(V, B), 2 / 3))} \${pt(B)}\`;
+  });
+  return \`\${d} Z\`;
+}
+const make = (x, y, w, h) => {
+  if (SHAPE === "Squircle") return squircle(x, y, w, h, RADIUS, SMOOTHING);
+  if (SHAPE === "Blob") return blob(x, y, w, h, Math.max(3, POINTS), WOBBLE);
+  if (SHAPE === "Wave divider") return wave(x, y, w, h, WAVES, WOBBLE);
+  return star(x, y, w, h, POINTS, INNER, RADIUS);
+};
+const path = (d, name) => {
+  const p = penpot.createPath();
+  p.d = d;
+  p.name = name;
+  p.fills = [fill(COLOUR)];
+  p.strokes = [];
+  return p;
+};
+
+const chosen = selection();
+const made = [];
+const name = \`\${SHAPE}\${SHAPE === "Star or polygon" ? \` · \${POINTS}\` : ""}\`;
+for (const s of chosen) {
+  if (s.type === "rectangle" && SHAPE !== "Wave divider") {
+    // In the rectangle's place, with its look.
+    const shape = path(make(s.x, s.y, s.width, s.height), s.name);
+    if (Array.isArray(s.fills)) shape.fills = s.fills;
+    shape.strokes = s.strokes ?? [];
+    if (s.shadows?.length) shape.shadows = s.shadows;
+    if (typeof s.opacity === "number") shape.opacity = s.opacity;
+    const parent = s.parent;
+    const index = parent ? parent.children.findIndex(c => c.id === s.id) : -1;
+    if (parent && index >= 0) parent.insertChild(index, shape);
+    s.remove();
+    made.push(shape);
+  } else if (s.type === "board") {
+    // Inside the board, at the back: a wave along its bottom, others in the middle.
+    const w = Math.min(WIDTH, s.width), h = Math.min(HEIGHT, s.height);
+    const shape = SHAPE === "Wave divider" ? path(make(s.x, s.y + s.height - h, s.width, h), name) : path(make(s.x + (s.width - w) / 2, s.y + (s.height - h) / 2, w, h), name);
+    s.insertChild(0, shape);
+    made.push(shape);
+  }
+}
+if (made.length === 0) {
+  const c = viewport.center;
+  made.push(path(make(Math.round(c.x - WIDTH / 2), Math.round(c.y - HEIGHT / 2), WIDTH, HEIGHT), name));
+}
+penpot.selection = made;
+return \`\${made.length} \${made.length === 1 ? "shape" : "shapes"}: \${name}\${SHAPE === "Blob" || SHAPE === "Wave divider" ? \` (seed \${SEED || "random"})\` : ""}\`;
+`;
+
+const stickyNotes = `// Turns a list into sticky notes, for a workshop or a brainstorm in
+// Penpot: each line a note. A line "# Ideas" starts a column with that
+// title; a #tag in a note gives it the tag's colour (the same tag, the same
+// colour), else the note takes its column's colour. Paste from anywhere:
+// notes, a chat, a spreadsheet column. The notes are boards (to move,
+// recolour or write on) next to everything else on the page.
+const SIZE = param("Note size (px)", 180, { min: 80, max: 600, step: 10 });
+const PER_ROW = param("Notes per row in a column", 2, { min: 1, max: 10, step: 1 });
+
+const SAMPLE = \`# Ideas
+Dark mode for the dashboard #ux
+Export reports as PDF #feature
+Keyboard shortcuts everywhere #ux
+# Problems
+Onboarding takes too long #ux
+Search misses older files #bug
+# Questions
+Who uses the mobile app?
+What do teams share most?\`;
+const PALETTE = ["#fff3bf", "#ffd8e8", "#d3f9d8", "#d0ebff", "#e5dbff", "#ffe8cc", "#c3fae8", "#f1f3f5"];
+
+const win = createWindow({ title: "Sticky notes", width: 480, height: 460 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    textarea { flex: 1; margin: 10px; padding: 8px; font: 13px/1.5 system-ui, sans-serif; border: 1px solid #8f9da366; border-radius: 6px; background: transparent; color: inherit; resize: none; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+  \`));
+  const area = el("textarea", { "aria-label": "Notes, one a line", spellcheck: "false" });
+  w.onmessage = ({ data }) => { area.value = data.sample; };
+  w.document.body.append(area, el("div", { class: "bottom" }, el("span", null, "One note a line; # Title starts a column."),
+    el("button", { onclick: () => w.send({ notes: area.value }) }, "Make notes")));
+});
+win.send({ sample: SAMPLE });
+const input = (await win.recv().catch(() => null))?.notes;
+win.close();
+if (!input || !input.trim()) return "No notes.";
+
+// Columns of notes; tags give colours.
+const columns = [];
+for (const raw of input.split(/\\r?\\n/)) {
+  const line = raw.replace(/^\\s*[-*•]\\s+/, "").trim();
+  if (!line) continue;
+  if (/^#\\s+/.test(line)) columns.push({ title: line.replace(/^#\\s+/, ""), notes: [] });
+  else {
+    if (columns.length === 0) columns.push({ title: "", notes: [] });
+    const tags = [...line.matchAll(/(^|\\s)#([\\p{L}\\p{N}_-]+)/gu)].map(m => m[2].toLowerCase());
+    columns[columns.length - 1].notes.push({ text: line.replace(/(^|\\s)#[\\p{L}\\p{N}_-]+/gu, "").trim() || line, tags });
+  }
+}
+const tagColour = new Map();
+for (const col of columns) for (const note of col.notes) for (const tag of note.tags) if (!tagColour.has(tag)) tagColour.set(tag, PALETTE[tagColour.size % PALETTE.length]);
+
+const onPage = penpot.currentPage.root.children;
+const X = onPage.length ? Math.round(Math.max(...onPage.map(s => s.x + s.width)) + 200) : 0;
+const Y = onPage.length ? Math.round(Math.min(...onPage.map(s => s.y))) : 0;
+const GAP = Math.round(SIZE * 0.12), PAD = Math.round(SIZE * 0.09);
+const made = [];
+let x = X, count = 0;
+columns.forEach((col, ci) => {
+  const colour = PALETTE[(ci + tagColour.size) % PALETTE.length];
+  if (col.title) {
+    const title = Text(col.title, { name: \`column · \${col.title}\`, x, y: Y, fontSize: String(Math.round(SIZE * 0.13)), fontWeight: "700" });
+    title.fills = [fill("#212529")];
+    made.push(title);
+  }
+  const top = Y + (col.title ? Math.round(SIZE * 0.3) : 0);
+  col.notes.forEach((note, i) => {
+    const nx = x + (i % PER_ROW) * (SIZE + GAP), ny = top + Math.floor(i / PER_ROW) * (SIZE + GAP);
+    const paper = note.tags.length ? tagColour.get(note.tags[0]) : colour;
+    const sticky = Board({ name: note.text.slice(0, 40), x: nx, y: ny, width: SIZE, height: SIZE, fills: [fill(paper)] });
+    sticky.borderRadius = 3;
+    sticky.shadows = [{ style: "drop-shadow", offsetX: 0, offsetY: 3, blur: 8, spread: 0, color: { color: "#000000", opacity: 0.12 }, hidden: false }];
+    const words = Text(note.text, { name: "note", x: nx + PAD, y: ny + PAD, fontSize: String(Math.round(SIZE * 0.09)) });
+    words.growType = "auto-height";
+    words.resize(SIZE - 2 * PAD, words.height);
+    words.fills = [fill("#212529")];
+    sticky.appendChild(words);
+    if (note.tags.length) {
+      const tags = Text(note.tags.map(t => \`#\${t}\`).join(" "), { name: "tags", x: nx + PAD, y: ny + SIZE - PAD - Math.round(SIZE * 0.08), fontSize: String(Math.round(SIZE * 0.065)) });
+      tags.fills = [fill("#495057")];
+      sticky.appendChild(tags);
+    }
+    made.push(sticky);
+    count++;
+  });
+  x += Math.min(PER_ROW, Math.max(1, col.notes.length)) * (SIZE + GAP) + SIZE * 0.4;
+});
+const group = Group({ name: \`Sticky notes · \${count}\` }, ...made);
+viewport.focus(group);
+return \`\${count} notes in \${columns.length} \${columns.length === 1 ? "column" : "columns"}\${tagColour.size ? \`, \${tagColour.size} tags\` : ""}\`;
 `;
 
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
@@ -8544,6 +10335,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:sync-icons", name: "Sync icon components with SVG files", group: "Penpot", lang: "js", code: syncIcons },
   { id: "example:excalidraw", name: "Excalidraw drawing or library into Penpot", group: "Penpot", lang: "js", code: excalidraw },
   { id: "example:html-import", name: "HTML and CSS into layers", group: "Penpot", lang: "js", code: htmlImport },
+  { id: "example:markdown-import", name: "Markdown into text layers", group: "Penpot", lang: "js", code: markdownImport },
   { id: "example:file-overview", name: "File overview: versions, libraries, people", group: "Penpot", lang: "js", code: fileOverview },
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
@@ -8557,13 +10349,18 @@ export const EXAMPLES: Example[] = [
   { id: "example:a11y-check", name: "Check accessibility: contrast, target and text size", group: "Penpot", lang: "js", code: a11yCheck },
   { id: "example:tokens-export", name: "Export design tokens (CSS, SCSS, Tailwind, JSON)", group: "Penpot", lang: "js", code: tokensExport },
   { id: "example:board-to-code", name: "Board to code: HTML, CSS, React, with a preview", group: "Penpot", lang: "js", code: boardToCode },
+  { id: "example:design-md", name: "DESIGN.md: the design system as a Markdown spec", group: "Penpot", lang: "js", code: designMd },
   { id: "example:tokens-infer", name: "Make tokens from the colours, radii and spacing in use", group: "Penpot", lang: "js", code: tokensInfer },
+  { id: "example:colour-scale", name: "Colour scale 50–950 from one colour (OKLCH)", group: "Penpot", lang: "js", code: colourScale },
   { id: "example:typography-infer", name: "Make typographies from the text styles in use", group: "Penpot", lang: "js", code: typographyInfer },
   { id: "example:font-pairs", name: "Try font pairs and apply one", group: "Penpot", lang: "js", code: fontPairs },
   { id: "example:library-cleanup", name: "Library: what nothing uses, and remove it", group: "Penpot", lang: "js", code: libraryCleanup },
   { id: "example:layer-cleanup", name: "Clean up layers: single groups, empty, unseen", group: "Penpot", lang: "js", code: layerCleanup },
+  { id: "example:colour-replace", name: "Replace colours everywhere, or link them to the library", group: "Penpot", lang: "js", code: colourReplace },
+  { id: "example:paste-style", name: "Give layers the style of another", group: "Penpot", lang: "js", code: pasteStyle },
   { id: "example:style-guide", name: "Style guide board from the library and tokens", group: "Penpot", lang: "js", code: styleGuide },
   { id: "example:responsive-preview", name: "Responsive preview: a board at several widths", group: "Penpot", lang: "js", code: responsivePreview },
+  { id: "example:safe-areas", name: "Safe areas: status bar, notch, home indicator", group: "Penpot", lang: "js", code: safeAreas },
   { id: "example:dark-mode", name: "Dark mode copy of a board", group: "Penpot", lang: "js", code: darkMode },
   { id: "example:theme-previews", name: "A board in every token theme, side by side", group: "Penpot", lang: "js", code: themePreviews },
   { id: "example:handoff-spec", name: "Annotate a board for handoff: sizes, distances, styles", group: "Penpot", lang: "js", code: handoffSpec },
@@ -8609,16 +10406,20 @@ export const EXAMPLES: Example[] = [
   { id: "example:remove-plain-background", name: "Remove a plain background (no download)", group: "Images", lang: "js", code: removePlainBackground },
   { id: "example:adjust-image", name: "Brightness, contrast, saturation", group: "Images", lang: "js", code: adjustImage },
   { id: "example:image-filters", name: "Filters: duotone, sepia, invert, posterize", group: "Images", lang: "js", code: imageFilters },
+  { id: "example:image-effects", name: "Halftone, dithering, ASCII art", group: "Images", lang: "js", code: imageEffects },
   { id: "example:blur-sharpen", name: "Blur, sharpen or pixelate", group: "Images", lang: "js", code: blurSharpen },
   { id: "example:trim-image", name: "Trim transparent edges", group: "Images", lang: "js", code: trimImage },
   { id: "example:export-layers", name: "Export the selection or boards (PNG, JPEG, WebP, SVG, PDF)", group: "Images", lang: "js", code: exportLayers },
   { id: "example:svgo", name: "Optimise an SVG (all SVGO settings)", group: "Images", lang: "js", code: svgoWindow },
   { id: "example:glyph-template", name: "Glyph template: boards to draw a font in", group: "Images", lang: "js", code: glyphTemplate },
+  { id: "example:icon-grid", name: "Icon boards on keylines", group: "Images", lang: "js", code: iconGrid },
   { id: "example:font-from-boards", name: "Make a font from boards (OTF, icons or letters)", group: "Images", lang: "js", code: fontFromBoards },
   { id: "example:font-to-boards", name: "Font to boards: a board per glyph, to edit", group: "Images", lang: "js", code: fontToBoards },
   { id: "example:icons-export", name: "Export icons for code: SVGs, a sprite, React components", group: "Images", lang: "js", code: iconsExport },
   { id: "example:app-icons", name: "App icons and favicons from a board", group: "Images", lang: "js", code: appIcons },
   { id: "example:device-mockup", name: "A board in a phone or browser, as a picture", group: "Images", lang: "js", code: deviceMockup },
+  { id: "example:isometric", name: "Boards in a three-quarter view, as a picture", group: "Images", lang: "js", code: isometric },
+  { id: "example:backgrounds", name: "Backgrounds: mesh gradient, aurora, grain, grids", group: "Images", lang: "js", code: backgrounds },
   { id: "example:vectorize", name: "Vectorize an image (openvector)", group: "Images", lang: "js", code: vectorizeImage },
   { id: "example:redraw-svg", name: "Redraw as SVG with AI (Unlimited-SVG)", group: "Images", lang: "js", code: redrawSvg },
   { id: "example:compress-image", name: "Compress a picture (WebP, JPEG)", group: "Images", lang: "js", code: compressImage },
@@ -8638,6 +10439,8 @@ export const EXAMPLES: Example[] = [
 
   { id: "example:scatter", name: "Poisson-disc scatter", group: "Misc", lang: "js", code: scatter },
   { id: "example:sunflower", name: "Sunflower spiral", group: "Misc", lang: "js", code: sunflower },
+  { id: "example:text-on-circle", name: "Text on a circle", group: "Misc", lang: "js", code: textOnCircle },
+  { id: "example:shape-generator", name: "Shapes: squircle, blob, wave, star", group: "Misc", lang: "js", code: shapeGenerator },
   { id: "example:arrange-grid", name: "Arrange the selection in a grid", group: "Misc", lang: "js", code: arrangeGrid },
   { id: "example:random-colours", name: "Random colours", group: "Misc", lang: "js", code: randomColours },
   { id: "example:sort-layers", name: "Sort layers by name", group: "Misc", lang: "js", code: sortLayers },
@@ -8647,6 +10450,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:translate-texts", name: "Translations: export the texts, import them back", group: "Misc", lang: "js", code: translateTexts },
   { id: "example:spell-check", name: "Check the spelling (English, German)", group: "Misc", lang: "js", code: spellCheck },
   { id: "example:chart-from-table", name: "Chart from a table: bars, lines, donut", group: "Misc", lang: "js", code: chartFromTable },
+  { id: "example:sticky-notes", name: "Sticky notes from a list", group: "Misc", lang: "js", code: stickyNotes },
   { id: "example:placeholder", name: "Lorem ipsum generator", group: "Misc", lang: "js", code: placeholder },
   { id: "example:gradients", name: "Random gradients", group: "Misc", lang: "js", code: gradients },
   { id: "example:truchet", name: "Truchet tiles", group: "Misc", lang: "js", code: truchet },
