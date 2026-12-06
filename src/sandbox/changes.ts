@@ -27,6 +27,8 @@ interface Snap {
   props: Record<string, Value>;
 }
 export interface Snapshot {
+  /** The file it was taken in: a script may open another (penpotMgmt). */
+  file: string | null;
   scope: "file" | "page";
   pages: string[];
   shapes: Map<string, Snap>;
@@ -125,7 +127,7 @@ export function takeSnapshot(): Snapshot | null {
         });
       }
     }
-    return { scope, pages: list.map((p) => p.id), shapes };
+    return { file: read(() => penpot.currentFile?.id ?? null), scope, pages: list.map((p) => p.id), shapes };
   };
   return take(pages, "file") ?? take([current], "page");
 }

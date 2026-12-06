@@ -162,6 +162,47 @@ export class ScriptRunner {
   }
 
   /**
+   * Whether a file is open. Always, unless Penpot says it shows the
+   * dashboard: Script Console as a global plugin (Penpot 2.20+) runs on
+   * there, with `penpotMgmt` but without a page to work on.
+   */
+  workspaceReady(): boolean {
+    const management = this.context.penpotMgmt as { workspace?: { status?: string } } | null;
+    return !management || management.workspace?.status === "ready";
+  }
+
+  /** Whether this Penpot can tell when changes are saved (2.20 and later). */
+  canWaitForSave(): boolean {
+    if (!this.workspaceReady()) return false;
+    try {
+      return typeof (penpot as { waitForSave?: unknown }).waitForSave === "function";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Waits until Penpot has saved what the run changed (at once when there
+   * is nothing to save). When it could not, the code says why:
+   * save-timeout, rolled-back (the server refused and Penpot undid the
+   * changes), save-retrying, save-failed or the server's own.
+   */
+  async waitForSave(timeoutMs = 30_000): Promise<{ saved: boolean; code?: string; message?: string }> {
+    try {
+      await penpot.waitForSave(timeoutMs);
+      return { saved: true };
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      return { saved: false, code: typeof code === "string" ? code : "save-failed", message: errorText(e) };
+    }
+  }
+
+  /** Another file is open now: the layers selected before are not here. */
+  forgetSelection(): void {
+    this.selected = [];
+  }
+
+  /**
    * The function parameters a script gets: the MCP's globals, timers that
    * Stop can clear, and the loop check. The order of the keys is the
    * parameter order, so it must not depend on the run.
@@ -474,8 +515,10 @@ export class ScriptRunner {
     console.resetLog();
 
     // Same as the MCP: natural child order and validation errors that throw
-    // while the script runs, restored afterwards.
-    const flags = (penpot as { flags?: { naturalChildOrdering: boolean; throwValidationErrors: boolean } }).flags;
+    // while the script runs, restored afterwards. In the dashboard (a global
+    // plugin with no file open) Penpot answers nothing about a file: no flags.
+    const inFile = this.workspaceReady();
+    const flags = inFile ? readFlags() : null;
     let originalNaturalChildOrdering: boolean | undefined;
     let originalThrowValidationErrors: boolean | undefined;
     if (flags) {
@@ -483,7 +526,7 @@ export class ScriptRunner {
       originalThrowValidationErrors = flags.throwValidationErrors;
       flags.naturalChildOrdering = true;
       flags.throwValidationErrors = true;
-    } else {
+    } else if (inFile) {
       warnings.push(
         "This Penpot has no penpot.flags, so child order and validation may differ from the MCP.",
       );
@@ -541,8 +584,7 @@ export class ScriptRunner {
       // Like the MCP: let Penpot finish pending layout work first. Penpot
       // waits up to 30 s by itself; a Penpot whose renderer broke may never
       // settle, so wait less, say so, and run anyway.
-      const management = this.context.penpotMgmt as { workspace?: { status?: string } } | null;
-      if ((!management || management.workspace?.status === "ready") && penpot.waitForLayoutUpdate) {
+      if (this.workspaceReady() && penpot.waitForLayoutUpdate) {
         this.send?.({ type: "run-phase", runId, phase: "layout" });
         let timer: number | undefined;
         try {
@@ -576,17 +618,20 @@ export class ScriptRunner {
       }
       // The file as it was, to tell afterwards what the run changed.
       let before: Snapshot | null | undefined;
-      if (reportChanges) before = safely(takeSnapshot);
+      if (reportChanges && inFile) before = safely(takeSnapshot);
       changesOf = () => {
         if (before === undefined) return undefined;
         if (before === null) return null;
+        if (!this.workspaceReady()) return undefined;
         const after = safely(takeSnapshot);
+        // The script opened another file: there is nothing to compare with.
+        if (after && after.file !== before.file) return undefined;
         return after && after.scope === before.scope ? compare(before, after) : null;
       };
       // One run, one undo step: ⌘Z takes back everything the script changed,
       // also when it failed or was stopped half-way. Penpot nests these
       // blocks, drops an empty one, and closes one after 20 s by itself.
-      undoBlock = beginUndo(warnings);
+      undoBlock = inFile ? beginUndo(warnings) : null;
       state.lastBeat = Date.now();
       const running = fn(...Object.values(this.globalsFor(state)));
       // When Stop wins the race, the script's own promise may still settle.
@@ -621,8 +666,13 @@ export class ScriptRunner {
       clearInterval(heartbeat);
       if (this.current === state) this.current = null;
       if (flags) {
-        flags.naturalChildOrdering = originalNaturalChildOrdering!;
-        flags.throwValidationErrors = originalThrowValidationErrors!;
+        // The script may have left the file (penpotMgmt): then there is nothing to restore.
+        try {
+          flags.naturalChildOrdering = originalNaturalChildOrdering!;
+          flags.throwValidationErrors = originalThrowValidationErrors!;
+        } catch {
+          // Gone with the file.
+        }
       }
     }
   }
@@ -743,8 +793,24 @@ const PROBE_STATE: RunState = {
 // Typed loosely: older Penpot versions may lack `history`.
 type History = { undoBlockBegin?: () => Symbol; undoBlockFinish?: (id: Symbol) => void };
 
+type Flags = { naturalChildOrdering: boolean; throwValidationErrors: boolean };
+
+/** Penpot's flags, or null when this Penpot has none (or no file is open). */
+function readFlags(): Flags | null {
+  try {
+    return (penpot as { flags?: Flags }).flags ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function beginUndo(warnings: string[]): Symbol | null {
-  const history = (penpot as { history?: History }).history;
+  let history: History | undefined;
+  try {
+    history = (penpot as { history?: History }).history;
+  } catch {
+    return null;
+  }
   if (!history?.undoBlockBegin) return null;
   try {
     return history.undoBlockBegin();

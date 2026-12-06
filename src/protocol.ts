@@ -192,7 +192,11 @@ export type PluginToUi =
       draft: Draft | null;
       storageAvailable: boolean;
       windowSize: { width: number; height: number } | null;
+      /** Where Penpot is (Penpot 2.20+); absent when it cannot say. */
+      workspace?: Workspace;
     }
+  /** Penpot opened another file, or the dashboard (Script Console runs on as a global plugin). */
+  | { type: "workspace"; workspace: Workspace }
   | { type: "window-size"; width: number; height: number }
   /** notify()/alert(): a short message in the panel. */
   | { type: "notify"; runId: number; text: string; level: "info" | "warn" }
@@ -242,4 +246,16 @@ export type PluginToUi =
       warnings: string[];
       /** What the run changed; null when the file was too big to compare. */
       changes?: ChangeReport | null;
-    };
+      /** A run-saved follows once Penpot has saved (or failed to). */
+      saving?: boolean;
+    }
+  /** Whether Penpot saved what the run changed (penpot.waitForSave, Penpot 2.20+). */
+  | { type: "run-saved"; runId: number; saved: boolean; code?: string; message?: string }
+  /** Penpot's server rejected changes and Penpot undid them (contentrollback, Penpot 2.20+). */
+  | { type: "rollback"; files: number; pages: number; shapes: number };
+
+/** The open file, or none (the dashboard). */
+export interface Workspace {
+  status: "none" | "loading" | "ready";
+  fileName: string | null;
+}

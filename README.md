@@ -42,6 +42,17 @@ change that once took an AI session is a script you can keep, rerun and share.
   all. Files with more than 4,000 layers are compared on the open page
   only, or not at all. Switch it off in the settings. (The plugin API
   cannot undo, so there is no dry run; one ⌘Z in Penpot takes a run back.)
+- **Saved?** On Penpot 2.20 and later the status line says when Penpot has
+  saved what a run changed (*saving…*, then *saved*), and the next run
+  waits for that. If Penpot could not save, or its server refused the
+  changes and Penpot undid them, the output says so.
+- **Across files**: on Penpot 2.20 and later Script Console is a global
+  plugin. It stays open when you go to the dashboard or open another file
+  (your scripts, `storage` and the history stay too), and scripts get
+  `penpotMgmt` to find, open, create and move teams' projects and files. A
+  script can open one file after another and work in each (the *every file
+  of a project* example). In the dashboard the console says that no file is
+  open; `penpot.currentPage` and the layers need one.
 - **History**: the last 20 runs of the session with their output; *Open its
   code* puts the code that ran back in the editor.
 - **Output**: the captured `console.log`/`info`/`warn`/`error` lines (with
@@ -104,9 +115,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 154 in eight groups:
+- **Examples**, 156 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (60): check the design (colours from no library; colours,
+  - *Penpot* (62): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -159,9 +170,13 @@ change that once took an AI session is a script you can keep, rerun and share.
     show and unlock everything; remove empty boards and groups; round to
     whole pixels; save the page's colours to the library; repeat a layer in
     a grid; a file overview (versions, libraries, who is here); save a
-    version; list the comments on a page; the comments as a report for a
-    ticket or a review (Markdown and HTML, a picture of each spot with its
-    pin); comment on the selected layers;
+    version (after Penpot has saved everything); find and open a file in
+    all your teams; do something in every file of a project (count the
+    layers, list the fonts, find a text, or your own code), back in the
+    file you started in; list the comments on a page; the comments as a
+    report for a ticket or a review (Markdown and HTML, a picture of each
+    spot with its pin and a link to its board); comment on the selected
+    layers;
     watch the selection live; keep icon components in step with a folder
     of SVG files (new ones become components, changed ones get the new
     artwork and their copies follow; a fingerprint per icon tells what
@@ -276,7 +291,7 @@ The same as the MCP's `execute_code`:
 | `penpotUtils` | The MCP's helpers: `findShapes`, `findShape`, `getPages`, `getPageById`, `shapeStructure`, `tokenOverview`, … |
 | `storage`     | An object that keeps its contents between runs while the plugin is open.  |
 | `console`     | Writes to the output panel.                                                |
-| `penpotMgmt`  | Penpot's management API when available, otherwise `null`.                  |
+| `penpotMgmt`  | Teams, projects and files: list, find, open, create, rename, move (Penpot 2.20 and later; otherwise `null`). |
 
 Script Console adds helpers of its own. A script that uses them runs here
 only, not through the MCP. All of them autocomplete and are in the API
@@ -410,8 +425,12 @@ keys, so a deleted script keeps its key with an empty value.
   works, but a change to a shape on another page fails with *Cannot modify a
   page that is not currently active*. Open the page first with
   `await penpot.openPage(page)`; the *Hide boards* example shows how.
-- A copy whose library was unlinked throws on `shape.component()`; wrap the
-  call in `try`. The *missing main component* example does.
+- A copy whose library was unlinked throws on `shape.component()` before
+  Penpot 2.20 (since then it gives `null`); wrap the call in `try`. The
+  *missing main component* example does.
+- After `penpotMgmt.openFile()` the open file is another one: get pages and
+  layers again (`penpot.currentFile`, `penpotUtils.getPages()`); objects from
+  the file before no longer work.
 - A script runs in Penpot's tab, so while it computes without pausing,
   Penpot does not respond. For long work, pause now and then with
   `await new Promise(r => setTimeout(r))`; then Stop works at once and the
@@ -451,7 +470,16 @@ paste `https://script-console.girafic.net/manifest.json` and choose
 - `user:read` — your name and who else has the file open (the file overview);
 - `allow:localstorage` — keep your saved scripts;
 - `allow:downloads` — save files: your scripts, and what scripts save with
-  `download()` (the export examples).
+  `download()` (the export examples);
+- `allow:global` — stay open across the dashboard and files (Penpot 2.20
+  and later; it comes with the manifest's `"scope": "global"`);
+- `manage:projects`, `manage:teams` — scripts may create, rename and move
+  projects and list your teams through `penpotMgmt` (Penpot 2.20 and
+  later). Script Console does not ask for `manage:delete`: no script can
+  delete files, projects or teams.
+
+Older Penpot versions skip what they do not know and run Script Console as
+before, inside the open file.
 
 ## Development
 

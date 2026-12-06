@@ -667,6 +667,14 @@ return JSON.stringify(1);`,
       report(true, `example ${id}: checked below (it draws on a page of its own and goes there)`);
       continue;
     }
+    if (id === "example:open-file" || id === "example:every-file") {
+      // On Penpot 2.20+ they would open other files and leave this one.
+      const r = await u.run(`return penpotMgmt === null ? "none" : "here";`);
+      if (r.output.includes('"here"')) {
+        report(true, `example ${id}: skipped, it opens other files (penpotMgmt is here)`);
+        continue;
+      }
+    }
     if (id === "example:calendar") {
       report(true, `example ${id}: checked below, with one month (a whole year is twelve boards of 40 texts)`);
       continue;
@@ -2428,6 +2436,57 @@ return JSON.stringify(1);`);
     await page.waitForTimeout(400);
   }
   report((await u.saved()).length === 0, "cleaned up", await u.saved());
+
+  // --- a global plugin (Penpot 2.20+): other files, a project, the dashboard -------
+  // Last, because it leaves the test file.
+  const where = () => u.json(`return JSON.stringify({ file: penpot.currentFile?.name ?? null, status: penpotMgmt?.workspace.status ?? null });`);
+  if ((await where()).status !== "ready") {
+    report(true, "global plugin: skipped, this Penpot gives no penpotMgmt");
+  } else {
+    const stamp = Date.now();
+    const settings = frame.getByRole("group", { name: "Script settings" });
+    const other = await createFile(page, `sc-e2e other ${stamp}`);
+    files.push(other);
+    const home = await where();
+    // Find and open a file, then back with penpotMgmt.openFile.
+    await u.pick("example:open-file");
+    let started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 60_000 });
+    const openWin = frame.frameLocator(".sc-window-frame").first();
+    await openWin.getByLabel("Find a file").fill(`sc-e2e other ${stamp}`);
+    await openWin.getByLabel("Find a file").press("Enter");
+    await openWin.getByText(`Opened sc-e2e other ${stamp}.`).waitFor({ timeout: 60_000 });
+    await frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+    let r = await u.done(started, 30_000);
+    const opened = await where();
+    report(r.ok && opened.file === `sc-e2e other ${stamp}` && page.url().includes(other.fileId), "global plugin: Open a file opens it, the console stays open", opened);
+
+    // Every file of a project: a project of two files made through penpotMgmt.
+    const project = await u.json(`const [team] = (await penpotMgmt.listTeams()).filter(t => t.isDefault);
+const p = await team.createProject({ name: "sc-e2e project ${stamp}" });
+await p.createFile({ name: "One" });
+await p.createFile({ name: "Two" });
+return JSON.stringify(p.id);`);
+    await u.pick("example:every-file");
+    await settings.getByLabel("Project (empty: the one of the open file)").fill(`sc-e2e project ${stamp}`);
+    r = await u.done(await u.start(), 180_000);
+    await settings.getByLabel("Project (empty: the one of the open file)").fill("");
+    const afterAll = await where();
+    await rpc(page, "delete-project", { id: project }).catch((e) => console.log("  [cleanup]", e.message));
+    report(r.ok && /file: "One"/.test(r.output) && /file: "Two"/.test(r.output) && afterAll.file === opened.file,
+      "global plugin: every file of a project, back in the file it started in", { afterAll, out: r.output.replace(/\n/g, " | ").slice(0, 200) });
+
+    // The dashboard: the console stays, says no file is open, and scripts run there.
+    await page.evaluate((team) => { location.hash = `#/dashboard/recent?team-id=${team}`; }, other.teamId);
+    await page.waitForTimeout(4000);
+    const note = await frame.locator(".workspace-note").innerText({ timeout: 15_000 }).catch(() => null);
+    const there = await where().catch((e) => ({ error: e.message }));
+    report(/No file open/.test(note ?? "") && there.status === "none", "global plugin: in the dashboard the console says no file is open, scripts run", { note, there });
+    await u.json(`await penpotMgmt.openFile(${JSON.stringify(file.fileId)}, { teamId: ${JSON.stringify(file.teamId)} }); return JSON.stringify(1);`);
+    await page.waitForTimeout(2000);
+    const back = await where();
+    report(back.file === home.file && (await frame.locator(".workspace-note").count()) === 0, "global plugin: penpotMgmt.openFile from the dashboard, the note goes", back);
+  }
 } catch (e) {
   const where = (e.stack ?? "").split("\n").find((l) => l.includes("devenv.mjs")) ?? "";
   report(false, "harness", `${e.message}\n  at ${where.trim()}`);

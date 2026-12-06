@@ -41,6 +41,8 @@ export interface RunView {
   changes?: ChangeReport | null;
   /** Set when the run was a line typed in the console: that line. */
   line?: string;
+  /** Penpot 2.20+: whether what the run changed is saved yet; failures are in `warnings`. */
+  saved?: "saving" | "saved" | "failed";
 }
 
 /** An earlier run shown in the panel (from the history). */
@@ -270,11 +272,32 @@ function Status({
   }
   if (!run) return <span className="status">Output</span>;
   const ms = `${run.ms} ms`;
-  if (run.ok) return <span className="status status-ok">✓ Done · {ms}</span>;
-  if (run.error?.name === "Stopped") return <span className="status status-stopped">■ Stopped · {ms}</span>;
+  // A run that changed nothing has nothing to save: no need to say so.
+  const unchanged = run.changes ? run.changes.changed + run.changes.created + run.changes.deleted === 0 : false;
+  const save =
+    run.saved === "failed" ? (
+      <span className="status-unsaved"> · not saved</span>
+    ) : run.saved && !unchanged ? (
+      <span className="status-save"> · {run.saved === "saving" ? "saving…" : "saved"}</span>
+    ) : null;
+  if (run.ok)
+    return (
+      <span className="status status-ok">
+        ✓ Done · {ms}
+        {save}
+      </span>
+    );
+  if (run.error?.name === "Stopped")
+    return (
+      <span className="status status-stopped">
+        ■ Stopped · {ms}
+        {save}
+      </span>
+    );
   return (
     <span className="status status-error">
       ✕ {run.error?.name ?? "Error"} · {ms}
+      {save}
     </span>
   );
 }

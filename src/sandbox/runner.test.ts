@@ -123,6 +123,54 @@ return "done";`,
   });
 });
 
+describe("saving (Penpot 2.20+: waitForSave)", () => {
+  const penpotMock = () => (globalThis as { penpot: Record<string, unknown> }).penpot;
+
+  test("an older Penpot cannot tell: no save check", () => {
+    expect(new ScriptRunner(null).canWaitForSave()).toBe(false);
+  });
+
+  test("saved, and the code Penpot gives when it could not save", async () => {
+    let fail: { code?: string; message: string } | null = null;
+    penpotMock().waitForSave = (timeout?: number) => {
+      expect(timeout).toBe(30_000);
+      if (!fail) return Promise.resolve();
+      return Promise.reject(Object.assign(new Error(fail.message), fail.code ? { code: fail.code } : {}));
+    };
+    const runner = new ScriptRunner(null);
+    expect(runner.canWaitForSave()).toBe(true);
+    expect(await runner.waitForSave()).toEqual({ saved: true });
+    fail = { code: "rolled-back", message: "The server refused the changes" };
+    expect(await runner.waitForSave()).toEqual({ saved: false, code: "rolled-back", message: "The server refused the changes" });
+    fail = { message: "Something else" };
+    expect(await runner.waitForSave()).toEqual({ saved: false, code: "save-failed", message: "Something else" });
+  });
+});
+
+describe("a script that opens another file (penpotMgmt)", () => {
+  test("gets no change report: the files cannot be compared", async () => {
+    const page = (id: string, file: string) => {
+      const root: Record<string, unknown> = { id: `${id}-root`, name: "root", type: "frame", children: [] };
+      return { file, page: { id, name: id, root } };
+    };
+    const one = page("p1", "file-1"), two = page("p2", "file-2");
+    const mock = (globalThis as { penpot: Record<string, unknown> }).penpot;
+    const open = (f: typeof one) => {
+      mock.currentPage = f.page;
+      mock.currentFile = { id: f.file, pages: [f.page] };
+    };
+    open(one);
+    (globalThis as Record<string, unknown>).switchFile = () => open(two);
+    const runner = new ScriptRunner(null);
+    const same = await runner.run("return 1;", 1, null, {}, true);
+    expect(same.changes).toEqual(expect.objectContaining({ changed: 0, created: 0, deleted: 0 }));
+    const moved = await runner.run("globalThis.switchFile(); return 1;", 2, null, {}, true);
+    expect(moved.ok).toBe(true);
+    expect(moved.changes).toBeUndefined();
+    delete (globalThis as Record<string, unknown>).switchFile;
+  });
+});
+
 describe("console helpers", () => {
   test("$0 … $4: the selected layer, then the ones selected before", async () => {
     const shapes: Record<string, { id: string; name: string }> = {

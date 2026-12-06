@@ -30,7 +30,7 @@ import {
   type Compiled,
 } from "./editor/monaco";
 import { EXAMPLES, NEW_SCRIPT } from "./examples";
-import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin } from "./protocol";
+import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin, Workspace } from "./protocol";
 import { copyText } from "./ui/clipboard";
 import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
 import { fetchScripts, LONG_LINK, readShareLink, shareLink, toMarkdown } from "./ui/share";
@@ -96,6 +96,20 @@ function inlineValues(log: LogEntry[], compiled: Compiled): InlineValue[] {
       .join("\n");
     return { line, text, hover, level };
   });
+}
+
+/** What a failed save means, by the code Penpot's waitForSave rejects with. */
+function notSavedText(code: string | undefined, message: string | undefined): string {
+  switch (code) {
+    case "rolled-back":
+      return "Penpot's server refused these changes, and Penpot undid them.";
+    case "save-timeout":
+      return "Penpot has not saved these changes within 30 s. It may still save them: watch its save indicator.";
+    case "save-retrying":
+      return "An earlier save failed and Penpot keeps trying: these changes are not saved yet.";
+    default:
+      return `Penpot could not save these changes (${code ?? "save-failed"}${message ? `: ${message}` : ""}).`;
+  }
 }
 
 export default function App() {
@@ -180,6 +194,10 @@ export default function App() {
     /** Set for a line typed in the console: it leaves the editor alone. */
     line?: string;
   } | null>(null);
+  /** The last run with a result: Penpot's word on saving it comes later. */
+  const lastRun = useRef<{ runId: number; entryId: number } | null>(null);
+  /** Penpot 2.20+: the open file, or none (the dashboard, for a global plugin). */
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
   /** Runs above the last one: what ran before the console lines. */
   const [earlier, setEarlier] = useState<RunView[]>([]);
   const [runningLine, setRunningLine] = useState<string | null>(null);
@@ -250,6 +268,7 @@ export default function App() {
           setWindowSize(msg.windowSize);
           setScripts(msg.scripts);
           setFileScripts(msg.fileScripts ?? []);
+          setWorkspace(msg.workspace ?? null);
           const draft = msg.draft;
           if (draft) {
             const source =
@@ -349,6 +368,28 @@ export default function App() {
         case "input-close":
           setSliders((list) => list.filter((s) => s.inputId !== msg.inputId));
           break;
+        case "workspace":
+          setWorkspace(msg.workspace);
+          break;
+        case "run-saved": {
+          const last = lastRun.current;
+          if (!last || last.runId !== msg.runId) return;
+          const patch = (v: RunView): RunView =>
+            msg.saved
+              ? { ...v, saved: "saved" }
+              : { ...v, saved: "failed", warnings: [...v.warnings, notSavedText(msg.code, msg.message)] };
+          setRun((v) => (v ? patch(v) : v));
+          setHistory((list) => list.map((e) => (e.id === last.entryId ? { ...e, view: patch(e.view) } : e)));
+          break;
+        }
+        case "rollback": {
+          const text =
+            `Penpot's server refused changes and Penpot undid them (${msg.shapes} ${msg.shapes === 1 ? "layer" : "layers"}` +
+            ` on ${msg.pages} ${msg.pages === 1 ? "page" : "pages"}). Look at what the script did, then run it again.`;
+          setRun((v) => (v && !v.warnings.includes(text) ? { ...v, warnings: [...v.warnings, text] } : v));
+          flashRef.current(text);
+          break;
+        }
         case "run-phase": {
           const p = pending.current;
           if (p && p.runId === msg.runId) setPhase(msg.phase);
@@ -378,6 +419,7 @@ export default function App() {
             ms: msg.ms,
             warnings: msg.warnings,
             changes: msg.changes,
+            ...(msg.saving ? { saved: "saving" as const } : {}),
             ...(p.line !== undefined ? { line: p.line } : {}),
           };
           if (msg.error && p.line !== undefined) {
@@ -412,6 +454,7 @@ export default function App() {
           setRuns((n) => n + 1);
           const entry: HistoryEntry = { id: ++historySeq.current, at: Date.now(), ...p.source, view };
           setHistory((list) => [entry, ...list].slice(0, 20));
+          lastRun.current = { runId: msg.runId, entryId: entry.id };
           if (openAfterRun.current) setTimeout(() => openAfterRunNow.current(), 0);
           break;
         }
@@ -1187,6 +1230,13 @@ export default function App() {
           e.target.value = "";
         }}
       />
+      {workspace && workspace.status !== "ready" && (
+        <div className="workspace-note" role="status">
+          {workspace.status === "loading"
+            ? "Opening a file…"
+            : "No file open. Scripts can find and open files with penpotMgmt; penpot.currentPage and the layers need an open file."}
+        </div>
+      )}
       {paramSpecs.length > 0 && !reference && (
         <ParamsBar specs={paramSpecs} values={paramValues[paramKey] ?? {}} onChange={setParam} onReset={resetParams} />
       )}

@@ -7,7 +7,7 @@
 // The sandbox: it has `penpot`, no DOM. Scripts run here; the UI iframe
 // (main.tsx) only edits them and shows what comes back.
 
-import type { PluginToUi, UiToPlugin } from "./protocol";
+import type { PluginToUi, UiToPlugin, Workspace } from "./protocol";
 import { ScriptRunner } from "./sandbox/runner";
 import {
   deleteScript,
@@ -41,6 +41,23 @@ penpot.on("themechange", (theme) => {
 // The layers selected lately, for $0 … $4.
 penpot.on("selectionchange", (ids) => runner.noteSelection((ids as string[] | undefined) ?? []));
 
+// Penpot 2.20 and later; an older Penpot does not know these events.
+listen(() =>
+  // The server refused changes and Penpot undid them: say so in the panel.
+  penpot.on("contentrollback", (undone) =>
+    send({ type: "rollback", files: undone.fileIds.length, pages: undone.pageIds.length, shapes: undone.shapeIds.length }),
+  ),
+);
+// As a global plugin, Script Console stays open when the user goes to the
+// dashboard or another file: the file's scripts and the recent layers change.
+listen(() =>
+  penpot.on("workspacechange", (workspace) => {
+    runner.forgetSelection();
+    send({ type: "workspace", workspace: workspaceOf(workspace) });
+    if (workspace.status !== "loading") send({ type: "file-scripts", scripts: safeFileScripts() });
+  }),
+);
+
 // One script at a time: a second Run waits for the first to finish.
 let queue: Promise<void> = Promise.resolve();
 
@@ -55,14 +72,17 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
         draft: loadDraft(),
         storageAvailable: storageAvailable(),
         windowSize: penpot.ui.size ?? windowSize,
+        workspace: currentWorkspace(),
       });
       break;
     case "run": {
       const { runId, code, limitMs, params, changes } = msg;
       queue = queue.then(async () => {
         const outcome = await runner.run(code, runId, limitMs ?? null, params ?? {}, changes === true);
+        // Penpot 2.20+ tells when the changes are saved; the next run waits for that.
+        const saving = runner.canWaitForSave();
         try {
-          send({ type: "run-result", runId, ...outcome });
+          send({ type: "run-result", runId, ...outcome, saving });
         } catch (e) {
           // Should not happen, everything is serialized; but never leave the UI waiting.
           send({
@@ -73,8 +93,10 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
             ms: outcome.ms,
             warnings: outcome.warnings,
             error: { name: "Internal error", message: `Could not send the result: ${String(e)}` },
+            saving,
           });
         }
+        if (saving) send({ type: "run-saved", runId, ...(await runner.waitForSave()) });
       });
       break;
     }
@@ -147,6 +169,29 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
       break;
   }
 });
+
+/** Registers a listener for an event this Penpot may not have. */
+function listen(register: () => unknown): void {
+  try {
+    register();
+  } catch {
+    // An older Penpot: nothing to listen to.
+  }
+}
+
+function workspaceOf(w: { status: Workspace["status"]; fileName: string | null }): Workspace {
+  return { status: w.status, fileName: w.fileName };
+}
+
+/** Where Penpot is, when it can say (global plugins, Penpot 2.20+). */
+function currentWorkspace(): Workspace | undefined {
+  try {
+    const w = (typeof penpotMgmt === "undefined" ? null : penpotMgmt)?.workspace;
+    return w ? workspaceOf(w) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The file's scripts, or none when the file cannot be read. */
 function safeFileScripts() {

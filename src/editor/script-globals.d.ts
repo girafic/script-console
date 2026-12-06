@@ -41,8 +41,9 @@ declare const $4: import("@penpot/plugin-types").Shape | null;
  */
 declare function copy<T>(value: T): T;
 
-/** Penpot's management API when the plugin has access to it; otherwise `null`. */
-declare const penpotMgmt: any;
+// `penpotMgmt` (teams, projects and files) is declared by @penpot/plugin-types
+// too. The console passes it on where Penpot gives it to the plugin (Penpot
+// 2.20 and later); elsewhere it is null.
 
 /** Writes to the Script Console output panel. */
 declare const console: {

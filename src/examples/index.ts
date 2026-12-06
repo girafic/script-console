@@ -2776,7 +2776,8 @@ const boardToCode = `// Turns the selected board into code: the HTML and CSS of 
 // view, and the same as a React component, in a window with a live
 // preview at the board's size. Copy each part, or download them as a zip
 // (index.html, styles.css and the component). Fonts come with @font-face
-// rules; pictures stay links to this Penpot.
+// rules; pictures stay links to this Penpot. On Penpot 2.20 and later the
+// CSS and the component say which board they come from, with a link.
 const layer = selection().find(s => s.type === "board") ?? selection()[0];
 if (!layer) return "Select a board (or any layer) to turn into code.";
 
@@ -2786,6 +2787,16 @@ const fonts = await penpot.generateFontFaces([layer]);
 // "Sign-in form" → SignInForm
 const component = layer.name.replace(/[^A-Za-z0-9]+(.)?/g, (_, c) => (c ? c.toUpperCase() : "")).replace(/^[^A-Za-z]+/, "").replace(/^./, c => c.toUpperCase()) || "Design";
 const size = { width: Math.round(layer.width), height: Math.round(layer.height) };
+// A link into this file, to a page or a board on it: Penpot 2.20 and later
+// know their own address (penpot.location); older ones give no link.
+const linkTo = (pageId, boardId) => {
+  const href = penpot.location?.href;
+  const q = href ? href.lastIndexOf("?") : -1;
+  if (q < 0) return null;
+  const keep = href.slice(q + 1).split("&").filter(p => p && !/^(page-id|board-id)=/.test(p));
+  return \`\${href.slice(0, q + 1)}\${[...keep, \`page-id=\${pageId}\`, ...(boardId ? [\`board-id=\${boardId}\`] : [])].join("&")}\`;
+};
+const link = linkTo(penpot.currentPage.id, layer.type === "board" ? layer.id : undefined);
 
 const win = createWindow({ title: \`Code · \${layer.name}\`, width: 760, height: 640 }, w => {
   const el = (name, attrs, ...children) => w.createElement(name, attrs, ...children);
@@ -2824,7 +2835,8 @@ const win = createWindow({ title: \`Code · \${layer.name}\`, width: 760, height
     const families = [...new Set([...data.css.matchAll(/font-family:\\s*"([^"]+)";/g)].map(m => m[1]))];
     const google = f => (f === "sourcesanspro" ? "Source Sans 3" : f);
     const css = data.css.replace(/font-family:\\s*"([^"]+)";/g, (_, f) => \`font-family: "\${f}"\${google(f) !== f ? \`, "\${google(f)}"\` : ""}, system-ui, sans-serif;\`);
-    const styles = \`\${data.fonts.trim()}\\n\\n\${prelude}\\n\${css.trim()}\\n\`;
+    const source = data.link ? \`Made from the board "\${data.name}" in Penpot: \${data.link}\` : "";
+    const styles = \`\${source ? \`/* \${source.replace(/\\*\\//g, "* /")} */\\n\\n\` : ""}\${data.fonts.trim()}\\n\\n\${prelude}\\n\${css.trim()}\\n\`;
     const weights = [...new Set([...data.css.matchAll(/font-weight:\\s*(\\d+)/g)].map(m => m[1]))].sort();
     const fontLinks = families.map(f => \`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=\${encodeURIComponent(google(f))}\${weights.length ? \`:wght@\${weights.join(";")}\` : ""}&display=swap">\`).join("");
     const page = \`<!doctype html>\\n<html lang="en">\\n<head>\\n<meta charset="utf-8">\\n<meta name="viewport" content="width=device-width, initial-scale=1">\\n<title>\${data.name.replace(/</g, "&lt;")}</title>\\n<link rel="stylesheet" href="styles.css">\\n</head>\\n<body>\\n<main style="width: \${data.size.width}px; min-height: \${data.size.height}px; margin: 0 auto;">\\n\${html}\\n</main>\\n</body>\\n</html>\\n\`;
@@ -2851,7 +2863,7 @@ const win = createWindow({ title: \`Code · \${layer.name}\`, width: 760, height
       if (kids.length === 0) return \`\${pad}\${open} />\`;
       return \`\${pad}\${open}>\\n\${kids.join("\\n")}\\n\${pad}</\${node.localName}>\`;
     };
-    const react = \`import "./styles.css";\\n\\nexport function \${data.component}() {\\n  return (\\n\${jsx(root, "    ")}\\n  );\\n}\\n\`;
+    const react = \`\${source ? \`// \${source}\\n\` : ""}import "./styles.css";\\n\\nexport function \${data.component}() {\\n  return (\\n\${jsx(root, "    ")}\\n  );\\n}\\n\`;
 
     const files = { "index.html": page, "styles.css": styles, [\`\${data.component}.jsx\`]: react };
     const pane = el("div", { class: "pane" });
@@ -2897,7 +2909,7 @@ const win = createWindow({ title: \`Code · \${layer.name}\`, width: 760, height
     show("Preview");
   };
 });
-win.send({ markup, css, fonts, component, size, name: layer.name });
+win.send({ markup, css, fonts, component, size, name: layer.name, link });
 win.onmessage = ({ data }) => {
   if (data.files) download(\`\${component}.zip\`, data.files);
 };
@@ -3652,10 +3664,21 @@ const variants = c => Object.entries(c.variantProps ?? {}).map(([k, v]) => \`\${
 // --- DESIGN.md ---------------------------------------------------------------------
 // Plain where YAML reads it as text (a word first); quoted otherwise ("#3d5afe" would be a comment).
 const yaml = v => (/^[A-Za-z][\\w .()-]*$/.test(String(v)) && !/\\s$/.test(String(v)) ? String(v) : JSON.stringify(String(v)));
+// A link into this file, to a page or a board on it: Penpot 2.20 and later
+// know their own address (penpot.location); older ones give no link.
+const linkTo = (pageId, boardId) => {
+  const href = penpot.location?.href;
+  const q = href ? href.lastIndexOf("?") : -1;
+  if (q < 0) return null;
+  const keep = href.slice(q + 1).split("&").filter(p => p && !/^(page-id|board-id)=/.test(p));
+  return \`\${href.slice(0, q + 1)}\${[...keep, \`page-id=\${pageId}\`, ...(boardId ? [\`board-id=\${boardId}\`] : [])].join("&")}\`;
+};
+const fileLink = linkTo(penpot.currentPage.id)?.replace(/&page-id=[^&]*$/, "");
 const front = [
   "---",
   \`name: \${yaml(TITLE)}\`,
   \`generated: \${new Date().toISOString().slice(0, 10)}\`,
+  ...(fileLink ? [\`source: \${yaml(fileLink)}\`] : []),
   "colors:",
   ...(colours.length || colourTokens.length ? [...colours.map(c => \`  \${slug(name(c))}: \${yaml(hexOf(c.color))}\`), ...colourTokens.map(t => \`  \${slug(t.name)}: \${yaml(hexOf(t.resolvedValue))}\`)] : ["  {}"]),
   "typography:",
@@ -3677,7 +3700,7 @@ const md = \`\${front}
 
 ## Overview
 
-\${pages.length} \${pages.length === 1 ? "page" : "pages"}: \${boardsPer.map(([n, b, all]) => \`\${n} (\${b} boards, \${all} layers)\`).join(", ")}.
+\${fileLink ? \`Made from [the Penpot file](\${fileLink}).\\n\\n\` : ""}\${pages.length} \${pages.length === 1 ? "page" : "pages"}: \${boardsPer.map(([n, b, all]) => \`\${n} (\${b} boards, \${all} layers)\`).join(", ")}.
 The library has \${count(colours.length, "colour")}, \${count(typographies.length, "typography", "typographies")} and \${count(components.length, "component")}; the active token sets have \${count(tokens.size, "token")}.
 
 ## Colours
@@ -4563,7 +4586,8 @@ const commentReport = `// Writes the comments of this page down as a report, for
 // review: each thread with its number, its board, who wrote what and when,
 // and a picture of the spot (the board around the pin, the pin marked).
 // You get a zip: report.md with its pictures in images/, and report.html
-// with everything in one file to open or send.
+// with everything in one file to open or send. On Penpot 2.20 and later
+// each thread links to its board in Penpot.
 const RESOLVED = param("Resolved threads too", false);
 const AROUND = param("Picture of the area around the pin (px)", 480, { min: 160, max: 2000, step: 20 });
 
@@ -4576,6 +4600,15 @@ if (threads.length === 0) return RESOLVED ? "No comments on this page." : "No op
 const boards = page.root.children.filter(s => s.type === "board");
 const boardAt = p => boards.find(b => p.x >= b.x && p.y >= b.y && p.x <= b.x + b.width && p.y <= b.y + b.height) ?? null;
 const boardOf = t => (t.board && t.board.id !== page.root.id ? t.board : boardAt(t.position));
+// A link into this file, to a page or a board on it: Penpot 2.20 and later
+// know their own address (penpot.location); older ones give no link.
+const linkTo = (pageId, boardId) => {
+  const href = penpot.location?.href;
+  const q = href ? href.lastIndexOf("?") : -1;
+  if (q < 0) return null;
+  const keep = href.slice(q + 1).split("&").filter(p => p && !/^(page-id|board-id)=/.test(p));
+  return \`\${href.slice(0, q + 1)}\${[...keep, \`page-id=\${pageId}\`, ...(boardId ? [\`board-id=\${boardId}\`] : [])].join("&")}\`;
+};
 const pictures = new Map();
 const pictureOf = async board => {
   if (!pictures.has(board.id)) {
@@ -4655,8 +4688,11 @@ for (const t of threads) {
   const board = boardOf(t);
   if (!t.resolved) open++;
   const state = t.resolved ? "resolved" : "open";
+  const link = linkTo(page.id, board?.id);
   md.push(\`## #\${t.seqNumber} · \${board?.name ?? "on the page"} · \${state}\\n\`);
+  if (link) md.push(\`[Open in Penpot](\${link})\\n\`);
   html.push(\`<section><h2>#\${t.seqNumber} <small>\${esc(board?.name ?? "on the page")} · \${state}</small></h2>\`);
+  if (link) html.push(\`<p><a href="\${esc(link)}">Open in Penpot</a></p>\`);
   if (board) {
     const pic = await pictureOf(board);
     const cut = await w.request({ png: pic.png, scale: pic.scale, x: t.position.x - board.x, y: t.position.y - board.y, around: AROUND, number: t.seqNumber });
@@ -4683,6 +4719,170 @@ files["report.html"] = \`<!doctype html>\\n<meta charset="utf-8">\\n<title>\${es
 </style>\\n<h1>\${esc(title)}</h1>\\n<p>\${esc(summary)}</p>\\n\${html.join("\\n")}\\n\`;
 download(\`\${title.replace(/[\\\\/:*?"<>|]+/g, "-")}.zip\`, files);
 return \`\${threads.length} \${threads.length === 1 ? "thread" : "threads"} in the report (\${summary})\`;
+`;
+
+const openFile = `// Finds a file in all your teams and opens it, from the dashboard or from
+// another file: type part of its name (or its project's, or its team's)
+// and pick it; Enter opens the first one. The console stays open while
+// Penpot opens the file. This needs Penpot 2.20 or later, where Script
+// Console runs as a global plugin and scripts get penpotMgmt (teams,
+// projects and files).
+if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to find and open files.";
+
+// Every team, when Penpot lets the plugin list them (manage:teams); else
+// the team you are in.
+let teams;
+try {
+  teams = await penpotMgmt.listTeams();
+} catch {
+  teams = null;
+}
+const groups = teams ? await Promise.all(teams.map(async t => [t.name, await t.listProjects()])) : [["", await penpotMgmt.listProjects()]];
+const files = [];
+for (const [team, projects] of groups) {
+  for (const project of projects) {
+    for (const f of await project.listFiles()) {
+      files.push({ id: f.id, teamId: f.teamId, name: f.name, project: project.name, team, modified: f.modifiedAt, shared: f.shared });
+    }
+  }
+}
+if (files.length === 0) return "No files found.";
+files.sort((a, b) => String(b.modified).localeCompare(String(a.modified)));
+print(\`\${files.length} files in \${groups.reduce((n, [, p]) => n + p.length, 0)} projects\`);
+
+const win = createWindow({ title: "Open a file", width: 520, height: 560 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    input { font: inherit; margin: 10px; padding: 8px 10px; border: 1px solid #8f9da366; border-radius: 6px; background: transparent; color: inherit; }
+    ul { flex: 1; overflow: auto; margin: 0; padding: 0 6px 10px; list-style: none; }
+    li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+    li:hover, li.first { background: #8f9da322; }
+    li.here b::after { content: " · open now"; font-weight: 400; opacity: .6; }
+    li small { opacity: .65; } li time { opacity: .65; font-size: 12px; }
+    .status { padding: 8px 12px; border-top: 1px solid #8f9da355; opacity: .8; }
+  \`));
+  const search = el("input", { type: "search", placeholder: "Name of a file, project or team", "aria-label": "Find a file" });
+  const list = el("ul");
+  const status = el("div", { class: "status" });
+  let files = [], here = null;
+  const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+  const show = () => {
+    const words = search.value.toLowerCase().split(/\\s+/).filter(Boolean);
+    const hits = files.filter(f => words.every(word => \`\${f.name} \${f.project} \${f.team}\`.toLowerCase().includes(word)));
+    list.replaceChildren(...hits.slice(0, 200).map((f, i) => {
+      const date = new Date(f.modified);
+      return el("li", { class: [i === 0 ? "first" : "", f.id === here ? "here" : ""].join(" "), onclick: () => open(f) },
+        el("b", null, f.name), el("time", null, isNaN(date) ? "" : when.format(date)),
+        el("small", null, [f.team, f.project].filter(Boolean).join(" / ") + (f.shared ? " · library" : "")));
+    }));
+    status.textContent = \`\${hits.length} of \${files.length} files\`;
+    return hits;
+  };
+  const open = f => {
+    status.textContent = \`Opening \${f.name}…\`;
+    w.send({ open: f.id });
+  };
+  search.oninput = show;
+  search.onkeydown = e => {
+    if (e.key === "Enter") {
+      const first = show()[0];
+      if (first) open(first);
+    }
+  };
+  w.onmessage = ({ data }) => {
+    if (data.files) files = data.files;
+    if ("here" in data) here = data.here;
+    if (data.say) status.textContent = data.say;
+    else show();
+  };
+  w.document.body.append(search, list, status);
+  search.focus();
+});
+win.send({ files, here: penpotMgmt.workspace.fileId });
+win.onmessage = async ({ data }) => {
+  const f = files.find(x => x.id === data.open);
+  if (!f) return;
+  try {
+    // Resolves once the file and its page are ready.
+    await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+    win.send({ here: f.id });
+    win.send({ say: \`Opened \${f.name}.\` });
+  } catch (e) {
+    win.send({ say: \`Could not open \${f.name}: \${e.message}\` });
+  }
+};
+await win;
+return \`\${files.length} files\`;
+`;
+
+const everyFile = `// Goes through every file of a project: opens each one, does something in
+// it and collects the answers in a table; at the end you are back in the
+// file you started in. Out of the box it counts the layers, lists the fonts
+// or finds a text; write your own work into \`inEachFile\` below (and if it
+// changes the files, it waits for each one to be saved before going on).
+// This needs Penpot 2.20 or later, where Script Console runs as a global
+// plugin and scripts get penpotMgmt (teams, projects and files).
+const PROJECT = param("Project (empty: the one of the open file)", "");
+const TASK = param("In each file", "Count the layers", { choices: ["Count the layers", "List the fonts", "Find a text"] });
+const FIND = param("Text to find", "");
+
+if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to open other files.";
+const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+
+// The project: by its name, else the one of the open file.
+const projects = await penpotMgmt.listProjects();
+let project = null;
+if (PROJECT.trim()) project = projects.find(p => p.name.toLowerCase() === PROJECT.trim().toLowerCase()) ?? null;
+else if (start.fileId) {
+  const open = await penpotMgmt.getFile(start.fileId);
+  project = projects.find(p => p.id === open.projectId) ?? null;
+}
+if (!project) return PROJECT.trim() ? \`No project "\${PROJECT}" in this team. There are: \${projects.map(p => p.name).join(", ")}.\` : "Open a file of the project, or give the project's name.";
+if (TASK === "Find a text" && !FIND.trim()) return "Say which text to find.";
+
+// The work in each file, on the open file (penpot.currentFile). Return
+// what goes into the table: an object becomes columns.
+async function inEachFile() {
+  const pages = penpotUtils.getPages().map(p => penpotUtils.getPageById(p.id)).filter(Boolean);
+  const layers = pages.flatMap(p => penpotUtils.findShapes(() => true, p.root));
+  const texts = layers.filter(s => s.type === "text");
+  if (TASK === "List the fonts") {
+    const fonts = new Set(texts.map(t => (t.fontId === "mixed" ? "mixed" : penpot.fonts.findById(t.fontId)?.name ?? t.fontFamily)));
+    return { fonts: [...fonts].sort().join(", ") };
+  }
+  if (TASK === "Find a text") {
+    const needle = FIND.trim().toLowerCase();
+    const hits = pages.flatMap(p => penpotUtils.findShapes(s => s.type === "text" && s.characters.toLowerCase().includes(needle), p.root).map(s => \`\${p.name} › \${s.name}\`));
+    return { found: hits.length, where: hits.slice(0, 5).join("; ") + (hits.length > 5 ? " …" : "") };
+  }
+  return {
+    pages: pages.length,
+    boards: layers.filter(s => s.type === "board").length,
+    layers: layers.length,
+    texts: texts.length,
+    components: penpot.library.local.components.length,
+  };
+}
+
+const files = await project.listFiles();
+print(\`\${project.name}: \${files.length} \${files.length === 1 ? "file" : "files"}\`);
+const rows = [];
+for (const [i, f] of files.entries()) {
+  print(\`\${i + 1}/\${files.length} · \${f.name}…\`);
+  try {
+    // Resolves once the file and its page are ready.
+    if (penpotMgmt.workspace.fileId !== f.id) await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+    rows.push({ file: f.name, ...(await inEachFile()) });
+    // When inEachFile changed something: saved before the next file opens.
+    await penpot.waitForSave?.();
+  } catch (e) {
+    rows.push({ file: f.name, error: e.message });
+  }
+}
+if (start.fileId && penpotMgmt.workspace.fileId !== start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId });
+console.table(rows);
+return rows;
 `;
 
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
@@ -9041,7 +9241,9 @@ return \`\${copies.length} copies\`;
 
 const fileOverview = `// An overview of this file: pages, saved versions, libraries and who is
 // here. Much of what Penpot's own API tells you, through the plugin API.
-// (Who is here needs the plugin's user:read permission.)
+// (Who is here needs the plugin's user:read permission.) Penpot 2.20 and
+// later also give the file's address and its features (render-wasm/v1:
+// the new WebGL renderer draws it).
 const file = penpot.currentFile;
 if (!file) return "No file is open.";
 const versions = (await file.findVersions())
@@ -9066,6 +9268,8 @@ return {
   },
   you: penpot.currentUser.name,
   here: penpot.activeUsers.map(u => u.name ?? "someone"),
+  ...(penpot.location ? { link: penpot.location.href } : {}),
+  ...(file.features ? { features: file.features, webgl: file.features.includes("render-wasm/v1") } : {}),
 };
 `;
 
@@ -9076,6 +9280,9 @@ if (!file) return "No file is open.";
 const now = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date());
 const label = await prompt("Name of the version", \`Before a script · \${now}\`);
 if (!label) return "Cancelled.";
+// Penpot 2.20 and later: first wait until every change is saved, so the
+// version holds them all.
+await penpot.waitForSave?.();
 const version = await file.saveVersion(label);
 const named = (await file.findVersions()).filter(v => !v.isAutosave);
 print(\`\${named.length} named versions in this file\`);
@@ -11044,6 +11251,8 @@ export const EXAMPLES: Example[] = [
   { id: "example:markdown-import", name: "Markdown into text layers", group: "Penpot", lang: "js", code: markdownImport },
   { id: "example:file-overview", name: "File overview: versions, libraries, people", group: "Penpot", lang: "js", code: fileOverview },
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
+  { id: "example:open-file", name: "Find and open a file in all your teams", group: "Penpot", lang: "js", code: openFile },
+  { id: "example:every-file", name: "Do something in every file of a project", group: "Penpot", lang: "js", code: everyFile },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
   { id: "example:comment-selection", name: "Comment on the selected layers", group: "Penpot", lang: "js", code: commentSelection },
   { id: "example:comment-report", name: "Comment report with pictures (Markdown, HTML)", group: "Penpot", lang: "js", code: commentReport },
