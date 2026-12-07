@@ -2462,19 +2462,82 @@ return JSON.stringify(1);`);
     report(r.ok && opened.file === `sc-e2e other ${stamp}` && page.url().includes(other.fileId), "global plugin: Open a file opens it, the console stays open", opened);
 
     // Every file of a project: a project of two files made through penpotMgmt.
-    const project = await u.json(`const [team] = (await penpotMgmt.listTeams()).filter(t => t.isDefault);
+    const project = await u.json(`// @timeout 120
+const [team] = (await penpotMgmt.listTeams()).filter(t => t.isDefault);
 const p = await team.createProject({ name: "sc-e2e project ${stamp}" });
-await p.createFile({ name: "One" });
-await p.createFile({ name: "Two" });
+const back = { id: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+for (const name of ["One", "Two"]) {
+  const f = await p.createFile({ name });
+  await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+  Board({ name: \`\${name} screen\`, x: 0, y: 0, width: 360, height: 400, fills: [fill("#ffffff")] },
+    Text(\`Pricing for \${name}\`, { name: "title", x: 20, y: 20, fontSize: "24" }),
+    Rectangle({ name: "CTA", x: 20, y: 300, width: 200, height: 44, fills: [fill(name === "One" ? "#3d5afe" : "#e8590c")] }));
+  await sleep(3500);
+}
+await penpotMgmt.openFile(back.id, { teamId: back.teamId });
 return JSON.stringify(p.id);`);
     await u.pick("example:every-file");
     await settings.getByLabel("Project (empty: the one of the open file)").fill(`sc-e2e project ${stamp}`);
     r = await u.done(await u.start(), 180_000);
     await settings.getByLabel("Project (empty: the one of the open file)").fill("");
     const afterAll = await where();
-    await rpc(page, "delete-project", { id: project }).catch((e) => console.log("  [cleanup]", e.message));
     report(r.ok && /file: "One"/.test(r.output) && /file: "Two"/.test(r.output) && afterAll.file === opened.file,
       "global plugin: every file of a project, back in the file it started in", { afterAll, out: r.output.replace(/\n/g, " | ").slice(0, 200) });
+
+    // Run in several files: the editor's script, in each ticked file.
+    await u.setCode(`if (penpot.currentFile.name === "Two" && storage.failTwo) throw new Error("boom in Two");
+console.log("in", penpot.currentFile.name);
+return penpotUtils.findShapes(s => s.type === "text", penpot.root).map(t => t.characters);`);
+    const runInFiles = async () => {
+      await u.menu("Run in several files…");
+      const dialog = frame.getByRole("dialog", { name: "Run in several files" });
+      await dialog.getByLabel("Find files").fill(`sc-e2e project ${stamp}`);
+      await dialog.locator(".files-project", { hasText: "Two" }).locator(".files-project-row input").check();
+      const before = Number(await frame.locator(".output").getAttribute("data-runs"));
+      await dialog.getByRole("button", { name: "Run in 2 files" }).click();
+      return u.done(before, 120_000);
+    };
+    r = await runInFiles();
+    const afterRound = await where();
+    report(r.ok && /1\/2 · (One|Two)/.test(r.output) && /Pricing for One/.test(r.output) && /Pricing for Two/.test(r.output) && /in\s*One/.test(r.output) && afterRound.file === opened.file,
+      "global plugin: Run in several files, a heading, console lines and a result per file, back where it started", { afterRound, out: r.output.replace(/\n/g, " | ").slice(0, 240) });
+    await u.json(`storage.failTwo = true; return JSON.stringify(1);`);
+    // json() left its own code in the editor: the script again.
+    await u.setCode(`if (penpot.currentFile.name === "Two" && storage.failTwo) throw new Error("boom in Two");
+return penpot.currentFile.name;`);
+    r = await runInFiles();
+    await u.json(`delete storage.failTwo; return JSON.stringify(1);`);
+    report(!r.ok && /Failed in 1 of 2 files \(Two\)/.test(r.output) && /boom in Two/.test(r.output), "global plugin: a file where it fails does not stop the others; the error names it", r.output.replace(/\n/g, " | ").slice(0, 240));
+
+    // Search every file of the project.
+    await u.pick("example:search-files");
+    await settings.getByLabel("Find", { exact: true }).fill("pricing");
+    await settings.getByLabel("Project (empty: the one of the open file)").fill(`sc-e2e project ${stamp}`);
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 120_000 });
+    const searchWin = frame.frameLocator(".sc-window-frame").first();
+    await searchWin.locator(".row").first().waitFor();
+    const finds = await searchWin.locator(".row").allInnerTexts();
+    await searchWin.locator(".row", { hasText: "Two screen" }).first().click();
+    await searchWin.getByText(/^Two › /).waitFor({ timeout: 60_000 });
+    await frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+    r = await u.done(started, 30_000);
+    await settings.getByLabel("Find", { exact: true }).fill("");
+    await settings.getByLabel("Project (empty: the one of the open file)").fill("");
+    const found = await u.json(`return JSON.stringify({ file: penpot.currentFile.name, selected: penpot.selection.map(s => s.name) });`);
+    report(r.ok && finds.length === 2 && finds.every((t) => /text: Pricing for (One|Two)$/.test(t)) && found.file === "Two" && found.selected.join() === "title",
+      "global plugin: Search every file finds the text in both, a click opens the file and selects the layer", { finds, found });
+
+    // ⌘P: back to the file it started in, through the palette; the chip names it.
+    await frame.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
+    await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+KeyP`);
+    const palette = frame.getByRole("dialog", { name: "Open a file or run a script" });
+    await palette.getByRole("combobox").fill(opened.file);
+    await palette.locator(".quick-item", { hasText: opened.file }).first().waitFor({ timeout: 15_000 });
+    await palette.getByRole("combobox").press("Enter");
+    await frame.locator(".file-chip", { hasText: opened.file }).waitFor({ timeout: 30_000 });
+    report((await where()).file === opened.file, "global plugin: ⌘P finds a file by name and opens it; the chip shows it", await where());
+    await rpc(page, "delete-project", { id: project }).catch((e) => console.log("  [cleanup]", e.message));
 
     // The dashboard: the console stays, says no file is open, and scripts run there.
     await page.evaluate((team) => { location.hash = `#/dashboard/recent?team-id=${team}`; }, other.teamId);

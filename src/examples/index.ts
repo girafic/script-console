@@ -4885,6 +4885,182 @@ console.table(rows);
 return rows;
 `;
 
+const searchFiles = `// Searches every file of a project: texts, layer names, components, or a
+// colour (#3d5afe) in fills and strokes. Each file opens in turn; at the end
+// you are back where you started, with what it found in a window. Click a
+// find to open its file and page and select it; Copy gives the list as
+// Markdown (with links into Penpot where it knows its address). This needs
+// Penpot 2.20 or later, where Script Console runs as a global plugin and
+// scripts get penpotMgmt (teams, projects and files).
+const FIND = param("Find", "");
+const PROJECT = param("Project (empty: the one of the open file)", "");
+const IN = param("Look in", "Everything", { choices: ["Everything", "Texts", "Layer names", "Components", "Colours"] });
+
+if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to open other files.";
+const query = FIND.trim();
+if (!query) return "Say what to find: Find, in the settings above.";
+const hexMatch = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(query);
+const hex = hexMatch ? \`#\${hexMatch[1].length === 3 ? [...hexMatch[1]].map(c => c + c).join("") : hexMatch[1]}\`.toLowerCase() : null;
+const look = new Set(IN !== "Everything" ? [IN] : hex ? ["Colours", "Texts"] : ["Texts", "Layer names", "Components"]);
+if (look.has("Colours") && !hex) return \`"\${query}" is no colour: write it as #3d5afe.\`;
+const needle = query.toLowerCase();
+
+// The project: by its name, else the one of the open file.
+const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+const projects = await penpotMgmt.listProjects();
+let project = null;
+if (PROJECT.trim()) project = projects.find(p => p.name.toLowerCase() === PROJECT.trim().toLowerCase()) ?? null;
+else if (start.fileId) {
+  const open = await penpotMgmt.getFile(start.fileId);
+  project = projects.find(p => p.id === open.projectId) ?? null;
+}
+if (!project) return PROJECT.trim() ? \`No project "\${PROJECT}" in this team. There are: \${projects.map(p => p.name).join(", ")}.\` : "Open a file of the project, or give the project's name.";
+
+// A link to a board in a file: Penpot 2.20 and later know their address.
+const linkTo = (fileId, pageId, boardId) => {
+  const href = penpot.location?.href;
+  const q = href ? href.lastIndexOf("?") : -1;
+  if (q < 0) return null;
+  const keep = href.slice(q + 1).split("&").filter(p => p && !/^(file-id|page-id|board-id)=/.test(p));
+  return \`\${href.slice(0, q + 1)}\${[...keep, \`file-id=\${fileId}\`, \`page-id=\${pageId}\`, ...(boardId ? [\`board-id=\${boardId}\`] : [])].join("&")}\`;
+};
+let rested = Date.now();
+const breathe = async () => {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+};
+const MAX = 300;
+const componentOf = s => {
+  try {
+    const main = s.isComponentMainInstance?.();
+    const copy = !main && s.isComponentCopyInstance?.() && s.componentHead?.()?.id === s.id;
+    return main || copy ? { name: s.component()?.name ?? s.name, main } : null;
+  } catch {
+    return null;
+  }
+};
+const colourOf = c => (typeof c === "string" ? c.toLowerCase() : null);
+
+// What one file has: a find per layer, with what matched.
+async function searchHere(file) {
+  const found = [];
+  for (const p of penpotUtils.getPages()) {
+    const page = penpotUtils.getPageById(p.id);
+    if (!page) continue;
+    for (const s of penpotUtils.findShapes(() => true, page.root)) {
+      await breathe();
+      const what = [];
+      if (look.has("Texts") && s.type === "text" && s.characters.toLowerCase().includes(hex ?? needle)) {
+        const at = s.characters.toLowerCase().indexOf(hex ?? needle);
+        const from = Math.max(0, at - 30), to = at + query.length + 30;
+        what.push(\`text: \${from > 0 ? "…" : ""}\${s.characters.slice(from, to).replace(/\\s+/g, " ")}\${to < s.characters.length ? "…" : ""}\`);
+      }
+      if (look.has("Layer names") && s.name.toLowerCase().includes(needle)) what.push("name");
+      if (look.has("Components")) {
+        const c = componentOf(s);
+        if (c && c.name.toLowerCase().includes(needle)) what.push(c.main ? \`main component \${c.name}\` : \`copy of \${c.name}\`);
+      }
+      if (look.has("Colours")) {
+        if ((s.fills ?? []).some(f => colourOf(f.fillColor) === hex)) what.push("fill");
+        if ((s.strokes ?? []).some(f => colourOf(f.strokeColor) === hex)) what.push("stroke");
+      }
+      if (what.length === 0) continue;
+      let top = s;
+      while (top.parent && top.parent.id !== page.root.id) top = top.parent;
+      const board = top.type === "board" ? top : null;
+      found.push({ fileId: file.id, teamId: file.teamId, file: file.name, pageId: page.id, page: page.name, id: s.id, name: s.name, type: s.type, what: what.join(" · "), board: board?.name ?? null, link: linkTo(file.id, page.id, board?.id) });
+      if (found.length >= MAX) return found;
+    }
+  }
+  return found;
+}
+
+const files = await project.listFiles();
+const hits = [];
+for (const [i, f] of files.entries()) {
+  print(\`\${i + 1}/\${files.length} · \${f.name}…\`);
+  try {
+    if (penpotMgmt.workspace.fileId !== f.id) await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+    const found = await searchHere(f);
+    hits.push(...found);
+    if (found.length) print(\`  \${found.length}\${found.length >= MAX ? "+" : ""} found\`);
+  } catch (e) {
+    print(\`  could not search it: \${e.message}\`);
+  }
+}
+if (start.fileId && penpotMgmt.workspace.fileId !== start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId });
+if (hits.length === 0) return \`"\${query}" is in none of the \${files.length} files of \${project.name}.\`;
+
+const markdown = () => {
+  const out = [\`# "\${query}" in \${project.name}\`, ""];
+  for (const file of [...new Set(hits.map(h => h.file))]) {
+    out.push(\`## \${file}\`, "");
+    for (const h of hits.filter(x => x.file === file)) out.push(\`- \${h.link ? \`[\${h.name}](\${h.link})\` : h.name} (\${h.page}\${h.board && h.board !== h.name ? \` › \${h.board}\` : ""}): \${h.what}\`);
+    out.push("");
+  }
+  return out.join("\\n");
+};
+
+const win = createWindow({ title: \`"\${query}" · \${hits.length} found\`, width: 560, height: 600 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    .list { flex: 1; overflow: auto; padding: 4px 8px 10px; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 14px 4px 4px; }
+    .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+    .row:hover { background: #8f9da322; }
+    .row small { grid-column: 1 / -1; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row span { opacity: .6; font-size: 12px; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .8; }
+    button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+  \`));
+  const list = el("div", { class: "list" });
+  const status = el("span");
+  w.onmessage = ({ data }) => {
+    if (data.say) return (status.textContent = data.say);
+    for (const file of [...new Set(data.hits.map(h => h.file))]) {
+      list.append(el("h3", null, file));
+      for (const [i, h] of data.hits.entries()) {
+        if (h.file !== file) continue;
+        list.append(el("div", { class: "row", title: "Open its file and page, and select it", onclick: () => { status.textContent = \`Opening \${h.name}…\`; w.send({ go: i }); } },
+          el("b", null, h.name), el("span", null, [h.page, h.board && h.board !== h.name ? h.board : ""].filter(Boolean).join(" › ")),
+          el("small", null, h.what)));
+      }
+    }
+    status.textContent = \`\${data.hits.length} found in \${data.files} of \${data.total} files. Click one to go there.\`;
+  };
+  w.document.body.append(list, el("div", { class: "bottom" }, status, el("button", { onclick: () => w.send({ copy: true }) }, "Copy as Markdown")));
+});
+win.send({ hits, files: new Set(hits.map(h => h.fileId)).size, total: files.length });
+win.onmessage = async ({ data }) => {
+  if (data.copy) {
+    copy(markdown());
+    return win.send({ say: "Copied as Markdown." });
+  }
+  const h = hits[data.go];
+  if (!h) return;
+  try {
+    if (penpotMgmt.workspace.fileId !== h.fileId) await penpotMgmt.openFile(h.fileId, { teamId: h.teamId });
+    if (penpot.currentPage.id !== h.pageId) {
+      await penpot.openPage(penpotUtils.getPageById(h.pageId));
+      for (let i = 0; i < 40 && penpot.currentPage.id !== h.pageId; i++) await sleep(100);
+    }
+    const shape = penpot.currentPage.getShapeById(h.id);
+    if (!shape) return win.send({ say: \`\${h.name} is not there any more.\` });
+    penpot.selection = [shape];
+    penpot.viewport.zoomIntoView([shape]);
+    win.send({ say: \`\${h.file} › \${h.page} › \${h.name}\` });
+  } catch (e) {
+    win.send({ say: \`Could not go there: \${e.message}\` });
+  }
+};
+await win;
+return \`\${hits.length} found for "\${query}" in \${project.name}\`;
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -11253,6 +11429,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:save-version", name: "Save a version of the file", group: "Penpot", lang: "js", code: saveVersion },
   { id: "example:open-file", name: "Find and open a file in all your teams", group: "Penpot", lang: "js", code: openFile },
   { id: "example:every-file", name: "Do something in every file of a project", group: "Penpot", lang: "js", code: everyFile },
+  { id: "example:search-files", name: "Search every file of a project", group: "Penpot", lang: "js", code: searchFiles },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
   { id: "example:comment-selection", name: "Comment on the selected layers", group: "Penpot", lang: "js", code: commentSelection },
   { id: "example:comment-report", name: "Comment report with pictures (Markdown, HTML)", group: "Penpot", lang: "js", code: commentReport },

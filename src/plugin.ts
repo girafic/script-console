@@ -7,7 +7,8 @@
 // The sandbox: it has `penpot`, no DOM. Scripts run here; the UI iframe
 // (main.tsx) only edits them and shows what comes back.
 
-import type { PluginToUi, UiToPlugin, Workspace } from "./protocol";
+import type { PluginToUi, UiToPlugin } from "./protocol";
+import { currentWorkspace, listFiles, openFile, runOnFiles, type Batch } from "./sandbox/files";
 import { ScriptRunner } from "./sandbox/runner";
 import {
   deleteScript,
@@ -53,13 +54,15 @@ listen(() =>
 listen(() =>
   penpot.on("workspacechange", (workspace) => {
     runner.forgetSelection();
-    send({ type: "workspace", workspace: workspaceOf(workspace) });
+    send({ type: "workspace", workspace: { status: workspace.status, fileId: workspace.fileId, fileName: workspace.fileName } });
     if (workspace.status !== "loading") send({ type: "file-scripts", scripts: safeFileScripts() });
   }),
 );
 
 // One script at a time: a second Run waits for the first to finish.
 let queue: Promise<void> = Promise.resolve();
+/** A script running in several files: Stop ends the whole round. */
+let batch: Batch | null = null;
 
 penpot.ui.onMessage<UiToPlugin>((msg) => {
   switch (msg?.type) {
@@ -76,9 +79,16 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
       });
       break;
     case "run": {
-      const { runId, code, limitMs, params, changes } = msg;
+      const { runId, code, limitMs, params, changes, files } = msg;
       queue = queue.then(async () => {
-        const outcome = await runner.run(code, runId, limitMs ?? null, params ?? {}, changes === true);
+        let outcome;
+        if (files && files.length > 0) {
+          batch = { runId, stopped: false };
+          outcome = await runOnFiles(runner, send, batch, code, files, limitMs ?? null, params ?? {});
+          batch = null;
+        } else {
+          outcome = await runner.run(code, runId, limitMs ?? null, params ?? {}, changes === true);
+        }
         // Penpot 2.20+ tells when the changes are saved; the next run waits for that.
         const saving = runner.canWaitForSave();
         try {
@@ -101,7 +111,17 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
       break;
     }
     case "stop":
+      if (batch?.runId === msg.runId) batch.stopped = true;
       runner.stop(msg.runId);
+      break;
+    case "files-load":
+      listFiles().then(
+        (files) => send({ type: "files", files }),
+        (e) => send({ type: "files", files: [], error: errorText(e) }),
+      );
+      break;
+    case "open-file":
+      openFile({ id: msg.fileId, teamId: msg.teamId }).catch((e) => send({ type: "flash", text: `Could not open the file: ${errorText(e)}` }));
       break;
     case "worker-event": {
       const { type: _type, workerId, ...event } = msg;
@@ -176,20 +196,6 @@ function listen(register: () => unknown): void {
     register();
   } catch {
     // An older Penpot: nothing to listen to.
-  }
-}
-
-function workspaceOf(w: { status: Workspace["status"]; fileName: string | null }): Workspace {
-  return { status: w.status, fileName: w.fileName };
-}
-
-/** Where Penpot is, when it can say (global plugins, Penpot 2.20+). */
-function currentWorkspace(): Workspace | undefined {
-  try {
-    const w = (typeof penpotMgmt === "undefined" ? null : penpotMgmt)?.workspace;
-    return w ? workspaceOf(w) : undefined;
-  } catch {
-    return undefined;
   }
 }
 

@@ -148,8 +148,13 @@ export type UiToPlugin =
       params?: Record<string, boolean | number | string>;
       /** Compare the file before and after, and report what changed. */
       changes?: boolean;
+      /** Run it in each of these files in turn (penpotMgmt, Penpot 2.20+), then go back. */
+      files?: FileRef[];
     }
   | { type: "stop"; runId: number }
+  /** The files of all teams (penpotMgmt): answered with "files". */
+  | { type: "files-load" }
+  | { type: "open-file"; fileId: string; teamId: string }
   /** The answer to an Ask: true/false for confirm, a string or null for prompt. */
   | { type: "answer"; runId: number; askId: number; value: boolean | string | null }
   | { type: "scripts-import"; scripts: Script[] }
@@ -195,6 +200,10 @@ export type PluginToUi =
       /** Where Penpot is (Penpot 2.20+); absent when it cannot say. */
       workspace?: Workspace;
     }
+  /** Every file of the user's teams; `error` when they could not be listed. */
+  | { type: "files"; files: FileInfo[]; error?: string }
+  /** A short message for the panel, outside any run. */
+  | { type: "flash"; text: string }
   /** Penpot opened another file, or the dashboard (Script Console runs on as a global plugin). */
   | { type: "workspace"; workspace: Workspace }
   | { type: "window-size"; width: number; height: number }
@@ -257,5 +266,23 @@ export type PluginToUi =
 /** The open file, or none (the dashboard). */
 export interface Workspace {
   status: "none" | "loading" | "ready";
+  fileId: string | null;
   fileName: string | null;
+}
+
+/** A file to open: what penpotMgmt.openFile needs, and its name to show. */
+export interface FileRef {
+  id: string;
+  teamId: string;
+  name: string;
+}
+
+/** A file in a team's project, as the dashboard lists it. */
+export interface FileInfo extends FileRef {
+  project: string;
+  projectId: string;
+  /** Empty when Penpot did not say (no manage:teams: the current team only). */
+  team: string;
+  /** When it last changed (ISO date), for sorting. */
+  modified: string;
 }

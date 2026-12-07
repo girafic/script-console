@@ -30,7 +30,8 @@ import {
   type Compiled,
 } from "./editor/monaco";
 import { EXAMPLES, NEW_SCRIPT } from "./examples";
-import type { Ask, Draft, Lang, LogEntry, PluginToUi, Script, UiToPlugin, Workspace } from "./protocol";
+import type { Ask, Draft, FileInfo, FileRef, Lang, LogEntry, PluginToUi, Script, UiToPlugin, Workspace } from "./protocol";
+import { FilesDialog } from "./components/FilesDialog";
 import { copyText } from "./ui/clipboard";
 import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
 import { fetchScripts, LONG_LINK, readShareLink, shareLink, toMarkdown } from "./ui/share";
@@ -134,6 +135,13 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** ⌘K: Run a script. */
   const [quickOpen, setQuickOpen] = useState(false);
+  /** ⌘P lists files first, ⌘K scripts first. */
+  const [quickMode, setQuickMode] = useState<"scripts" | "files">("scripts");
+  /** Every file of the user's teams (penpotMgmt), loaded when asked for. */
+  const [files, setFiles] = useState<FileInfo[] | null>(null);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [filesDialog, setFilesDialog] = useState(false);
+  const [filesPicked, setFilesPicked] = useState<Set<string>>(() => new Set());
   /** The ☰ menu's width in px; drag its edge to change it. */
   const [menuWidth, setMenuWidth] = useState(loadMenuWidth);
   const resizeMenu = (width: number) => {
@@ -371,6 +379,13 @@ export default function App() {
         case "workspace":
           setWorkspace(msg.workspace);
           break;
+        case "files":
+          setFiles(msg.files);
+          setFilesError(msg.error ?? null);
+          break;
+        case "flash":
+          flashRef.current(msg.text);
+          break;
         case "run-saved": {
           const last = lastRun.current;
           if (!last || last.runId !== msg.runId) return;
@@ -563,7 +578,7 @@ export default function App() {
   }, [menuOpen, connected]);
 
   // --- actions -------------------------------------------------------------
-  const runScript = useCallback(async (only?: CodePart) => {
+  const runScript = useCallback(async (only?: CodePart, inFiles?: FileRef[]) => {
     let model = editor.current?.model();
     if (!model || pending.current) return;
     editor.current?.clearErrors();
@@ -624,7 +639,7 @@ export default function App() {
       insertions,
       live: [],
       source: {
-        name: `${d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled"}${only ? ` (${only.label})` : ""}`,
+        name: `${d.name.trim() || EXAMPLES.find((e) => e.id === d.sourceId)?.name || "Untitled"}${only ? ` (${only.label})` : ""}${inFiles ? ` (in ${inFiles.length} ${inFiles.length === 1 ? "file" : "files"})` : ""}`,
         sourceId: d.sourceId,
         lang: d.lang,
         code: only ? only.text : model.getValue(),
@@ -643,7 +658,16 @@ export default function App() {
     setStopping(false);
     setStartedAt(Date.now());
     setCopied(false);
-    send({ type: "run", runId, code, limitMs: timeLimitMs(only ? only.text : model.getValue()), params, changes: settingsRef.current.reportChanges });
+    send({
+      type: "run",
+      runId,
+      code,
+      limitMs: timeLimitMs(only ? only.text : model.getValue()),
+      params,
+      // In several files there is no one file to compare.
+      changes: inFiles ? false : settingsRef.current.reportChanges,
+      ...(inFiles ? { files: inFiles } : {}),
+    });
   }, []);
 
   const runPart = useCallback(() => {
@@ -808,14 +832,50 @@ export default function App() {
     ],
     [scripts, fileScripts],
   );
-  const openQuickRun = useCallback(() => {
-    if (!settingsRef.current.menuDocked) setMenuOpen(false);
-    setSettingsOpen(false);
-    setQuickOpen(true);
-    if (connected) send({ type: "file-scripts-load" });
+  /** Penpot 2.20+ lets Script Console find and open files (penpotMgmt). */
+  const canOpenFiles = workspace !== null;
+  const fileItems = useMemo<QuickItem[]>(() => {
+    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+    return (files ?? []).map((f) => {
+      const date = new Date(f.modified);
+      return {
+        id: `file:${f.id}`,
+        kind: "file" as const,
+        name: f.name,
+        group: [f.team, f.project].filter(Boolean).join(" / ") || "File",
+        lang: "js" as const,
+        description: f.id === workspace?.fileId ? "Open now" : isNaN(date.getTime()) ? "" : `Changed ${when.format(date)}`,
+      };
+    });
+  }, [files, workspace?.fileId]);
+  const openQuickRun = useCallback(
+    (mode: "scripts" | "files" = "scripts") => {
+      if (!settingsRef.current.menuDocked) setMenuOpen(false);
+      setSettingsOpen(false);
+      setQuickMode(mode);
+      setQuickOpen(true);
+      if (connected) send({ type: "file-scripts-load" });
+      if (connected && canOpenFiles) send({ type: "files-load" });
+    },
+    [connected, canOpenFiles],
+  );
+  const openQuickOpen = useCallback(() => openQuickRun(canOpenFiles ? "files" : "scripts"), [openQuickRun, canOpenFiles]);
+  const openFilesDialog = useCallback(() => {
+    setFilesDialog(true);
+    if (connected) send({ type: "files-load" });
   }, [connected]);
   const quickPick = async (id: string, run: boolean) => {
     setQuickOpen(false);
+    if (id.startsWith("file:")) {
+      const file = files?.find((f) => `file:${f.id}` === id);
+      if (!file) return;
+      if (pending.current) {
+        flash("A script is running: open the file when it is done.");
+        return;
+      }
+      send({ type: "open-file", fileId: file.id, teamId: file.teamId });
+      return;
+    }
     // The script in the editor runs as it is, edits and all.
     const isCurrent = id === docRef.current.sourceId;
     if (!isCurrent && !(await pick(id))) return;
@@ -1068,9 +1128,14 @@ export default function App() {
         return;
       }
       if (!(e.metaKey || e.ctrlKey)) return;
-      if (e.key === "k" || e.key === "K" || e.key === "p" || e.key === "P") {
+      if (e.key === "k" || e.key === "K") {
         e.preventDefault();
         openQuickRun();
+        return;
+      }
+      if (e.key === "p" || e.key === "P") {
+        e.preventDefault();
+        openQuickOpen();
         return;
       }
       if (e.key === ",") {
@@ -1099,7 +1164,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [runScript, stopScript, save, openQuickRun]);
+  }, [runScript, stopScript, save, openQuickRun, openQuickOpen]);
 
   return (
     <div
@@ -1128,6 +1193,9 @@ export default function App() {
           },
           { id: "share", label: "Copy share link", onSelect: () => void copyShareLink() },
           { id: "markdown", label: "Copy as Markdown", onSelect: () => void copyMarkdown() },
+          ...(canOpenFiles
+            ? [{ id: "run-files", label: "Run in several files…", disabled: !connected || running, onSelect: openFilesDialog }]
+            : []),
           inFile
             ? { id: "save-mine", label: "Save a copy in My scripts", disabled: !connected, onSelect: saveToMine }
             : { id: "save-file", label: "Save a copy in this file", disabled: !connected, onSelect: saveToFile },
@@ -1145,7 +1213,28 @@ export default function App() {
           setSettingsOpen(true);
         }}
         onNew={() => pick(NEW_ID)}
+        fileName={canOpenFiles ? (workspace?.status === "ready" ? (workspace.fileName ?? "") : "") : undefined}
+        onFiles={openQuickOpen}
       />
+      {filesDialog && (
+        <FilesDialog
+          files={files}
+          error={filesError}
+          current={workspace?.fileId ?? null}
+          picked={filesPicked}
+          onPicked={setFilesPicked}
+          scriptName={doc.name.trim() || EXAMPLES.find((e) => e.id === doc.sourceId)?.name || "Untitled"}
+          running={running}
+          onRun={(chosen) => {
+            setFilesDialog(false);
+            void runScript(undefined, chosen);
+          }}
+          onClose={() => {
+            setFilesDialog(false);
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+        />
+      )}
       {historyOpen && (
         <HistoryDialog
           entries={history}
@@ -1160,7 +1249,8 @@ export default function App() {
       )}
       {quickOpen && (
         <QuickRun
-          items={quickItems}
+          items={quickMode === "files" ? [...fileItems, ...quickItems] : [...quickItems, ...fileItems]}
+          withFiles={canOpenFiles}
           running={running}
           onPick={(id, run) => void quickPick(id, run)}
           onClose={() => {
@@ -1267,7 +1357,8 @@ export default function App() {
             onRunPart={runPart}
             onStop={stopScript}
             onSave={save}
-            onQuickRun={openQuickRun}
+            onQuickRun={() => openQuickRun()}
+            onQuickOpen={openQuickOpen}
           />
             </div>
           </>

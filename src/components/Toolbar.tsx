@@ -29,6 +29,10 @@ interface Props {
   onReference: () => void;
   onSettings: () => void;
   onNew: () => void;
+  /** Penpot 2.20+: the open file ("" in the dashboard); undefined: not shown. */
+  fileName?: string;
+  /** Find and open another file (⌘P). */
+  onFiles?: () => void;
 }
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -69,6 +73,18 @@ export function Toolbar(p: Props) {
           <span className="dirty" title="Unsaved changes" aria-label="Unsaved changes">
             ●
           </span>
+        )}
+        {p.fileName !== undefined && (
+          <button
+            type="button"
+            data-appearance="secondary"
+            className="compact file-chip"
+            title={`Open another file (${isMac ? "⌘P" : "Ctrl+P"})`}
+            aria-label={p.fileName ? `Open file: ${p.fileName}. Open another file` : "No file open. Open a file"}
+            onClick={p.onFiles}
+          >
+            {p.fileName || "No file open"}
+          </button>
         )}
       </div>
       <div className="toolbar-row">

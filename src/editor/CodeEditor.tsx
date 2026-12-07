@@ -54,20 +54,22 @@ interface Props {
   onSave: () => void;
   /** ⌘K / ⌘P: find and run a script by name. */
   onQuickRun?: () => void;
+  /** ⌘P: find a file to open (falls back to onQuickRun). */
+  onQuickOpen?: () => void;
 }
 
 const RUN_MARKERS = "script-console-run";
 
 export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEditor(
-  { theme, options, modelOptions, running, onChange, onRun, onRunPart, onStop, onSave, onQuickRun },
+  { theme, options, modelOptions, running, onChange, onRun, onRunPart, onStop, onSave, onQuickRun, onQuickOpen },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const model = useRef<monaco.editor.ITextModel | null>(null);
   // Monaco keeps the callbacks it was given; read the latest through a ref.
-  const callbacks = useRef({ onChange, onRun, onRunPart, onStop, onSave, onQuickRun });
-  callbacks.current = { onChange, onRun, onRunPart, onStop, onSave, onQuickRun };
+  const callbacks = useRef({ onChange, onRun, onRunPart, onStop, onSave, onQuickRun, onQuickOpen });
+  callbacks.current = { onChange, onRun, onRunPart, onStop, onSave, onQuickRun, onQuickOpen };
   const runningKey = useRef<monaco.editor.IContextKey<boolean> | null>(null);
   const values = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
 
@@ -108,7 +110,9 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
     });
     // ⌘K is Monaco's chord key (⌘K ⌘C …); here it opens Run a script, as ⌘P does.
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => callbacks.current.onQuickRun?.());
-    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => callbacks.current.onQuickRun?.());
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () =>
+      (callbacks.current.onQuickOpen ?? callbacks.current.onQuickRun)?.(),
+    );
     runningKey.current = ed.createContextKey("scriptConsoleRunning", false);
     ed.addCommand(
       monaco.KeyMod.CtrlCmd | monaco.KeyCode.Period,

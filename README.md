@@ -53,6 +53,15 @@ change that once took an AI session is a script you can keep, rerun and share.
   script can open one file after another and work in each (the *every file
   of a project* example). In the dashboard the console says that no file is
   open; `penpot.currentPage` and the layers need one.
+  - **The open file** shows next to the script's name; click it, or press
+    ⌘P, to find another file in all your teams (by its name, project or
+    team) and open it with ↩. Scripts are in the same list.
+  - **Run in several files** (⋯ menu): tick files, or whole projects, and
+    the script in the editor runs in each in turn: the file opens, the
+    script runs, Penpot saves, the next one opens; then the file you were
+    in opens again. The output has a heading per file with its console
+    lines and its result; a file where the script fails does not stop the
+    others, and the error says which one it was. Stop ends the round.
 - **History**: the last 20 runs of the session with their output; *Open its
   code* puts the code that ran back in the editor.
 - **Output**: the captured `console.log`/`info`/`warn`/`error` lines (with
@@ -94,8 +103,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   saves). A script that still listens when its code is done keeps running
   (*Listening*) until you press Stop; `console.clear()` in the handler
   starts the output afresh, so it works as a small live inspector.
-- **Run a script (⌘K, or ⌘P)**: find any script by name (yours, the
-  file's, the examples) and run it with ↩; ⇧↩ only opens it.
+- **Run a script (⌘K)**: find any script by name (yours, the file's, the
+  examples) and run it with ↩; ⇧↩ only opens it. ⌘P does the same, with
+  your files first on Penpot 2.20 and later (↩ opens one).
 - **Settings for a script**: `param("Keep boards named", /^v6/)` shows a
   field above the editor (a checkbox, number, colour, list, pattern or
   text) and returns what it holds when the script runs. Change a script's
@@ -115,9 +125,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 156 in eight groups:
+- **Examples**, 157 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (62): check the design (colours from no library; colours,
+  - *Penpot* (63): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -173,7 +183,9 @@ change that once took an AI session is a script you can keep, rerun and share.
     version (after Penpot has saved everything); find and open a file in
     all your teams; do something in every file of a project (count the
     layers, list the fonts, find a text, or your own code), back in the
-    file you started in; list the comments on a page; the comments as a
+    file you started in; search every file of a project for a text, a
+    layer name, a component or a colour, with a click on a find opening
+    its file and selecting it, and the list as Markdown with links; list the comments on a page; the comments as a
     report for a ticket or a review (Markdown and HTML, a picture of each
     spot with its pin and a link to its board); comment on the selected
     layers;
