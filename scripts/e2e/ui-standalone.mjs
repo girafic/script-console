@@ -262,13 +262,53 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 157,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 158,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
+  // ☆ makes a script a favourite: a section at the top of the menu, kept after a reload.
+  const favEntry = page.locator(".sidebar .side-entry", { has: page.locator('[data-id="example:sunflower"]') });
+  await favEntry.hover();
+  await favEntry.locator(".side-fav").click();
+  await page.locator('.sidebar [data-id="example:dot-grid"]').hover();
+  await page.locator(".sidebar .side-entry", { has: page.locator('[data-id="example:dot-grid"]') }).locator(".side-fav").click();
+  const favSection = await page.locator('.sidebar section[aria-label="Favourites"] .side-item-label').allInnerTexts();
+  report(favSection.join("|") === "Sunflower spiral|Dot grid", "☆ in the menu makes scripts favourites: a section at the top of the menu", favSection);
+  // Drag one before the other; ⌥↓ takes it back down.
+  const favRow = (n) => page.locator('.sidebar section[aria-label="Favourites"] .side-entry', { hasText: n });
+  await favRow("Dot grid").dragTo(favRow("Sunflower spiral"));
+  const favDragged = await page.locator('.sidebar section[aria-label="Favourites"] .side-item-label').allInnerTexts();
+  await favRow("Dot grid").locator(".side-item").focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForTimeout(200);
+  const favShifted = await page.locator('.sidebar section[aria-label="Favourites"] .side-item-label').allInnerTexts();
+  const favFocused = await page.evaluate(() => document.activeElement?.getAttribute("data-favourite"));
+  report(favDragged.join("|") === "Dot grid|Sunflower spiral" && favShifted.join("|") === "Sunflower spiral|Dot grid" && favFocused === "example:dot-grid",
+    "the order of the favourites: drag in the menu, or ⌥↑ ⌥↓ (the focus stays on it)", { favDragged, favShifted, favFocused });
   await page.keyboard.press("Escape");
   await page.waitForTimeout(200);
   report((await page.locator(".sidebar").count()) === 0, "Esc closes it");
+  await page.reload();
+  await page.locator(".script-editor .monaco-editor").first().waitFor();
+  await page.waitForTimeout(800);
+  // ⌘K: the favourites under their own heading, first.
+  await page.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
+  await page.keyboard.press(`${mod}+KeyK`);
+  const sections = await page.locator(".quick-list .quick-section").allInnerTexts();
+  const firstTwo = await page.locator(".quick-list .quick-item .quick-name").evaluateAll((els) => els.slice(0, 2).map((e) => e.textContent));
+  // ⇧↩ opens the first one; ⋯ takes it off the favourites.
+  await page.keyboard.press("Shift+Enter");
+  await page.waitForTimeout(400);
+  const favOpened = await page.locator("#script-name").inputValue();
+  report(sections.slice(0, 2).map((t) => t.toLowerCase()).join("|") === "favourites|scripts" && firstTwo.join("|") === "★ Sunflower spiral|★ Dot grid" && favOpened === "Sunflower spiral",
+    "⌘K: the favourites first, under their own heading, also after a reload", { sections, firstTwo, favOpened });
+  await page.getByRole("button", { name: "Scripts menu" }).click();
+  await page.getByRole("menuitem", { name: "Take off the favourites" }).click();
+  await page.getByRole("button", { name: /^Menu/ }).click();
+  const favLeft = await page.locator('.sidebar section[aria-label="Favourites"] .side-item-label').allInnerTexts();
+  report(favLeft.join("|") === "Dot grid", "⋯ › Take off the favourites", favLeft);
+  await page.locator(".sidebar .side-entry", { has: page.locator('[data-id="example:dot-grid"]') }).locator(".side-fav").click();
+  await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: /^Menu/ }).click();
   await page.locator(".sidebar .side-item", { hasText: "penpotUtils" }).click();
@@ -310,7 +350,7 @@ try {
   const items = await page.getByRole("menuitem").allInnerTexts();
   report(
     items.join("|") ===
-      "Import scripts…|Import from URL…|Export this script|Export all scripts (0)|Copy share link|Copy as Markdown|Save a copy in this file|Delete this script",
+      "Import scripts…|Import from URL…|Export this script|Export all scripts (0)|Copy share link|Copy as Markdown|Add to the favourites|Save a copy in this file|Delete this script",
     "the menu",
     items,
   );
@@ -499,8 +539,9 @@ return [keep, all, n, c, s];`);
     ),
   );
   await page.getByRole("button", { name: /^Menu/ }).click();
-  const mine = page.locator(".sidebar section").first();
-  const mineText = (await mine.innerText()).replace(/\n+/g, "|");
+  const mine = page.locator(".sidebar section", { has: page.locator("h2", { hasText: "My scripts" }) });
+  // The ☆ of each entry (favourites) is not part of its name.
+  const mineText = (await mine.innerText()).replace(/\n?☆/g, "").replace(/\n+/g, "|");
   const swapTitle = await mine.locator('[data-id="s1"]').getAttribute("title");
   report(
     /Align all\|Brand\|Check contrast\|Swap colours/.test(mineText) && swapTitle === "Swaps the old brand colour for the new one.",

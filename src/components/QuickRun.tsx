@@ -17,6 +17,10 @@ export interface QuickItem {
   description: string;
   /** A file to open (Penpot 2.20+) rather than a script to run. */
   kind?: "script" | "file";
+  /** The heading it comes under while nothing is typed: "Favourites", "Scripts", "Files". */
+  section?: string;
+  /** A favourite: ★ before its name. */
+  favourite?: boolean;
 }
 
 interface Props {
@@ -104,7 +108,13 @@ export function QuickRun({ items, running, onPick, onClose, withFiles }: Props) 
         />
         <ul className="quick-list" id="quick-list" role="listbox" ref={list}>
           {shown.length === 0 && <li className="quick-empty">{withFiles ? "Nothing matches." : "No script matches."}</li>}
-          {shown.map((item, i) => (
+          {shown.map((item, i) => [
+            // Headings while nothing is typed: favourites, scripts, files.
+            !query.trim() && item.section && item.section !== shown[i - 1]?.section ? (
+              <li key={`section-${item.section}`} className="quick-section" role="presentation">
+                {item.section}
+              </li>
+            ) : null,
             <li
               key={item.id}
               id={`quick-${i}`}
@@ -117,13 +127,20 @@ export function QuickRun({ items, running, onPick, onClose, withFiles }: Props) 
               onClick={(e) => choose(i, !e.shiftKey)}
             >
               <span className="quick-text">
-                <span className="quick-name">{item.name}</span>
+                <span className="quick-name">
+                  {item.favourite && (
+                    <span className="quick-star" aria-label="favourite">
+                      ★{" "}
+                    </span>
+                  )}
+                  {item.name}
+                </span>
                 {item.description && <span className="quick-desc">{item.description}</span>}
               </span>
               {item.kind !== "file" && item.lang === "ts" && <span className="side-item-extra">TS</span>}
               <span className="quick-group">{item.group}</span>
-            </li>
-          ))}
+            </li>,
+          ])}
         </ul>
         <div className="quick-hint">
           {shown[active]?.kind === "file"

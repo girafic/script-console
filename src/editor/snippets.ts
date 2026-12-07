@@ -89,7 +89,7 @@ export const SNIPPETS: Snippet[] = [
   {
     prefix: "window",
     detail: "A small window with its own page",
-    body: 'const ${1:win} = createWindow({ title: "${2:Tool}", width: ${3:300}, height: ${4:200} }, w => {\n\tconst button = w.createElement("button", { onclick: () => w.send("${5:clicked}") }, "${6:Click me}");\n\tw.document.body.append(button);\n});\n${1:win}.onmessage = ({ data }) => {\n\t$0\n};\nawait ${1:win};',
+    body: 'const ${1:win} = createWindow({ title: "${2:Tool}", width: ${3:320}, height: ${4:200} }, w => {\n\t// Penpot\'s look: data-appearance on buttons, class "input" / "select" on fields.\n\tw.document.body.style.cssText = "display: grid; gap: 8px; padding: 12px";\n\tconst field = w.createElement("input", { class: "input", placeholder: "${5:Name}" });\n\tconst button = w.createElement("button", { "data-appearance": "primary", onclick: () => w.send(field.value) }, "${6:OK}");\n\tw.document.body.append(field, button);\n});\n${1:win}.onmessage = ({ data }) => {\n\t$0\n};\nawait ${1:win};',
   },
   {
     prefix: "timeout",

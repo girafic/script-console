@@ -1450,8 +1450,8 @@ return JSON.stringify(1);`);
     // A contents board: a linked picture of each board, replaced on a second run.
     // Every board of this page is exported: give it time.
     await u.pick("example:contents-board");
-    r = await u.done(await u.start(), 240_000);
-    r = await u.done(await u.start(), 240_000);
+    r = await u.done(await u.start(), 420_000);
+    r = await u.done(await u.start(), 420_000);
     const contents = await u.json(`const all = penpot.currentPage.root.children.filter(s => s.getPluginData("contents-of") === penpot.currentPage.id);
 const boards = penpot.currentPage.root.children.filter(s => s.type === "board" && !s.hidden && !s.getPluginData("contents-of")).length;
 const cells = all[0] ? all[0].children.filter(s => s.type === "board") : [];
@@ -2189,6 +2189,27 @@ return JSON.stringify({ mine, there, thereWidth, back });`);
       { fontSwap, fontPages, fontRows, fontStatus },
     );
 
+    // --- a window in Penpot's look (plugin-styles, Work Sans), dark with Penpot -------
+    await u.pick("example:form-window");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    const formWin = scWin();
+    await formWin.locator("button").waitFor();
+    const windowLook = async () => formWin.locator("body").evaluate(async (b) => {
+      await document.fonts.ready;
+      return { theme: b.dataset.theme, workSans: document.fonts.check('400 13px "Work Sans"'), button: getComputedStyle(b.querySelector("button")).backgroundColor, background: getComputedStyle(b).backgroundColor };
+    });
+    const lookBefore = await windowLook();
+    const other = lookBefore.theme === "dark" ? "light" : "dark";
+    await frame.evaluate((t) => window.postMessage({ type: "theme", content: t }, "*"), other);
+    await page.waitForTimeout(500);
+    const lookAfter = await windowLook();
+    await frame.evaluate((t) => window.postMessage({ type: "theme", content: t }, "*"), lookBefore.theme);
+    await closeScWin();
+    await u.done(started, 30_000);
+    report(lookBefore.workSans && lookBefore.button !== "rgba(0, 0, 0, 0)" && lookAfter.theme === other && lookAfter.background !== lookBefore.background && lookAfter.button !== lookBefore.button,
+      "A window looks like Penpot (Work Sans, a primary button) and turns light or dark with it", { lookBefore, lookAfter });
+
     // Tidy up.
     await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || s.getPluginData("isometric-of") || /^(Diff · e2e4 |Markdown · e2e4 )/.test(s.name))) s.remove();
 const lib = penpot.library.local;
@@ -2538,6 +2559,33 @@ return penpot.currentFile.name;`);
     await frame.locator(".file-chip", { hasText: opened.file }).waitFor({ timeout: 30_000 });
     report((await where()).file === opened.file, "global plugin: ⌘P finds a file by name and opens it; the chip shows it", await where());
     await rpc(page, "delete-project", { id: project }).catch((e) => console.log("  [cleanup]", e.message));
+
+    // A new project from an outline: files, pages, a shared library connected to the others.
+    await u.pick("example:project-template");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 60_000 });
+    const tplWin = frame.frameLocator(".sc-window-frame").first();
+    await tplWin.getByLabel("Project name").fill(`sc-e2e template ${stamp}`);
+    await tplWin.getByLabel("Files and pages").fill("Library*: Cover, Components\nScreens: Cover, Home");
+    await tplWin.getByRole("button", { name: "Create the project" }).click();
+    await tplWin.getByText(/connected to the others\.$/).waitFor({ timeout: 180_000 });
+    await frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+    r = await u.done(started, 30_000);
+    const tpl = await u.json(`// @timeout 120
+const back = { id: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+const project = (await penpotMgmt.listProjects()).find(p => p.name === "sc-e2e template ${stamp}");
+const out = { id: project?.id, files: {} };
+for (const f of await project.listFiles()) {
+  await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+  for (let i = 0; i < 30 && penpot.library.connected.length < 2 && f.name !== "Library"; i++) await sleep(200);
+  out.files[f.name] = { shared: f.shared, pages: penpotUtils.getPages().map(p => p.name), connected: penpot.library.connected.map(l => l.name), colours: penpot.library.local.colors.length };
+}
+await penpotMgmt.openFile(back.id, { teamId: back.teamId });
+return JSON.stringify(out);`);
+    if (tpl.id) await rpc(page, "delete-project", { id: tpl.id }).catch((e) => console.log("  [cleanup]", e.message));
+    report(r.ok && tpl.files.Library?.shared && tpl.files.Library.colours === 8 && tpl.files.Library.pages.join() === "Cover,Components"
+      && tpl.files.Screens?.pages.join() === "Cover,Home" && tpl.files.Screens.connected.includes("Library"),
+      "global plugin: a project from an outline, the library shared and connected", tpl.files);
 
     // The dashboard: the console stays, says no file is open, and scripts run there.
     await page.evaluate((team) => { location.hash = `#/dashboard/recent?team-id=${team}`; }, other.teamId);

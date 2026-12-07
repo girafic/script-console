@@ -32,6 +32,7 @@ import {
 import { EXAMPLES, NEW_SCRIPT } from "./examples";
 import type { Ask, Draft, FileInfo, FileRef, Lang, LogEntry, PluginToUi, Script, UiToPlugin, Workspace } from "./protocol";
 import { FilesDialog } from "./components/FilesDialog";
+import { loadFavourites, moveFavourite, saveFavourites, shiftFavourite, toggleFavourite } from "./ui/favourites";
 import { copyText } from "./ui/clipboard";
 import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
 import { fetchScripts, LONG_LINK, readShareLink, shareLink, toMarkdown } from "./ui/share";
@@ -142,6 +143,12 @@ export default function App() {
   const [filesError, setFilesError] = useState<string | null>(null);
   const [filesDialog, setFilesDialog] = useState(false);
   const [filesPicked, setFilesPicked] = useState<Set<string>>(() => new Set());
+  /** The favourite scripts' ids, in the order they were added; kept in this browser. */
+  const [favourites, setFavouritesState] = useState<string[]>(() => loadFavourites());
+  const setFavourites = useCallback((next: string[]) => {
+    setFavouritesState(next);
+    saveFavourites(next);
+  }, []);
   /** The ☰ menu's width in px; drag its edge to change it. */
   const [menuWidth, setMenuWidth] = useState(loadMenuWidth);
   const resizeMenu = (width: number) => {
@@ -295,6 +302,7 @@ export default function App() {
         }
         case "theme":
           setTheme(msg.content);
+          workerHost.setTheme(msg.content);
           break;
         case "window-size":
           setWindowSize({ width: msg.width, height: msg.height });
@@ -832,6 +840,8 @@ export default function App() {
     ],
     [scripts, fileScripts],
   );
+  /** The script in the editor can be a favourite once it is saved (or an example). */
+  const favouriteId = doc.sourceId && quickItems.some((q) => q.id === doc.sourceId) ? doc.sourceId : null;
   /** Penpot 2.20+ lets Script Console find and open files (penpotMgmt). */
   const canOpenFiles = workspace !== null;
   const fileItems = useMemo<QuickItem[]>(() => {
@@ -1196,6 +1206,12 @@ export default function App() {
           ...(canOpenFiles
             ? [{ id: "run-files", label: "Run in several files…", disabled: !connected || running, onSelect: openFilesDialog }]
             : []),
+          {
+            id: "favourite",
+            label: favouriteId && favourites.includes(favouriteId) ? "Take off the favourites" : "Add to the favourites",
+            disabled: !favouriteId,
+            onSelect: () => favouriteId && setFavourites(toggleFavourite(favourites, favouriteId)),
+          },
           inFile
             ? { id: "save-mine", label: "Save a copy in My scripts", disabled: !connected, onSelect: saveToMine }
             : { id: "save-file", label: "Save a copy in this file", disabled: !connected, onSelect: saveToFile },
@@ -1249,7 +1265,16 @@ export default function App() {
       )}
       {quickOpen && (
         <QuickRun
-          items={quickMode === "files" ? [...fileItems, ...quickItems] : [...quickItems, ...fileItems]}
+          items={(() => {
+            // Favourites first, under a heading of their own.
+            const favs = favourites
+              .map((id) => quickItems.find((q) => q.id === id))
+              .filter((q): q is QuickItem => !!q)
+              .map((q) => ({ ...q, favourite: true, section: "Favourites" }));
+            const rest = quickItems.filter((q) => !favourites.includes(q.id)).map((q) => ({ ...q, section: "Scripts" }));
+            const filesList = fileItems.map((q) => ({ ...q, section: "Files" }));
+            return quickMode === "files" ? [...filesList, ...favs, ...rest] : [...favs, ...rest, ...filesList];
+          })()}
           withFiles={canOpenFiles}
           running={running}
           onPick={(id, run) => void quickPick(id, run)}
@@ -1295,6 +1320,10 @@ export default function App() {
           onResize={resizeMenu}
           onPick={pick}
           onRun={(id) => void quickPick(id, true)}
+          favourites={favourites}
+          onFavourite={(id) => setFavourites(toggleFavourite(favourites, id))}
+          onMoveFavourite={(id, before) => setFavourites(moveFavourite(favourites, id, before))}
+          onShiftFavourite={(id, by) => setFavourites(shiftFavourite(favourites, id, by))}
           onNew={() => pick(NEW_ID)}
           onReference={(uri) => {
             closeMenu();

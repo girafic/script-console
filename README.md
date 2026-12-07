@@ -103,6 +103,10 @@ change that once took an AI session is a script you can keep, rerun and share.
   saves). A script that still listens when its code is done keeps running
   (*Listening*) until you press Stop; `console.clear()` in the handler
   starts the output afresh, so it works as a small live inspector.
+- **Favourites**: ☆ next to a script in the menu (or *Add to the
+  favourites* in ⋯) makes it a favourite: it then comes first, in a
+  section of its own, at the top of the menu and of ⌘K. Drag them there
+  into the order you like (or ⌥↑ ⌥↓ on one).
 - **Run a script (⌘K)**: find any script by name (yours, the file's, the
   examples) and run it with ↩; ⇧↩ only opens it. ⌘P does the same, with
   your files first on Penpot 2.20 and later (↩ opens one).
@@ -125,9 +129,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 157 in eight groups:
+- **Examples**, 158 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (63): check the design (colours from no library; colours,
+  - *Penpot* (64): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -185,7 +189,10 @@ change that once took an AI session is a script you can keep, rerun and share.
     layers, list the fonts, find a text, or your own code), back in the
     file you started in; search every file of a project for a text, a
     layer name, a component or a colour, with a click on a find opening
-    its file and selecting it, and the list as Markdown with links; list the comments on a page; the comments as a
+    its file and selecting it, and the list as Markdown with links; a new
+    project from an outline (its files with their pages and a cover board,
+    and a library file shared with the team, with a first set of colours
+    and type styles, connected to the other files); list the comments on a page; the comments as a
     report for a ticket or a review (Markdown and HTML, a picture of each
     spot with its pin and a link to its board); comment on the selected
     layers;
@@ -382,7 +389,14 @@ print(colours);
   DOM, for libraries such as D3 that need one.
 - `createWindow({ title, width, height }, fn)` shows that page in a window
   over the panel: a small UI for a script, with `w.createElement` to build
-  it. `await win` waits until it is closed.
+  it. `await win` waits until it is closed. The window looks like Penpot:
+  it has Penpot's typeface (Work Sans) and the classes and colours of
+  [plugin-styles](https://www.npmjs.com/package/@penpot/plugin-styles), and
+  turns light or dark with Penpot. `<button data-appearance="primary">`
+  (or `"secondary"`), `<input class="input">`, `<select class="select">`,
+  `.checkbox-container`, `.title-m`, `.body-s`, and colours such as
+  `var(--background-secondary)`, `var(--foreground-primary)` or
+  `var(--accent-primary)`; elements without a class look as in a browser.
 - A worker can be given as a string, too: the source of a function, a
   function body, or a URL (a window then shows that web page).
 - On the script's side: `send`/`postMessage`, `recv()`, `onmessage`,

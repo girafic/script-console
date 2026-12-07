@@ -4,7 +4,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { REFERENCE_DOCS } from "../editor/monaco";
 import { EXAMPLE_GROUPS, type Example } from "../examples";
 import type { Script } from "../protocol";
@@ -23,6 +23,13 @@ interface Props {
   onPick: (id: string) => void;
   /** ▶ on an entry: open it and run it at once. */
   onRun: (id: string) => void;
+  /** The favourites' ids; ★ on an entry makes it one or takes it off. */
+  favourites: string[];
+  onFavourite: (id: string) => void;
+  /** Dragged onto another favourite (or the end of the list): the new order. */
+  onMoveFavourite: (id: string, before: string | null) => void;
+  /** ⌥↑ / ⌥↓ on a favourite: one place up or down. */
+  onShiftFavourite: (id: string, by: -1 | 1) => void;
   /** Kept open on the left next to the editor (a setting), not over it. */
   docked: boolean;
   /** The menu's width in px, and a new one while its edge is dragged. */
@@ -40,6 +47,9 @@ const ONLINE_DOCS = "https://help.penpot.app/plugins/api/";
 /** The ☰ menu: scripts, examples and the API reference. */
 export function Sidebar(p: Props) {
   const panel = useRef<HTMLElement>(null);
+  /** A favourite being dragged, and the one it is over (it goes before that one). */
+  const [dragged, setDragged] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
   const saved = byFolder(p.scripts);
   const inFile = byFolder(p.fileScripts);
 
@@ -52,19 +62,76 @@ export function Sidebar(p: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const item = (id: string, label: string, extra?: string, description?: string) => (
-    <li key={id} className="side-entry">
+  // The favourites, in the order they were added (those still there).
+  const favourites = p.favourites
+    .map((id) => {
+      const script = p.scripts.find((s) => s.id === id) ?? p.fileScripts.find((s) => s.id === id);
+      if (script) return { id, label: script.name || "Untitled", lang: script.lang, code: script.code };
+      const example = p.examples.find((e) => e.id === id);
+      return example ? { id, label: example.name, lang: example.lang, code: example.code } : null;
+    })
+    .filter((f): f is NonNullable<typeof f> => !!f);
+
+  // `pinned`: the copy in Favourites (data-id stays unique to the entry in its own list).
+  // A favourite can be dragged to another place in its list.
+  const dragProps = (id: string) => ({
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => {
+      setDragged(id);
+      e.dataTransfer.effectAllowed = "move";
+    },
+    onDragEnd: () => {
+      setDragged(null);
+      setOver(null);
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!dragged) return;
+      e.preventDefault();
+      setOver(id);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (dragged && dragged !== id) p.onMoveFavourite(dragged, id);
+      setDragged(null);
+      setOver(null);
+    },
+  });
+
+  const item = (id: string, label: string, extra?: string, description?: string, pinned = false) => (
+    <li
+      key={id}
+      className={["side-entry", pinned && dragged === id ? "dragged" : "", pinned && over === id && dragged !== id ? "drop-before" : ""].filter(Boolean).join(" ")}
+      {...(pinned ? dragProps(id) : {})}
+    >
       <button
         type="button"
         className="side-item"
-        data-id={id}
+        {...(pinned ? { "data-favourite": id } : { "data-id": id })}
         aria-current={p.currentId === id}
-        title={description || undefined}
+        title={pinned ? `${description ? `${description}\n\n` : ""}Drag, or ⌥↑ ⌥↓, to change the order` : description || undefined}
         onClick={() => p.onPick(id)}
+        onKeyDown={(e) => {
+          if (!pinned || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+          e.preventDefault();
+          p.onShiftFavourite(id, e.key === "ArrowUp" ? -1 : 1);
+          // Keep the focus on it in its new place.
+          setTimeout(() => panel.current?.querySelector<HTMLElement>(`[data-favourite="${id}"]`)?.focus(), 0);
+        }}
       >
         <span className="side-item-label">{label}</span>
         {p.currentId === id && p.dirty && <span className="dirty" aria-label="unsaved changes">●</span>}
         {extra && <span className="side-item-extra">{extra}</span>}
+      </button>
+      <button
+        type="button"
+        className={p.favourites.includes(id) ? "side-fav on" : "side-fav"}
+        aria-label={`${p.favourites.includes(id) ? "Take off the favourites" : "Add to the favourites"}: ${label}`}
+        aria-pressed={p.favourites.includes(id)}
+        title={p.favourites.includes(id) ? "A favourite: click to take it off" : "Add to the favourites"}
+        onClick={() => p.onFavourite(id)}
+      >
+        {p.favourites.includes(id) ? "★" : "☆"}
       </button>
       <button
         type="button"
@@ -94,6 +161,24 @@ export function Sidebar(p: Props) {
           }
         }}
       >
+        {favourites.length > 0 && (
+          <section aria-label="Favourites">
+            <h2>Favourites</h2>
+            <ul
+              // Dropped below the last one: to the end.
+              onDragOver={(e) => dragged && e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragged) p.onMoveFavourite(dragged, null);
+                setDragged(null);
+                setOver(null);
+              }}
+            >
+              {favourites.map((f) => item(f.id, f.label, f.lang === "ts" ? "TS" : undefined, describeScript(f.code), true))}
+            </ul>
+          </section>
+        )}
+
         <section>
           <div className="side-heading">
             <h2>My scripts</h2>

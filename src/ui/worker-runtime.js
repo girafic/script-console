@@ -145,6 +145,11 @@ const { w, __start } = ((mode) => {
 
   const receive = (message) => {
     if (!message || typeof message !== "object") return;
+    if (message.kind === "theme") {
+      // Penpot switched between light and dark (plugin-styles reads data-theme).
+      if (inFrame) document.body.dataset.theme = message.theme === "dark" ? "dark" : "light";
+      return;
+    }
     if (message.kind === "message") {
       deliver(message.data);
     } else if (message.kind === "request") {

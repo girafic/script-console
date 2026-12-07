@@ -6,6 +6,20 @@
 
 import type { FetchInit, UiToPlugin, WorkerEvent, WorkerSpec } from "../protocol";
 import runtime from "./worker-runtime.js?raw";
+import pluginStyles from "@penpot/plugin-styles/styles.css?raw";
+import workSans400 from "@fontsource/work-sans/files/work-sans-latin-400-normal.woff2?inline";
+import workSans500 from "@fontsource/work-sans/files/work-sans-latin-500-normal.woff2?inline";
+import workSans700 from "@fontsource/work-sans/files/work-sans-latin-700-normal.woff2?inline";
+import { windowCss } from "./window-css";
+
+/** A window's styles: Penpot's look (plugin-styles) and typeface; plain ones if plugin-styles changed. */
+const WINDOW_CSS = (() => {
+  try {
+    return windowCss(pluginStyles, { 400: workSans400, 500: workSans500, 700: workSans700 });
+  } catch {
+    return 'html,body{margin:0;font:13px/1.4 system-ui,sans-serif}[data-theme=dark]{color-scheme:dark;background:#18181a;color:#fff}[data-theme=light]{color-scheme:light;background:#fff;color:#000}';
+  }
+})();
 
 // The plugin window's side of createWorker(), createWindow() and the
 // fetch helpers. Penpot's sandbox has no workers and no DOM, and its fetch
@@ -68,7 +82,7 @@ export class WorkerHost {
           entry.ready = true;
         } else {
           frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals allow-popups allow-downloads");
-          frame.srcdoc = this.frameDocument(code);
+          frame.srcdoc = this.frameDocument(code, spec.mode === "window");
         }
         entry.frame = frame;
         if (spec.mode === "window") {
@@ -99,6 +113,13 @@ export class WorkerHost {
     entry.worker?.terminate();
     entry.frame?.remove();
     entry.win?.remove();
+  }
+
+  /** Penpot switched between light and dark: the windows follow. */
+  setTheme(theme: string): void {
+    for (const entry of this.entries.values()) {
+      if (entry.spec.mode === "window" && !entry.spec.url) entry.frame?.contentWindow?.postMessage({ kind: "theme", theme }, "*");
+    }
   }
 
   /** Every worker and window of a run, e.g. when the plugin closes. */
@@ -157,17 +178,21 @@ export class WorkerHost {
   }
 
   /** The module goes in as a data: URL, so no text in it can close the <script> early. */
-  private frameDocument(code: string): string {
+  private frameDocument(code: string, windowPage = false): string {
     const bytes = new TextEncoder().encode(code);
     let binary = "";
     for (let i = 0; i < bytes.length; i += 0x8000) {
       binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     }
     const dark = this.theme() === "dark";
+    // A window gets Penpot's look; a hidden frame only the basics.
+    const style = windowPage
+      ? WINDOW_CSS
+      : `html,body{margin:0;font:13px/1.4 system-ui,sans-serif;color-scheme:${dark ? "dark" : "light"};
+background:${dark ? "#18181a" : "#ffffff"};color:${dark ? "#ffffff" : "#000000"}}`;
     return `<!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;font:13px/1.4 system-ui,sans-serif;color-scheme:${dark ? "dark" : "light"};
-background:${dark ? "#18181a" : "#ffffff"};color:${dark ? "#ffffff" : "#000000"}}
-</style></head><body><script type="module">
+${style}
+</style></head><body data-theme="${dark ? "dark" : "light"}"><script type="module">
 import("data:text/javascript;base64,${btoa(binary)}").catch((e) =>
   parent.postMessage({ kind: "error", message: String(e && e.message || e) }, "*"));
 </script></body></html>`;

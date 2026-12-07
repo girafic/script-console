@@ -5061,6 +5061,244 @@ await win;
 return \`\${hits.length} found for "\${query}" in \${project.name}\`;
 `;
 
+const projectTemplate = `// Sets up a new project from an outline: its files, each with its pages
+// (and a cover board if you like), and a library file, shared with the
+// team, that starts with colours and type styles and is connected to the
+// other files. One line a file: "Screens: Cover, Onboarding, Home"; a *
+// after the name makes it the library. At the end you are back in the
+// file you started in. This needs Penpot 2.20 or later, where Script
+// Console runs as a global plugin and scripts get penpotMgmt.
+if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to make projects and files.";
+
+const OUTLINE = \`Design system*: Cover, Foundations, Components, Patterns
+Screens: Cover, Onboarding, Home, Settings
+Prototype: Cover, Flows
+Handoff: Cover, Specs\`;
+
+let teams = [];
+try {
+  teams = await penpotMgmt.listTeams();
+} catch {
+  return "Penpot did not list your teams: Script Console needs its manage:teams permission for this.";
+}
+const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+// This file's colours and type styles, for a library that starts with them.
+const here = penpot.library.local;
+const own = start.fileId
+  ? {
+      colours: here.colors.filter(c => c.color).map(c => ({ name: c.name, path: c.path, color: c.color, opacity: c.opacity ?? 1 })),
+      typographies: here.typographies.map(t => ({ name: t.name, path: t.path, fontId: t.fontId, fontVariantId: t.fontVariantId, fontSize: t.fontSize, fontWeight: t.fontWeight, lineHeight: t.lineHeight, letterSpacing: t.letterSpacing, textTransform: t.textTransform })),
+    }
+  : { colours: [], typographies: [] };
+
+// A small set to start with.
+const BASIC = {
+  colours: [
+    ["Brand", "Primary", "#3d5afe"], ["Brand", "Secondary", "#f59f00"],
+    ["Neutral", "0", "#ffffff"], ["Neutral", "100", "#f1f3f5"], ["Neutral", "500", "#868e96"], ["Neutral", "900", "#212529"],
+    ["Feedback", "Success", "#2f9e44"], ["Feedback", "Error", "#e03131"],
+  ].map(([path, name, color]) => ({ name, path, color, opacity: 1 })),
+  typographies: [
+    ["Display", "48", "700", "1.1"], ["Heading", "32", "700", "1.2"], ["Title", "20", "600", "1.3"], ["Body", "16", "400", "1.5"], ["Small", "13", "400", "1.4"],
+  ].map(([name, fontSize, fontWeight, lineHeight]) => ({ name, path: "", fontId: "sourcesanspro", fontSize, fontWeight, lineHeight })),
+};
+
+// The plugin API does not say which teams let you make projects (a viewer
+// cannot): the project is made first, so a refusal leaves nothing half
+// done, and the window then marks that team and switches to your own.
+// "Name*: page, page" → { name, pages, library }
+const parse = text => text.split("\\n").map(l => l.trim()).filter(Boolean).map(line => {
+  const at = line.indexOf(":");
+  const head = (at < 0 ? line : line.slice(0, at)).trim();
+  const pages = at < 0 ? [] : line.slice(at + 1).split(",").map(p => p.trim()).filter(Boolean);
+  return { name: head.replace(/\\*$/, "").trim(), library: head.endsWith("*"), pages: pages.length ? pages : ["Page 1"] };
+}).filter(f => f.name);
+
+const saved = async () => {
+  if (!penpot.waitForSave) return sleep(3500); // an older Penpot cannot tell: give it time
+  try {
+    await penpot.waitForSave();
+  } catch (e) {
+    print(\`  not saved: \${e.message}\`);
+  }
+};
+
+// A cover on the first page: the file's name, the project, the date.
+function cover(file, project) {
+  const W = 1440, H = 900;
+  const board = Board({ name: "Cover", x: 0, y: 0, width: W, height: H, fills: [fill("#14161a")] });
+  const text = (chars, y, size, weight, colour, name) => {
+    const t = Text(chars, { name, x: 120, y, fontSize: String(size), fontWeight: weight });
+    t.fills = [fill(colour)];
+    board.appendChild(t);
+    return t;
+  };
+  text(project.toUpperCase(), 120, 22, "600", "#8f9dff", "project");
+  text(file.name, 170, 96, "700", "#ffffff", "title");
+  text(file.pages.slice(1).join(" · ") || " ", 320, 26, "400", "#aab2bd", "pages");
+  // The status: a board whose flex layout keeps its text in the middle,
+  // also when "Draft" becomes "In review".
+  const pill = Board({ name: "status", x: 120, y: H - 170, width: 120, height: 40, fills: [fill("#f59f00")] });
+  pill.borderRadius = 20;
+  board.appendChild(pill);
+  const flex = pill.addFlexLayout();
+  flex.dir = "row";
+  flex.alignItems = "center";
+  flex.justifyContent = "center";
+  flex.horizontalPadding = 20;
+  const status = Text("Draft", { name: "status text", x: 0, y: 0, fontSize: "18", fontWeight: "700" });
+  status.fills = [fill("#14161a")];
+  pill.appendChild(status);
+  text(new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(new Date()), H - 162, 18, "400", "#aab2bd", "date").x = 270;
+}
+
+// The library's first colours and type styles, in the file that is open
+// now: objects from the file before (penpot.library.local too) do not work
+// after another file opened.
+function fillLibrary(set) {
+  const local = penpot.library.local;
+  for (const c of set.colours) {
+    const colour = local.createColor();
+    colour.name = c.name;
+    if (c.path) colour.path = c.path;
+    colour.color = c.color;
+    colour.opacity = c.opacity;
+  }
+  for (const t of set.typographies) {
+    const typography = local.createTypography();
+    typography.name = t.name;
+    if (t.path) typography.path = t.path;
+    const font = penpot.fonts.findById(t.fontId);
+    if (font) typography.setFont(font, font.variants.find(v => v.fontVariantId === t.fontVariantId) ?? font.variants.find(v => v.fontWeight === String(t.fontWeight) && v.fontStyle === "normal"));
+    typography.fontSize = String(t.fontSize);
+    typography.fontWeight = String(t.fontWeight);
+    typography.lineHeight = String(t.lineHeight);
+    if (t.letterSpacing) typography.letterSpacing = String(t.letterSpacing);
+    if (t.textTransform && t.textTransform !== "none") typography.textTransform = t.textTransform;
+  }
+}
+
+async function build(o, say) {
+  const team = teams.find(t => t.id === o.teamId) ?? teams.find(t => t.id === start.teamId) ?? teams[0];
+  const files = parse(o.outline);
+  if (!o.name.trim() || files.length === 0) throw new Error("give the project a name and at least one file.");
+  if (files.filter(f => f.library).length > 1) throw new Error("only one file can be the library (one *).");
+  // The library first: the other files connect to it as they are made.
+  const order = [...files.filter(f => f.library), ...files.filter(f => !f.library)];
+  let project;
+  try {
+    project = await team.createProject({ name: o.name.trim() });
+  } catch (e) {
+    // Penpot answers "not found" when you may only look at that team.
+    print(\`Penpot refused the project in \${team.name}: \${e.message}\`);
+    throw Object.assign(new Error(\`You can only view \${team.name}, so no project could be made there. Pick a team where you are an editor, admin or owner: your own team is picked now.\`), { refusedTeam: team.id });
+  }
+  say(\`\${project.name} in \${team.name}…\`);
+  let library = null;
+  const made = [];
+  for (const spec of order) {
+    say(\`\${spec.name}…\`);
+    const file = await project.createFile({ name: spec.name });
+    await penpotMgmt.openFile(file.id, { teamId: file.teamId });
+    // A new file has one page: it becomes the first.
+    penpot.currentPage.name = spec.pages[0];
+    if (o.cover) cover(spec, project.name);
+    for (const name of spec.pages.slice(1)) penpot.createPage().name = name;
+    if (spec.library && o.start !== "Nothing") fillLibrary(o.start === "This file's colours and type styles" ? own : BASIC);
+    if (library) await penpot.library.connectLibrary(library.id);
+    await saved();
+    if (spec.library) {
+      // Shared with the team, so the other files can connect to it.
+      file.shared = true;
+      for (let i = 0; i < 50 && !(await penpotMgmt.getFile(file.id)).shared; i++) await sleep(200);
+      library = file;
+    }
+    made.push(spec.name);
+  }
+  if (start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId });
+  const done = \`\${project.name}: \${made.length} \${made.length === 1 ? "file" : "files"} (\${made.join(", ")})\${library ? \`; \${library.name} is the team's library, connected to the others\` : ""}.\`;
+  print(done);
+  say(done, true);
+}
+
+const win = createWindow({ title: "New project from an outline", width: 520, height: 560 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.head.append(el("style", null, \`
+    body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    form { flex: 1; overflow: auto; display: grid; gap: 12px; padding: 14px; align-content: start; }
+    label { display: grid; gap: 4px; font-size: 12px; opacity: .85; }
+    label.check { display: flex; align-items: center; gap: 8px; }
+    input, select, textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid #8f9da366; border-radius: 6px; background: transparent; color: inherit; }
+    textarea { min-height: 130px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.5; resize: vertical; }
+    small { opacity: .65; }
+    .bottom { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid #8f9da355; }
+    .bottom span { flex: 1; opacity: .85; }
+    button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #6911d4; background: #6911d4; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+  \`));
+  const name = el("input", { value: "New product", "aria-label": "Project name" });
+  const team = el("select", { "aria-label": "Team" });
+  const outline = el("textarea", { "aria-label": "Files and pages", spellcheck: "false" });
+  const start = el("select", { "aria-label": "The library starts with" },
+    ...["A basic set of colours and type styles", "This file's colours and type styles", "Nothing"].map(t => el("option", null, t)));
+  const cover = el("input", { type: "checkbox", checked: true, "aria-label": "A cover board on each first page" });
+  const status = el("span", null, "One line a file; a * after its name makes it the library.");
+  const go = el("button", { type: "button" }, "Create the project");
+  w.onmessage = ({ data }) => {
+    if (data.setup) {
+      team.replaceChildren(...data.setup.teams.map(t => el("option", { value: t.id }, t.name)));
+      team.value = data.setup.team;
+      outline.value = data.setup.outline;
+      if (!data.setup.ownLibrary) start.options[1].disabled = true;
+      return;
+    }
+    status.textContent = data.say;
+    if (data.refusedTeam) {
+      // That team only lets you look: mark it, and take your own.
+      const option = [...team.options].find(o => o.value === data.refusedTeam);
+      if (option) {
+        option.disabled = true;
+        option.textContent += " (view only: no new projects)";
+      }
+      if (data.personal) team.value = data.personal;
+    }
+    if (data.done) go.textContent = "Done";
+    else if (data.error) go.disabled = false;
+  };
+  go.onclick = () => {
+    go.disabled = true;
+    w.send({ build: { name: name.value, teamId: team.value, outline: outline.value, start: start.value, cover: cover.checked } });
+  };
+  w.document.body.append(
+    el("form", null,
+      el("label", null, "Project name", name),
+      el("label", null, "Team", team),
+      el("label", null, "Files and pages", outline, el("small", null, "Name: page, page, page — one line a file; a * after the name: the library")),
+      el("label", null, "The library starts with", start),
+      el("label", { class: "check" }, cover, "A cover board on each first page")),
+    el("div", { class: "bottom" }, status, go));
+});
+win.send({
+  setup: {
+    teams: teams.map(t => ({ id: t.id, name: t.name })),
+    team: start.teamId ?? teams.find(t => t.isDefault)?.id,
+    outline: OUTLINE,
+    ownLibrary: own.colours.length + own.typographies.length > 0,
+  },
+});
+win.onmessage = async ({ data }) => {
+  if (!data.build) return;
+  try {
+    await build(data.build, (text, done) => win.send({ say: text, done }));
+  } catch (e) {
+    win.send({ say: e.refusedTeam ? e.message : \`Stopped: \${e.message}\`, error: true, refusedTeam: e.refusedTeam, personal: teams.find(t => t.isDefault)?.id });
+    if (start.fileId && penpotMgmt.workspace.fileId !== start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId }).catch(() => {});
+  }
+};
+await win;
+return "Closed.";
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -9178,15 +9416,17 @@ return \`Opened "\${page.name}".\`;
 `;
 
 const formWindow = `// A form in a window: fill it in, press "Create", and the script makes a
-// grid of tiles from your answers.
-const win = createWindow({ title: "Make tiles", width: 300, height: 280 }, w => {
-  const field = (label, input) => w.createElement("label", { style: { display: "grid", gap: "4px" } }, label, input);
-  const count = w.createElement("input", { type: "number", value: 6, min: 1, max: 50 });
-  const size = w.createElement("input", { type: "number", value: 60, min: 10, max: 400 });
-  const color = w.createElement("input", { type: "color", value: "#6911d4" });
+// grid of tiles from your answers. A window looks like Penpot: class
+// "input" on a field and data-appearance="primary" on a button give them
+// Penpot's look, light or dark like Penpot (plugin-styles).
+const win = createWindow({ title: "Make tiles", width: 300, height: 300 }, w => {
+  const field = (label, input) => w.createElement("label", { class: "body-s", style: { display: "grid", gap: "4px" } }, label, input);
+  const count = w.createElement("input", { class: "input", type: "number", value: 6, min: 1, max: 50 });
+  const size = w.createElement("input", { class: "input", type: "number", value: 60, min: 10, max: 400 });
+  const color = w.createElement("input", { type: "color", value: "#6911d4", style: { inlineSize: "100%", blockSize: "32px" } });
   const form = w.createElement("form", { style: { display: "grid", gap: "12px", padding: "14px" } },
     field("How many", count), field("Size (px)", size), field("Colour", color),
-    w.createElement("button", { type: "submit" }, "Create"));
+    w.createElement("button", { type: "submit", "data-appearance": "primary" }, "Create"));
   form.addEventListener("submit", e => {
     e.preventDefault();
     w.send({ count: Number(count.value), size: Number(size.value), color: color.value });
@@ -9959,8 +10199,9 @@ return \`\${rings.length} rings\`;
 const buttonsWindow = `// Buttons in a window: each one aligns the selected layers another way.
 // Close the window when you are done.
 if (selection().length < 2) return "Select two or more layers first.";
-const win = createWindow({ title: "Align", width: 280, height: 160 }, w => {
-  const button = (label, value) => w.createElement("button", { onclick: () => w.send(value), style: { padding: "8px" } }, label);
+const win = createWindow({ title: "Align", width: 300, height: 150 }, w => {
+  // Penpot's buttons (plugin-styles), light or dark like Penpot.
+  const button = (label, value) => w.createElement("button", { "data-appearance": "secondary", onclick: () => w.send(value) }, label);
   w.document.body.append(w.createElement("div",
     { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px", padding: "14px" } },
     button("Left", ["h", "left"]), button("Centre", ["h", "center"]), button("Right", ["h", "right"]),
@@ -11430,6 +11671,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:open-file", name: "Find and open a file in all your teams", group: "Penpot", lang: "js", code: openFile },
   { id: "example:every-file", name: "Do something in every file of a project", group: "Penpot", lang: "js", code: everyFile },
   { id: "example:search-files", name: "Search every file of a project", group: "Penpot", lang: "js", code: searchFiles },
+  { id: "example:project-template", name: "A new project from an outline (files, pages, a library)", group: "Penpot", lang: "js", code: projectTemplate },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
   { id: "example:comment-selection", name: "Comment on the selected layers", group: "Penpot", lang: "js", code: commentSelection },
   { id: "example:comment-report", name: "Comment report with pictures (Markdown, HTML)", group: "Penpot", lang: "js", code: commentReport },

@@ -283,7 +283,7 @@ export function ui(page, frame) {
     /** The names under "My scripts". */
     async saved() {
       const side = await this.openSidebar();
-      const names = await side.locator("section").first().locator(".side-item .side-item-label").allInnerTexts();
+      const names = await side.locator("section", { has: frame.locator("h2", { hasText: "My scripts" }) }).locator(".side-item .side-item-label").allInnerTexts();
       await this.closeSidebar();
       return names;
     },
@@ -310,7 +310,7 @@ export function ui(page, frame) {
     /** Opens a saved script by its name. */
     async pickByName(name) {
       const side = await this.openSidebar();
-      await side.locator("section").first().locator(".side-item", { hasText: name }).first().click();
+      await side.locator("section", { has: frame.locator("h2", { hasText: "My scripts" }) }).locator(".side-item", { hasText: name }).first().click();
       await this.acceptConfirm();
       await page.waitForTimeout(300);
     },
