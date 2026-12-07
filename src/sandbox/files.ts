@@ -32,7 +32,7 @@ export function currentWorkspace(): Workspace | undefined {
  */
 export async function listFiles(): Promise<FileInfo[]> {
   const mgmt = management();
-  if (!mgmt) throw new Error("This Penpot cannot list files (penpotMgmt needs Penpot 2.20 or later).");
+  if (!mgmt) throw new Error("Listing files needs penpotMgmt: Penpot 2.20 or later, with Script Console installed as a global plugin, which Penpot allows for now only from localhost or penpot.app.");
   let groups: [string, Project[]][];
   try {
     const teams = await mgmt.listTeams();
@@ -63,7 +63,7 @@ export async function listFiles(): Promise<FileInfo[]> {
 /** Opens a file and resolves once its workspace and page are ready. */
 export async function openFile(file: { id: string; teamId: string }): Promise<void> {
   const mgmt = management();
-  if (!mgmt) throw new Error("This Penpot cannot open other files (penpotMgmt needs Penpot 2.20 or later).");
+  if (!mgmt) throw new Error("Opening other files needs penpotMgmt: Penpot 2.20 or later, with Script Console installed as a global plugin, which Penpot allows for now only from localhost or penpot.app.");
   if (mgmt.workspace.fileId === file.id && mgmt.workspace.status === "ready") return;
   await mgmt.openFile(file.id, { teamId: file.teamId });
 }
@@ -115,7 +115,7 @@ export async function runOnFiles(
       log,
       warnings,
       ms: 0,
-      error: { name: "Error", message: "Running a script in other files needs Penpot 2.20 or later (penpotMgmt)." },
+      error: { name: "Error", message: "Running a script in other files needs penpotMgmt: Penpot 2.20 or later, with Script Console installed as a global plugin, which Penpot allows for now only from localhost or penpot.app." },
     };
   }
   const start = { id: mgmt.workspace.fileId, teamId: mgmt.workspace.teamId };

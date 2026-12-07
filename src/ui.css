@@ -1403,8 +1403,10 @@ button.danger[data-appearance="primary"]:hover:not(:disabled) {
   font-size: 12px;
 }
 
+/* In line with the CHANGES heading (8 px, as .result-label). */
 .changes-note {
   margin: 4px 0 0;
+  padding-inline: 8px;
 }
 
 .changes-select {
@@ -1415,7 +1417,8 @@ button.danger[data-appearance="primary"]:hover:not(:disabled) {
 .changes-list {
   list-style: none;
   margin: 4px 0 0;
-  padding: 0;
+  /* With the rows' own 4 px, in line with the heading. */
+  padding: 0 4px;
 }
 
 .change {

@@ -3,7 +3,6 @@
   "description": "Write JavaScript or TypeScript against the Penpot plugin API and run it on the open file. Runs scripts made for the Penpot MCP unchanged.",
   "code": "plugin.js",
   "icon": "/assets/icon.png",
-  "scope": "global",
   "permissions": [
     "content:read",
     "content:write",
@@ -13,8 +12,6 @@
     "comment:write",
     "user:read",
     "allow:localstorage",
-    "allow:downloads",
-    "manage:projects",
-    "manage:teams"
+    "allow:downloads"
   ]
 }

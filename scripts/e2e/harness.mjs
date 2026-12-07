@@ -153,7 +153,27 @@ export async function loadPlugin(page) {
   const dialog = page.locator("[class*=plugin-management]");
   const input = dialog.locator("input").first();
   await input.waitFor({ timeout: 15_000 });
-  await input.fill(`${PLUGIN_URL}/manifest.json`);
+  // The global manifest (Penpot 2.20+: across files and the dashboard); Penpot
+  // allows it from localhost. MANIFEST=manifest.json tests the hosted one.
+  const manifestUrl = `${PLUGIN_URL}/${process.env.MANIFEST ?? "global/manifest.json"}`;
+  // Penpot knows a plugin by its name and address and keeps the first
+  // manifest it installed: a Script Console installed from the other
+  // manifest goes first, else it would stay without (or with) global scope.
+  const profile = await rpc(page, "get-profile").catch(() => null);
+  const entries = Object.values(profile?.props?.plugins?.data ?? {});
+  if (entries.some((p) => p.name === "Script Console" && String(p.url).startsWith(PLUGIN_URL) && p.url !== manifestUrl)) {
+    const row = page.locator("[class*=plugins-list-element]", { hasText: "Script Console" });
+    for (let i = 0; i < 3 && (await row.count()) > 0; i++) {
+      await row.first().locator("button[class*=icon-button]").click();
+      // Penpot asks first: "Remove plugin" / "Plugin entfernen".
+      await page.getByRole("button", { name: /^(Remove plugin|Plugin entfernen)$/ }).click({ timeout: 5_000 });
+      await page.waitForTimeout(600);
+    }
+    // The confirmation closed the plugin manager: open it again.
+    if ((await dialog.count()) === 0) await page.locator('[aria-label^="Plugins"]').first().click();
+    await input.waitFor({ timeout: 15_000 });
+  }
+  await input.fill(manifestUrl);
   await dialog.getByRole("button", { name: /^(Install|Installieren)$/ }).click();
   const allow = page.getByRole("button", { name: /^(Allow|Erlauben)$/ });
   try {

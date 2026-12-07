@@ -46,7 +46,8 @@ change that once took an AI session is a script you can keep, rerun and share.
   saved what a run changed (*saving…*, then *saved*), and the next run
   waits for that. If Penpot could not save, or its server refused the
   changes and Penpot undid them, the output says so.
-- **Across files**: on Penpot 2.20 and later Script Console is a global
+- **Across files**: on Penpot 2.20 and later, installed as a global plugin
+  (see [Across files](#across-files-penpot-220)), Script Console is a global
   plugin. It stays open when you go to the dashboard or open another file
   (your scripts, `storage` and the history stay too), and scripts get
   `penpotMgmt` to find, open, create and move teams' projects and files. A
@@ -498,16 +499,25 @@ paste `https://script-console.girafic.net/manifest.json` and choose
 - `user:read` — your name and who else has the file open (the file overview);
 - `allow:localstorage` — keep your saved scripts;
 - `allow:downloads` — save files: your scripts, and what scripts save with
-  `download()` (the export examples);
-- `allow:global` — stay open across the dashboard and files (Penpot 2.20
-  and later; it comes with the manifest's `"scope": "global"`);
-- `manage:projects`, `manage:teams` — scripts may create, rename and move
-  projects and list your teams through `penpotMgmt` (Penpot 2.20 and
-  later). Script Console does not ask for `manage:delete`: no script can
-  delete files, projects or teams.
+  `download()` (the export examples).
 
-Older Penpot versions skip what they do not know and run Script Console as
-before, inside the open file.
+### Across files (Penpot 2.20)
+
+Opening other files, ⌘P, *Run in several files* and the examples that work
+across files need Script Console as a *global* plugin, with Penpot's
+`penpotMgmt`. For now Penpot lets only plugins installed from `localhost`
+or a `penpot.app` address run as global plugins, so the hosted manifest
+above asks for none of it. To use them, run a copy locally (see
+Development) and install `http://localhost:4410/global/manifest.json`. It
+also asks for:
+
+- `allow:global` — stay open across the dashboard and files;
+- `manage:projects`, `manage:teams` — scripts may create, rename and move
+  projects and list your teams through `penpotMgmt`. It does not ask for
+  `manage:delete`: no script can delete files, projects or teams.
+
+Without them, Script Console works inside the open file as before, and
+the examples that need `penpotMgmt` say so.
 
 ## Development
 
@@ -516,7 +526,8 @@ bun install
 bun run dev        # builds on change and serves http://localhost:4410
 ```
 
-Then install `http://localhost:4410/manifest.json` in Penpot. Two bundles come
+Then install `http://localhost:4410/manifest.json` in Penpot (or
+`global/manifest.json`, as a global plugin; see Across files). Two bundles come
 out of one build: `index.html` (the UI iframe: React and Monaco) and
 `plugin.js` (the sandbox with the `penpot` API, where scripts run).
 

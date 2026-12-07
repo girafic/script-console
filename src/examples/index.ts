@@ -4727,7 +4727,7 @@ const openFile = `// Finds a file in all your teams and opens it, from the dashb
 // Penpot opens the file. This needs Penpot 2.20 or later, where Script
 // Console runs as a global plugin and scripts get penpotMgmt (teams,
 // projects and files).
-if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to find and open files.";
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
 
 // Every team, when Penpot lets the plugin list them (manage:teams); else
 // the team you are in.
@@ -4827,7 +4827,7 @@ const PROJECT = param("Project (empty: the one of the open file)", "");
 const TASK = param("In each file", "Count the layers", { choices: ["Count the layers", "List the fonts", "Find a text"] });
 const FIND = param("Text to find", "");
 
-if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to open other files.";
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
 const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
 
 // The project: by its name, else the one of the open file.
@@ -4896,7 +4896,7 @@ const FIND = param("Find", "");
 const PROJECT = param("Project (empty: the one of the open file)", "");
 const IN = param("Look in", "Everything", { choices: ["Everything", "Texts", "Layer names", "Components", "Colours"] });
 
-if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to open other files.";
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
 const query = FIND.trim();
 if (!query) return "Say what to find: Find, in the settings above.";
 const hexMatch = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(query);
@@ -5068,7 +5068,7 @@ const projectTemplate = `// Sets up a new project from an outline: its files, ea
 // after the name makes it the library. At the end you are back in the
 // file you started in. This needs Penpot 2.20 or later, where Script
 // Console runs as a global plugin and scripts get penpotMgmt.
-if (!penpotMgmt) return "This needs Penpot 2.20 or later, where scripts get penpotMgmt to make projects and files.";
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
 
 const OUTLINE = \`Design system*: Cover, Foundations, Components, Patterns
 Screens: Cover, Onboarding, Home, Settings
@@ -5418,7 +5418,8 @@ How it works
   with await penpot.openPage(page).
 • Save a script with ⌘S. Export and import scripts in the menu.
 
-On Penpot 2.20 and later
+On Penpot 2.20 and later, as a global plugin (for now Penpot allows that
+only when Script Console is installed from localhost; see the README)
 • Script Console stays open when you go to the dashboard or another file.
   The file's name is next to the script's: click it, or press ⌘P, to find
   any file in your teams and open it.
