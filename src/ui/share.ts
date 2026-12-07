@@ -77,7 +77,7 @@ function fromName(fileName: string, code: string): SharedScript {
   return { name: (m ? m[1] : base).trim() || "Imported script", lang: m && /ts$/i.test(m[2]) ? "ts" : "js", code };
 }
 
-async function get(url: string): Promise<Response> {
+export async function get(url: string): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(url);
@@ -88,7 +88,7 @@ async function get(url: string): Promise<Response> {
   return response;
 }
 
-async function getText(url: string): Promise<string> {
+export async function getText(url: string): Promise<string> {
   const text = await (await get(url)).text();
   if (text.length > MAX_BYTES) throw new Error("That file is too big for a script.");
   return text;

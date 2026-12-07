@@ -154,6 +154,8 @@ export type UiToPlugin =
   | { type: "stop"; runId: number }
   /** The files of all teams (penpotMgmt): answered with "files". */
   | { type: "files-load" }
+  /** The earlier versions of a saved script: answered with "script-versions". */
+  | { type: "script-versions-load"; id: string }
   | { type: "open-file"; fileId: string; teamId: string }
   /** The answer to an Ask: true/false for confirm, a string or null for prompt. */
   | { type: "answer"; runId: number; askId: number; value: boolean | string | null }
@@ -204,6 +206,7 @@ export type PluginToUi =
   | { type: "files"; files: FileInfo[]; error?: string }
   /** A short message for the panel, outside any run. */
   | { type: "flash"; text: string }
+  | { type: "script-versions"; id: string; versions: ScriptVersion[] }
   /** Penpot opened another file, or the dashboard (Script Console runs on as a global plugin). */
   | { type: "workspace"; workspace: Workspace }
   | { type: "window-size"; width: number; height: number }
@@ -262,6 +265,15 @@ export type PluginToUi =
   | { type: "run-saved"; runId: number; saved: boolean; code?: string; message?: string }
   /** Penpot's server rejected changes and Penpot undid them (contentrollback, Penpot 2.20+). */
   | { type: "rollback"; files: number; pages: number; shapes: number };
+
+/** A saved script as it was before a later save. */
+export interface ScriptVersion {
+  name: string;
+  lang: Lang;
+  code: string;
+  /** When this version was saved. */
+  savedAt: number;
+}
 
 /** The open file, or none (the dashboard). */
 export interface Workspace {

@@ -39,6 +39,8 @@ interface Props {
   onReference: (uri: string) => void;
   onImport: () => void;
   onExportAll: () => void;
+  /** Scripts others shared on GitHub. */
+  onCommunity: () => void;
   onClose: () => void;
 }
 
@@ -216,6 +218,16 @@ export function Sidebar(p: Props) {
           ) : (
             <ScriptList groups={inFile} item={item} />
           )}
+        </section>
+
+        <section aria-label="Community">
+          <div className="side-heading">
+            <h2>Community</h2>
+            <button type="button" className="icon-button" onClick={p.onCommunity} title="Scripts others shared on GitHub">
+              Browse…
+            </button>
+          </div>
+          <p className="side-empty">Scripts others shared: read one, open it or keep it in My scripts. Share yours with a pull request.</p>
         </section>
 
         <section>

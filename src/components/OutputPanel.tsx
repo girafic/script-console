@@ -21,6 +21,8 @@ export interface SliderInput {
 }
 import { isExpandable } from "../ui/snode";
 import { JsonTree, Leaf } from "./JsonTree";
+import { ResultTable } from "./ResultTable";
+import { tableOf } from "../ui/table";
 
 export interface Problem {
   message: string;
@@ -212,17 +214,42 @@ function RunBody({ run, onJump, onSelect }: { run: RunView; onJump: Props["onJum
       {run.error && <ErrorBlock error={run.error} onJump={onJump} />}
       {/* No return value after printed output: nothing to add. */}
       {run.ok && !(run.result?.t === "undef" && (run.log.length > 0 || run.warnings.length > 0)) && (
-        <div className={run.line !== undefined ? "result result-line" : "result"}>
-          <div className="result-label">Result</div>
-          <div className="result-tree">
-            <JsonTree node={run.result ?? { t: "undef" }} />
-          </div>
-        </div>
+        <ResultView node={run.result ?? { t: "undef" }} line={run.line !== undefined} />
       )}
       {run.changes !== undefined && !(run.line !== undefined && quiet(run.changes)) && (
         <Changes report={run.changes} onSelect={onSelect} />
       )}
     </>
+  );
+}
+
+/** The return value: a tree, or a table when it is rows (an array or object of objects). */
+function ResultView({ node, line }: { node: SNode; line: boolean }) {
+  const table = tableOf(node);
+  const [asTree, setAsTree] = useState(false);
+  return (
+    <div className={line ? "result result-line" : "result"}>
+      <div className="result-label">
+        Result
+        {table && (
+          <span className="result-switch" role="group" aria-label="Show the result as">
+            <button type="button" className={asTree ? "link-button" : "link-button on"} aria-pressed={!asTree} onClick={() => setAsTree(false)}>
+              Table
+            </button>
+            <button type="button" className={asTree ? "link-button on" : "link-button"} aria-pressed={asTree} onClick={() => setAsTree(true)}>
+              Tree
+            </button>
+          </span>
+        )}
+      </div>
+      {table && !asTree ? (
+        <ResultTable table={table} name="result" />
+      ) : (
+        <div className="result-tree">
+          <JsonTree node={node} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -311,6 +338,15 @@ const LEVEL_ICON: Record<LogEntry["level"], string> = {
 };
 
 function LogLine({ entry }: { entry: LogEntry }) {
+  // console.table(rows): the rows as a table.
+  const table = entry.method === "table" && entry.parts.length === 1 ? tableOf(entry.parts[0]) : null;
+  if (table) {
+    return (
+      <div className="log-line log-table" style={{ paddingInlineStart: 8 + entry.depth * 14 }}>
+        <ResultTable table={table} name="table" />
+      </div>
+    );
+  }
   return (
     <div className={`log-line log-${entry.level}`} style={{ paddingInlineStart: 8 + entry.depth * 14 }}>
       <span className="log-icon" aria-hidden="true">

@@ -5299,6 +5299,921 @@ await win;
 return "Closed.";
 `;
 
+const tocMarkdown = `// Writes the contents of this file as Markdown: every page with its boards
+// in reading order, each a link into Penpot (Penpot 2.20 and later know
+// their address; before, the names only). For a wiki, a README or a
+// ticket. It goes to the clipboard, and into a file if you like.
+const BOARDS = param("Boards", "Top-level boards", { choices: ["Top-level boards", "Pages only"] });
+const HIDDEN = param("Hidden boards too", false);
+const SAVE = param("Also save as a .md file", false);
+
+// A link to a page or a board on it, from where Penpot is now.
+const linkTo = (pageId, boardId) => {
+  const href = penpot.location?.href;
+  const q = href ? href.lastIndexOf("?") : -1;
+  if (q < 0) return null;
+  const keep = href.slice(q + 1).split("&").filter(p => p && !/^(page-id|board-id)=/.test(p));
+  return \`\${href.slice(0, q + 1)}\${[...keep, \`page-id=\${pageId}\`, ...(boardId ? [\`board-id=\${boardId}\`] : [])].join("&")}\`;
+};
+const linked = (text, url) => (url ? \`[\${text.replace(/[[\\]]/g, "\\\\$&")}](\${url})\` : text);
+
+const file = penpot.currentFile;
+const pages = penpotUtils.getPages().map(p => penpotUtils.getPageById(p.id)).filter(Boolean);
+const out = [\`# \${file.name}\`, ""];
+let boards = 0;
+for (const page of pages) {
+  out.push(\`## \${linked(page.name, linkTo(page.id))}\`, "");
+  if (BOARDS === "Pages only") continue;
+  // Reading order: row by row (boards whose tops are close share a row), then left to right.
+  const list = page.root.children
+    .filter(s => s.type === "board" && (HIDDEN || !s.hidden))
+    .sort((a, b) => (Math.abs(a.y - b.y) > 40 ? a.y - b.y : a.x - b.x));
+  for (const b of list) out.push(\`- \${linked(b.name, linkTo(page.id, b.id))}\`);
+  if (list.length) out.push("");
+  boards += list.length;
+}
+const md = out.join("\\n").trimEnd() + "\\n";
+copy(md);
+if (SAVE) download(\`\${file.name} · contents.md\`, md);
+print(\`\${pages.length} \${pages.length === 1 ? "page" : "pages"}, \${boards} \${boards === 1 ? "board" : "boards"}\${penpot.location ? ", with links" : " (no links: Penpot before 2.20)"} · copied\`);
+return md;
+`;
+
+const tokensImport = `// Imports design tokens into this file's token sets, the other way round
+// from "Export design tokens": paste them or pick a file. It reads DTCG
+// JSON ($value, $type, also on groups), Tokens Studio JSON (several sets
+// at once when it has $metadata or $themes) and CSS variables (:root or
+// Tailwind 4's @theme). The type comes from the file, else from the name
+// (radius, spacing, font-size …) or the value; references like
+// {color.blue.500} stay references. A token that is there already gets the
+// new value. Check shows what it found before anything changes.
+
+// --- reading ---------------------------------------------------------------------
+const TYPES = new Set(["borderRadius", "shadow", "color", "dimension", "fontFamilies", "fontSizes", "fontWeights", "letterSpacing", "number", "opacity", "rotation", "sizing", "spacing", "borderWidth", "textCase", "textDecoration", "typography"]);
+const ALIASES = { fontFamily: "fontFamilies", fontWeight: "fontWeights", fontSize: "fontSizes", boxShadow: "shadow", lineHeight: "number", lineHeights: "number", paragraphSpacing: "spacing", other: null };
+const byName = name => {
+  const n = name.toLowerCase();
+  if (/radius|rounded/.test(n)) return "borderRadius";
+  if (/font.?size|text.?size/.test(n)) return "fontSizes";
+  if (/font.?weight/.test(n)) return "fontWeights";
+  if (/font.?famil|typeface|font$/.test(n)) return "fontFamilies";
+  if (/letter.?spacing|tracking/.test(n)) return "letterSpacing";
+  if (/opacity|alpha/.test(n)) return "opacity";
+  if (/border.?width|stroke.?width/.test(n)) return "borderWidth";
+  if (/spacing|space|gap|padding|margin|inset/.test(n)) return "spacing";
+  if (/size|width|height/.test(n)) return "sizing";
+  if (/colou?r|background|foreground|fill|stroke/.test(n)) return "color";
+  return null;
+};
+const byValue = value => {
+  if (/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value) || /^(rgb|hsl|oklch|oklab|lab|lch)a?\\(/i.test(value)) return "color";
+  if (/^-?\\d*\\.?\\d+(px|rem|em|%)$/.test(value)) return "dimension";
+  if (/^-?\\d*\\.?\\d+$/.test(value)) return "number";
+  return null;
+};
+const typeOf = (type, name, value) => {
+  if (type && TYPES.has(type)) return type === "dimension" ? byName(name) ?? "dimension" : type;
+  if (type && type in ALIASES) return ALIASES[type];
+  if (type) return null;
+  return byName(name) ?? byValue(value);
+};
+// A token's value as Penpot takes it: text, a dimension object, a colour object, a font list.
+const valueOf = v => {
+  if (typeof v === "string" || typeof v === "number") return String(v).trim();
+  if (Array.isArray(v)) return v.every(x => typeof x === "string") ? v.join(", ") : null;
+  if (v && typeof v === "object") {
+    if ("value" in v && "unit" in v) return \`\${v.value}\${v.unit}\`;
+    if (typeof v.hex === "string") return v.hex;
+  }
+  return null;
+};
+
+function fromJson(data, setName) {
+  const sets = new Map(), skipped = [];
+  const add = (set, token) => sets.set(set, [...(sets.get(set) ?? []), token]);
+  const walk = (node, path, inherited, set) => {
+    for (const [key, val] of Object.entries(node)) {
+      if (key.startsWith("$") || !val || typeof val !== "object" || Array.isArray(val)) continue;
+      const name = [...path, key].join(".");
+      const isToken = "$value" in val || ("value" in val && (typeof val.value !== "object" || Array.isArray(val.value) || "unit" in val.value || "hex" in val.value || "type" in val));
+      if (!isToken) {
+        walk(val, [...path, key], val.$type ?? val.type ?? inherited, set);
+        continue;
+      }
+      const raw = "$value" in val ? val.$value : val.value;
+      const value = valueOf(raw);
+      const type = value === null ? null : typeOf(val.$type ?? val.type ?? inherited, name, value);
+      if (value === null || !type) skipped.push(\`\${name}: \${value === null ? "a value Penpot has no token for" : \`no Penpot token type for \${val.$type ?? val.type ?? \`"\${value}"\`}\`}\`);
+      else add(set, { name, type, value, description: val.$description ?? val.description ?? "" });
+    }
+  };
+  // Tokens Studio with several sets: each top-level key is a set.
+  if (data.$metadata || data.$themes) {
+    for (const [key, val] of Object.entries(data)) if (!key.startsWith("$") && val && typeof val === "object") walk(val, [], null, key);
+  } else walk(data, [], null, setName);
+  return { sets, skipped };
+}
+
+function fromCss(text, setName) {
+  const found = [], skipped = [];
+  for (const m of text.matchAll(/--([A-Za-z0-9_-]+)\\s*:\\s*([^;}]+)[;}]/g)) {
+    // var(--x) → {x}: a reference.
+    found.push({ name: m[1], value: m[2].trim().replace(/^var\\(--([A-Za-z0-9_-]+)\\)$/, "{$1}") });
+  }
+  // A reference has the type of the token it names (when that one is here).
+  const typed = new Map();
+  for (let pass = 0; pass < 3; pass++) {
+    for (const t of found) {
+      if (typed.has(t.name)) continue;
+      const ref = t.value.match(/^\\{(.+)\\}$/)?.[1];
+      const type = ref ? typed.get(ref) ?? (pass === 2 ? byName(t.name) ?? "dimension" : null) : byName(t.name) ?? byValue(t.value);
+      if (type) typed.set(t.name, type);
+    }
+  }
+  const tokens = [];
+  for (const t of found) {
+    const type = typed.get(t.name);
+    if (type) tokens.push({ name: t.name, type, value: t.value, description: "" });
+    else skipped.push(\`\${t.name}: no token type for "\${t.value}"\`);
+  }
+  return { sets: new Map(tokens.length ? [[setName, tokens]] : []), skipped };
+}
+
+function read(text, setName) {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    let data;
+    try {
+      data = JSON.parse(trimmed);
+    } catch (e) {
+      throw new Error(\`That JSON does not parse: \${e.message}\`);
+    }
+    return fromJson(data, setName);
+  }
+  if (/--[A-Za-z0-9_-]+\\s*:/.test(trimmed)) return fromCss(trimmed, setName);
+  throw new Error("That is neither JSON nor CSS variables.");
+}
+
+// --- writing ---------------------------------------------------------------------
+function write(sets, active) {
+  const catalog = penpot.library.local.tokens;
+  let created = 0, updated = 0;
+  const failed = [];
+  for (const [name, tokens] of sets) {
+    const set = catalog.sets.find(s => s.name === name) ?? catalog.addSet({ name, active });
+    if (active && !set.active) set.toggleActive();
+    for (const t of tokens) {
+      try {
+        const there = set.tokens.find(x => x.name === t.name);
+        if (there && there.type === t.type) {
+          if (there.value !== t.value) {
+            there.value = t.value;
+            updated++;
+          }
+        } else {
+          there?.remove();
+          const made = set.addToken({ type: t.type, name: t.name, value: t.value });
+          if (t.description) made.description = t.description;
+          created++;
+        }
+      } catch (e) {
+        failed.push(\`\${name} › \${t.name}: \${e.message}\`);
+      }
+    }
+  }
+  return { created, updated, failed };
+}
+
+const summary = ({ sets, skipped }) => ({
+  sets: [...sets].map(([name, tokens]) => ({
+    name,
+    count: tokens.length,
+    types: Object.entries(tokens.reduce((m, t) => ({ ...m, [t.type]: (m[t.type] ?? 0) + 1 }), {})).map(([t, n]) => \`\${n} \${t}\`).join(", "),
+    sample: tokens.slice(0, 6).map(t => \`\${t.name} = \${t.value}\`),
+  })),
+  skipped,
+});
+
+// --- the window ------------------------------------------------------------------
+const win = createWindow({ title: "Import design tokens", width: 560, height: 640 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.body.style.cssText = "margin: 0; display: flex; flex-direction: column; height: 100vh";
+  const text = el("textarea", { class: "input", placeholder: "Paste DTCG or Tokens Studio JSON, or CSS variables (:root { --color-brand: #3d5afe; })", "aria-label": "Tokens", spellcheck: "false", style: "flex: 1; min-height: 140px; font: 12px/1.5 ui-monospace, Menlo, monospace; resize: none" });
+  const file = el("input", { type: "file", accept: ".json,.css,.txt", "aria-label": "A tokens file" });
+  const setName = el("input", { class: "input", value: "Imported", "aria-label": "Set name" });
+  const active = el("input", { type: "checkbox", checked: true, "aria-label": "Make the sets active" });
+  const report = el("div", { class: "body-s", style: "max-height: 34%; overflow: auto; white-space: pre-wrap; font-size: 12px" });
+  const check = el("button", { "data-appearance": "secondary", type: "button" }, "Check");
+  const go = el("button", { "data-appearance": "primary", type: "button", disabled: true }, "Import");
+  file.onchange = async () => {
+    const f = file.files[0];
+    if (!f) return;
+    text.value = await f.text();
+    if (setName.value === "Imported") setName.value = f.name.replace(/\\.\\w+$/, "");
+    w.send({ check: text.value, setName: setName.value });
+  };
+  check.onclick = () => w.send({ check: text.value, setName: setName.value });
+  go.onclick = () => {
+    go.disabled = true;
+    w.send({ import: text.value, setName: setName.value, active: active.checked });
+  };
+  text.oninput = () => (go.disabled = true);
+  w.onmessage = ({ data }) => {
+    if (data.error) {
+      report.textContent = data.error;
+      go.disabled = true;
+      return;
+    }
+    if (data.done) {
+      report.textContent = data.done;
+      return;
+    }
+    const { sets, skipped } = data.summary;
+    const total = sets.reduce((n, s) => n + s.count, 0);
+    report.textContent = [
+      total ? \`\${total} tokens in \${sets.length} \${sets.length === 1 ? "set" : "sets"}:\` : "No tokens found.",
+      ...sets.map(s => \`• \${s.name}: \${s.types}\\n    \${s.sample.join("\\n    ")}\${s.count > s.sample.length ? "\\n    …" : ""}\`),
+      ...(skipped.length ? [\`Left out (\${skipped.length}):\`, ...skipped.slice(0, 8).map(x => \`  \${x}\`), ...(skipped.length > 8 ? ["  …"] : [])] : []),
+    ].join("\\n");
+    go.disabled = total === 0;
+    go.textContent = total ? \`Import \${total}\` : "Import";
+  };
+  const row = (...children) => el("div", { style: "display: flex; gap: 8px; align-items: center" }, ...children);
+  w.document.body.append(
+    el("div", { style: "flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 12px; min-height: 0" },
+      text,
+      row(el("span", { class: "body-s" }, "or a file:"), file),
+      row(el("label", { class: "body-s", style: "flex: 1; display: flex; gap: 8px; align-items: center" }, "Set", setName),
+        el("label", { class: "body-s", style: "display: flex; gap: 6px; align-items: center" }, active, "active")),
+      report),
+    el("div", { style: "display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px; border-top: 1px solid var(--background-quaternary)" }, check, go));
+});
+win.onmessage = ({ data }) => {
+  try {
+    const name = String(data.setName ?? "").trim() || "Imported";
+    if (data.check !== undefined) return win.send({ summary: summary(read(data.check, name)) });
+    if (data.import !== undefined) {
+      const found = read(data.import, name);
+      const { created, updated, failed } = write(found.sets, data.active);
+      const done = \`\${created} created, \${updated} updated\${failed.length ? \`, \${failed.length} refused by Penpot:\\n  \${failed.slice(0, 8).join("\\n  ")}\` : "."}\`;
+      print(done);
+      win.send({ done });
+    }
+  } catch (e) {
+    win.send({ error: e.message });
+  }
+};
+await win;
+return "Closed.";
+`;
+
+const variantMatrix = `// Builds the variants of a component for every combination of its
+// properties, e.g. Size (S, M, L) × State (Default, Hover, Pressed,
+// Disabled): 12 variants in a grid, a row per value of the first property.
+// Select a main component (or a variant set). Variants that are there
+// already are kept and reused; the new ones start as copies of the first.
+// "Suggest a look" tints Hover and Pressed a little darker, rings Focus and
+// fades Disabled, as a start to design from.
+const FIRST = param("First property", "Size: S, M, L");
+const SECOND = param("Second property", "State: Default, Hover, Pressed, Disabled");
+const THIRD = param("Third property (optional)", "");
+const LOOK = param("Suggest a look for the states", true);
+const GAP = param("Gap (px)", 24, { min: 0, max: 200, step: 4 });
+
+// "Size: S, M, L" → { name: "Size", values: ["S", "M", "L"] }
+const props = [FIRST, SECOND, THIRD]
+  .map(text => {
+    const at = text.indexOf(":");
+    if (at < 0) return null;
+    const values = [...new Set(text.slice(at + 1).split(",").map(v => v.trim()).filter(Boolean))];
+    return values.length ? { name: text.slice(0, at).trim(), values } : null;
+  })
+  .filter(Boolean);
+if (props.length === 0) return 'Write a property as "Name: value, value".';
+
+// The component: a main one selected, or a variant set (or a variant in it).
+const shape = selection(0);
+if (!shape) return "Select a main component, or a variant set.";
+const mainOf = s => (s.isVariantContainer?.() ? s.children[0] : s);
+let component = (() => {
+  try {
+    return mainOf(shape).component();
+  } catch {
+    return null;
+  }
+})();
+if (!component || !mainOf(shape).isComponentMainInstance()) return "Select a main component (not a copy), or a variant set.";
+if (!component.isVariant()) {
+  component.transformInVariant();
+  component = penpot.library.local.components.find(c => c.id === component.id) ?? component;
+}
+const set = component.variants;
+if (!set) return "Penpot did not make a variant set of it.";
+
+// The properties: as many as asked, named as asked (others stay as they are).
+while (set.properties.length < props.length) set.addProperty();
+props.forEach((p, i) => set.renameProperty(i, p.name));
+
+// Every combination, the first property changing slowest.
+const combos = props.reduce((all, p) => all.flatMap(c => p.values.map(v => [...c, v])), [[]]);
+const key = values => values.join("\\u0000");
+const valuesOf = c => props.map(p => c.variantProps[p.name]);
+const byCombo = new Map();
+const spare = [];
+for (const c of set.variantComponents()) {
+  const k = key(valuesOf(c));
+  if (!byCombo.has(k) && combos.some(x => key(x) === k)) byCombo.set(k, c);
+  else spare.push(c);
+}
+const first = byCombo.values().next().value ?? spare[0];
+let made = 0, reused = 0;
+let rested = Date.now();
+for (const combo of combos) {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+  if (byCombo.has(key(combo))) continue;
+  let target = spare.shift();
+  if (target) reused++;
+  else {
+    const before = new Set(set.variantComponents().map(c => c.id));
+    first.addVariant();
+    target = set.variantComponents().find(c => !before.has(c.id));
+    if (!target) return "Penpot did not add a variant.";
+    made++;
+  }
+  combo.forEach((value, i) => target.setVariantProperty(i, value));
+  byCombo.set(key(combo), target);
+}
+
+// A look to start from: by the values, whatever property they are in.
+const darker = (hex, by) => {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = s => Math.max(0, Math.round(((n >> s) & 255) * (1 - by)));
+  return \`#\${[16, 8, 0].map(s => ch(s).toString(16).padStart(2, "0")).join("")}\`;
+};
+if (LOOK) {
+  for (const [k, c] of byCombo) {
+    const main = c.mainInstance();
+    const values = k.split("\\u0000").join(" ").toLowerCase();
+    const base = first.mainInstance().fills?.[0]?.fillColor;
+    if (/\\bhover/.test(values) && base) main.fills = [fill(darker(base, 0.08))];
+    if (/\\b(pressed|active)\\b/.test(values) && base) main.fills = [fill(darker(base, 0.18))];
+    if (/\\bfocus/.test(values)) main.strokes = [{ strokeColor: "#6911d4", strokeOpacity: 1, strokeWidth: 2, strokeAlignment: "outer", strokeStyle: "solid" }];
+    if (/\\bdisabled\\b/.test(values)) main.opacity = 0.4;
+  }
+}
+
+// A grid: a row per value of the first property, in the order of the combinations.
+const container = first.mainInstance().parent;
+for (const combo of combos) container.appendChild(byCombo.get(key(combo)).mainInstance());
+const columns = combos.length / props[0].values.length;
+const cell = Math.max(...combos.map(c => byCombo.get(key(c)).mainInstance().width));
+if (container.flex) {
+  container.flex.wrap = "wrap";
+  container.flex.columnGap = GAP;
+  container.flex.rowGap = GAP;
+  const pad = (container.flex.leftPadding ?? 0) + (container.flex.rightPadding ?? 0);
+  container.horizontalSizing = "fix";
+  container.resize(Math.round(pad + columns * cell + (columns - 1) * GAP), container.height);
+  container.verticalSizing = "auto";
+}
+penpot.selection = [container];
+viewport.focus([container]);
+return \`\${combos.length} variants of \${component.name} (\${props.map(p => \`\${p.name} \${p.values.length}\`).join(" × ")}): \${made} new, \${reused} reused, \${combos.length - made - reused} kept\`;
+`;
+
+const typeScale = `// Makes a type scale: font sizes that grow by one ratio from a base size
+// (16 × 1.25 = 20, × 1.25 = 25 …), as library typographies named xs, sm,
+// base, lg, xl, 2xl …, as font size tokens if you like, and a board that
+// shows each size. Bigger sizes get the heading weight and a tighter line
+// height. Run it again with other settings: same names, new values.
+const BASE = param("Base size (px)", 16, { min: 8, max: 32, step: 1 });
+const RATIO = param("Ratio", "1.25 · Major third", {
+  choices: ["1.125 · Major second", "1.2 · Minor third", "1.25 · Major third", "1.333 · Perfect fourth", "1.414 · Augmented fourth", "1.5 · Perfect fifth", "1.618 · Golden ratio"],
+});
+const UP = param("Steps above the base", 5, { min: 1, max: 8, step: 1 });
+const DOWN = param("Steps below the base", 2, { min: 0, max: 3, step: 1 });
+const FONT = param("Font", "Source Sans Pro");
+const HEADING_WEIGHT = param("Heading weight", 700, { min: 100, max: 900, step: 100 });
+const BODY_WEIGHT = param("Body weight", 400, { min: 100, max: 900, step: 100 });
+const TOKENS = param("Font size tokens too", false);
+const PREVIEW = param("A board that shows them", true);
+
+const ratio = Number(RATIO.split(" ")[0]);
+const font = penpot.fonts.all.find(f => f.name === FONT.trim());
+if (!font) return \`Penpot has no font called "\${FONT}".\`;
+// The weight nearest to the one asked for, upright.
+const variantFor = weight => font.variants
+  .filter(v => v.fontStyle === "normal")
+  .sort((a, b) => Math.abs(Number(a.fontWeight) - weight) - Math.abs(Number(b.fontWeight) - weight))[0] ?? font.variants[0];
+
+const NAMES_DOWN = ["sm", "xs", "2xs"];
+const NAMES_UP = ["lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl"];
+const steps = [
+  ...Array.from({ length: DOWN }, (_, i) => ({ name: NAMES_DOWN[DOWN - 1 - i], n: -(DOWN - i) })),
+  { name: "base", n: 0 },
+  ...Array.from({ length: UP }, (_, i) => ({ name: NAMES_UP[i], n: i + 1 })),
+].map(s => {
+  const size = Math.round(BASE * ratio ** s.n);
+  const heading = s.n >= 2;
+  return { ...s, size, heading, weight: heading ? HEADING_WEIGHT : BODY_WEIGHT, lineHeight: size >= 32 ? 1.15 : size >= 20 ? 1.3 : 1.5 };
+});
+
+// Typographies: "Type scale / lg" …, the same ones again on a second run.
+const lib = penpot.library.local;
+const typographies = {};
+for (const s of steps) {
+  const t = lib.typographies.find(y => y.path === "Type scale" && y.name === s.name) ?? lib.createTypography();
+  t.name = s.name;
+  t.path = "Type scale";
+  t.setFont(font, variantFor(s.weight));
+  t.fontSize = String(s.size);
+  t.lineHeight = String(s.lineHeight);
+  typographies[s.name] = t;
+}
+
+if (TOKENS) {
+  const catalog = lib.tokens;
+  const set = catalog.sets.find(x => x.name === "Type scale") ?? catalog.addSet({ name: "Type scale", active: true });
+  for (const s of steps) {
+    const name = \`font-size.\${s.name}\`;
+    const there = set.tokens.find(t => t.name === name);
+    if (there) there.value = String(s.size);
+    else set.addToken({ type: "fontSizes", name, value: String(s.size) });
+  }
+}
+
+if (PREVIEW) {
+  for (const old of penpot.currentPage.root.children.filter(s => s.getPluginData("type-scale"))) old.remove();
+  const onPage = penpot.currentPage.root.children;
+  const X = onPage.length ? Math.round(Math.max(...onPage.map(s => s.x + s.width)) + 200) : 0;
+  const Y = onPage.length ? Math.round(Math.min(...onPage.map(s => s.y))) : 0;
+  const board = Board({ name: \`Type scale · \${BASE}px × \${ratio}\`, x: X, y: Y, width: 960, height: 200, fills: [fill("#ffffff")] });
+  board.setPluginData("type-scale", "1");
+  const flex = board.addFlexLayout();
+  flex.dir = "column";
+  flex.rowGap = 20;
+  flex.verticalPadding = 48;
+  flex.horizontalPadding = 56;
+  board.verticalSizing = "auto";
+  for (const s of [...steps].reverse()) {
+    const row = Board({ name: s.name, x: X, y: Y, width: 848, height: 10, fills: [] });
+    board.appendChild(row);
+    const rowFlex = row.addFlexLayout();
+    rowFlex.dir = "row";
+    rowFlex.alignItems = "center";
+    rowFlex.columnGap = 24;
+    row.layoutChild.horizontalSizing = "fill";
+    row.verticalSizing = "auto";
+    const label = Text(\`\${s.name} · \${s.size}\`, { name: "label", x: X, y: Y, fontSize: "12" });
+    label.fills = [fill("#868e96")];
+    label.growType = "fixed";
+    label.resize(80, 18);
+    row.appendChild(label);
+    const sample = Text(s.heading ? "Design that reads well" : "The quick brown fox jumps over the lazy dog.", { name: "sample", x: X, y: Y });
+    sample.fills = [fill("#212529")];
+    row.appendChild(sample);
+    typographies[s.name].applyToText(sample);
+  }
+  viewport.focus([board]);
+}
+
+return steps.map(s => ({ name: s.name, size: s.size, weight: s.weight, lineHeight: s.lineHeight }));
+`;
+
+const outlineBoards = `// Lays out screens from an outline, with the prototype already wired: a
+// board per screen, a button per screen it leads to (a click goes there in
+// view mode), and a flow that starts at the first one. A screen and where
+// it leads: "Welcome -> Sign up, Log in", screens apart with ";" (or one a
+// line). "# Name" starts a page of its own; links work within a page
+// (Penpot's prototypes do not cross pages). Run it again after changing
+// the outline: the boards it made are made anew.
+const OUTLINE = param("Screens", "Welcome -> Sign up, Log in; Sign up -> Verify; Verify -> Home; Log in -> Home; Home -> Settings, Profile; Settings -> Home; Profile -> Home");
+const SIZE = param("Size", "Phone (390 × 844)", { choices: ["Phone (390 × 844)", "Tablet (834 × 1194)", "Desktop (1440 × 900)"] });
+const ACCENT = param("Button colour", "#6911d4");
+const PER_ROW = param("Boards a row", 5, { min: 1, max: 12, step: 1 });
+
+const [W, H] = SIZE.match(/(\\d+) × (\\d+)/).slice(1).map(Number);
+const GAP = Math.round(W * 0.25);
+
+// The outline: pages, each with its screens and where they lead.
+const pages = [];
+for (const raw of OUTLINE.split(/[;\\n]/)) {
+  const line = raw.trim();
+  if (!line) continue;
+  if (line.startsWith("#")) {
+    pages.push({ name: line.replace(/^#+\\s*/, ""), screens: new Map() });
+    continue;
+  }
+  if (pages.length === 0) pages.push({ name: null, screens: new Map() });
+  const [from, to = ""] = line.split(/->|→/);
+  const name = from.trim();
+  const page = pages[pages.length - 1];
+  const targets = to.split(",").map(t => t.trim()).filter(Boolean);
+  page.screens.set(name, [...(page.screens.get(name) ?? []), ...targets]);
+  // A screen named only as a target gets a board too.
+  for (const t of targets) if (!page.screens.has(t)) page.screens.set(t, []);
+}
+if (pages.every(p => p.screens.size === 0)) return 'Write one screen a line, like "Welcome -> Sign up, Log in".';
+
+const start = penpot.currentPage;
+const openPage = async page => {
+  if (penpot.currentPage.id === page.id) return;
+  await penpot.openPage(page);
+  for (let i = 0; i < 40 && penpot.currentPage.id !== page.id; i++) await sleep(100);
+};
+let rested = Date.now();
+const breathe = async () => {
+  if (Date.now() - rested > 300) {
+    await sleep(1);
+    rested = Date.now();
+  }
+};
+
+const report = [];
+for (const spec of pages) {
+  // A page by name (made if missing), or the open one when the outline names none.
+  let page = start;
+  if (spec.name) {
+    const found = penpotUtils.getPages().find(p => p.name === spec.name);
+    page = found ? penpotUtils.getPageById(found.id) : penpot.createPage();
+    if (!found) page.name = spec.name;
+  }
+  await openPage(page);
+  // What this script made here before goes; the rest stays.
+  for (const old of penpot.currentPage.root.children.filter(s => s.getPluginData("outline-screen"))) old.remove();
+  for (const flow of penpot.currentPage.flows.filter(f => f.name === (spec.name ?? "Outline"))) flow.remove();
+  const onPage = penpot.currentPage.root.children;
+  const X = onPage.length ? Math.round(Math.max(...onPage.map(s => s.x + s.width)) + 200) : 0;
+  const Y = onPage.length ? Math.round(Math.min(...onPage.map(s => s.y))) : 0;
+
+  const boards = new Map();
+  [...spec.screens.keys()].forEach((name, i) => {
+    const board = Board({ name, x: X + (i % PER_ROW) * (W + GAP), y: Y + Math.floor(i / PER_ROW) * (H + GAP), width: W, height: H, fills: [fill("#ffffff")] });
+    board.setPluginData("outline-screen", "1");
+    const title = Text(name, { name: "title", x: board.x + 32, y: board.y + 72, fontSize: String(Math.round(W / 14)), fontWeight: "700" });
+    title.fills = [fill("#212529")];
+    board.appendChild(title);
+    boards.set(name, board);
+  });
+  let links = 0, outside = [];
+  for (const [name, targets] of spec.screens) {
+    await breathe();
+    const board = boards.get(name);
+    targets.forEach((target, i) => {
+      const destination = boards.get(target);
+      // A button at the bottom, one above the other.
+      const bh = 52, by = board.y + H - 48 - (targets.length - i) * (bh + 12);
+      const button = Board({ name: \`→ \${target}\`, x: board.x + 32, y: by, width: W - 64, height: bh, fills: [fill(destination ? ACCENT : "#adb5bd")] });
+      button.borderRadius = 12;
+      board.appendChild(button);
+      const flex = button.addFlexLayout();
+      flex.dir = "row";
+      flex.alignItems = "center";
+      flex.justifyContent = "center";
+      const label = Text(target, { name: "label", x: button.x, y: button.y, fontSize: "17", fontWeight: "600" });
+      label.fills = [fill("#ffffff")];
+      button.appendChild(label);
+      if (destination) {
+        button.addInteraction("click", { type: "navigate-to", destination });
+        links++;
+      } else outside.push(target);
+    });
+  }
+  // The flow: Penpot may have started one at the first board with its first
+  // link ("Flow 1"); it gets the name, else a flow is made.
+  const first = boards.values().next().value;
+  const flowName = spec.name ?? "Outline";
+  if (first) {
+    const there = penpot.currentPage.flows.find(f => f.startingBoard?.id === first.id);
+    if (there) there.name = flowName;
+    else penpot.currentPage.createFlow(flowName, first);
+  }
+  report.push({ page: penpot.currentPage.name, boards: boards.size, links, "not on this page": outside.join(", ") });
+  viewport.focus([...boards.values()]);
+}
+if (penpot.currentPage.id !== start.id && pages.length > 1) await openPage(start);
+return report;
+`;
+
+const projectReport = `// A report on the projects and files of a team: when each file changed
+// last and whether it is a shared library; with "Open each file" also what
+// is inside (pages, boards, components, fonts, the libraries it uses),
+// which opens every file in turn and takes you back. The rows show as a
+// table, to sort and to save as CSV or JSON; or save the report as HTML.
+// This needs penpotMgmt (Penpot 2.20 or later, Script Console as a global
+// plugin).
+const TEAM = param("Team (empty: the one you are in)", "");
+const PROJECT = param("Only this project (empty: all)", "");
+const INSIDE = param("Open each file for what is inside (slower)", false);
+const HTML = param("Also save as HTML", false);
+
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
+let teams;
+try {
+  teams = await penpotMgmt.listTeams();
+} catch {
+  return "Penpot did not list your teams: this needs the manage:teams permission.";
+}
+const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+const team = TEAM.trim()
+  ? teams.find(t => t.name.toLowerCase() === TEAM.trim().toLowerCase())
+  : teams.find(t => t.id === start.teamId) ?? teams.find(t => t.isDefault);
+if (!team) return \`No team "\${TEAM}". There are: \${teams.map(t => t.name).join(", ")}.\`;
+const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const rows = [];
+const projects = (await team.listProjects()).filter(p => !PROJECT.trim() || p.name.toLowerCase() === PROJECT.trim().toLowerCase());
+if (projects.length === 0) return \`No project "\${PROJECT}" in \${team.name}.\`;
+for (const project of projects) {
+  for (const f of await project.listFiles()) {
+    const date = new Date(f.modifiedAt);
+    rows.push({ project: project.name, file: f.name, changed: isNaN(date) ? "" : when.format(date), library: f.shared ? "shared" : "", id: f.id, teamId: f.teamId });
+  }
+}
+if (INSIDE) {
+  for (const [i, row] of rows.entries()) {
+    print(\`\${i + 1}/\${rows.length} · \${row.file}…\`);
+    try {
+      await penpotMgmt.openFile(row.id, { teamId: row.teamId });
+      const pages = penpotUtils.getPages().map(p => penpotUtils.getPageById(p.id)).filter(Boolean);
+      const all = pages.flatMap(p => penpotUtils.findShapes(() => true, p.root));
+      const fonts = new Set(all.filter(s => s.type === "text" && s.fontId !== "mixed").map(t => penpot.fonts.findById(t.fontId)?.name ?? t.fontFamily));
+      Object.assign(row, {
+        pages: pages.length,
+        boards: pages.reduce((n, p) => n + p.root.children.filter(s => s.type === "board").length, 0),
+        components: penpot.library.local.components.length,
+        fonts: [...fonts].sort().join(", "),
+        libraries: penpot.library.connected.filter(l => l.id !== row.id).map(l => l.name).join(", "),
+      });
+    } catch (e) {
+      row.error = e.message;
+    }
+  }
+  if (start.fileId && penpotMgmt.workspace.fileId !== start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId });
+}
+for (const row of rows) {
+  delete row.id;
+  delete row.teamId;
+}
+if (HTML) {
+  const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
+  download(\`\${team.name} · files.html\`, \`<!doctype html>\\n<meta charset="utf-8">\\n<title>\${esc(team.name)}</title>\\n<style>body{font:14px system-ui,sans-serif;margin:2rem}table{border-collapse:collapse}td,th{border-bottom:1px solid #dee2e6;padding:4px 10px;text-align:left}th{background:#f1f3f5}</style>\\n<h1>\${esc(team.name)}</h1>\\n<p>\${rows.length} files · \${when.format(new Date())}</p>\\n<table><tr>\${columns.map(c => \`<th>\${esc(c)}</th>\`).join("")}</tr>\\n\${rows.map(r => \`<tr>\${columns.map(c => \`<td>\${esc(r[c])}</td>\`).join("")}</tr>\`).join("\\n")}</table>\\n\`);
+}
+const projectCount = new Set(rows.map(r => r.project)).size;
+print(\`\${team.name}: \${rows.length} \${rows.length === 1 ? "file" : "files"} in \${projectCount} \${projectCount === 1 ? "project" : "projects"}\`);
+return rows;
+`;
+
+const replaceInFiles = `// Replaces a text or a colour in every file of a project. First it only
+// counts, file by file; switch on "Replace" to change them. Texts: a text
+// that changes takes the style of its first character (as in "Find and
+// replace in text layers"). Colours: fills and strokes of that exact
+// colour (#rrggbb). Each file is saved before the next one opens, and you
+// end where you started. This needs penpotMgmt (Penpot 2.20 or later,
+// Script Console as a global plugin).
+const FIND = param("Find", "");
+const WITH = param("Replace with", "");
+const IN = param("In", "Texts", { choices: ["Texts", "Colours"] });
+const PROJECT = param("Project (empty: the one of the open file)", "");
+const APPLY = param("Replace (off: only count)", false);
+
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
+if (!FIND) return "Say what to find.";
+const hex = v => (/^#?[0-9a-f]{6}$/i.test(v.trim()) ? \`#\${v.trim().replace(/^#/, "").toLowerCase()}\` : null);
+if (IN === "Colours" && (!hex(FIND) || (APPLY && !hex(WITH)))) return "Colours as #rrggbb, both of them.";
+const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+const projects = await penpotMgmt.listProjects();
+let project = PROJECT.trim() ? projects.find(p => p.name.toLowerCase() === PROJECT.trim().toLowerCase()) ?? null : null;
+if (!project && !PROJECT.trim() && start.fileId) {
+  const open = await penpotMgmt.getFile(start.fileId);
+  project = projects.find(p => p.id === open.projectId) ?? null;
+}
+if (!project) return \`No project "\${PROJECT}". There are: \${projects.map(p => p.name).join(", ")}.\`;
+
+const rows = [];
+let rested = Date.now();
+for (const f of await project.listFiles()) {
+  print(\`\${f.name}…\`);
+  try {
+    await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+    let found = 0, layers = 0;
+    for (const p of penpotUtils.getPages()) {
+      const page = penpotUtils.getPageById(p.id);
+      const hits = [];
+      for (const s of penpotUtils.findShapes(() => true, page.root)) {
+        if (Date.now() - rested > 300) {
+          await sleep(1);
+          rested = Date.now();
+        }
+        if (IN === "Texts") {
+          if (s.type !== "text" || !s.characters.includes(FIND)) continue;
+          found += s.characters.split(FIND).length - 1;
+          hits.push(s);
+        } else {
+          const n = (s.fills ?? []).filter(x => x.fillColor?.toLowerCase() === hex(FIND)).length + (s.strokes ?? []).filter(x => x.strokeColor?.toLowerCase() === hex(FIND)).length;
+          if (n) {
+            found += n;
+            hits.push(s);
+          }
+        }
+      }
+      layers += hits.length;
+      if (!APPLY || hits.length === 0) continue;
+      // Penpot changes the open page only.
+      if (penpot.currentPage.id !== page.id) {
+        await penpot.openPage(page);
+        for (let i = 0; i < 40 && penpot.currentPage.id !== page.id; i++) await sleep(100);
+      }
+      for (const h of hits.map(x => penpot.currentPage.getShapeById(x.id)).filter(Boolean)) {
+        if (IN === "Texts") h.characters = h.characters.split(FIND).join(WITH);
+        else {
+          if (h.fills?.length) h.fills = h.fills.map(x => (x.fillColor?.toLowerCase() === hex(FIND) ? { ...x, fillColor: hex(WITH) } : x));
+          if (h.strokes?.length) h.strokes = h.strokes.map(x => (x.strokeColor?.toLowerCase() === hex(FIND) ? { ...x, strokeColor: hex(WITH) } : x));
+        }
+      }
+    }
+    if (APPLY && found) await (penpot.waitForSave ? penpot.waitForSave() : sleep(3500));
+    rows.push({ file: f.name, found, layers, ...(APPLY ? { replaced: found } : {}) });
+  } catch (e) {
+    rows.push({ file: f.name, error: e.message });
+  }
+}
+if (start.fileId && penpotMgmt.workspace.fileId !== start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId });
+const total = rows.reduce((n, r) => n + (r.found ?? 0), 0);
+print(\`\${total} × "\${FIND}" in \${rows.filter(r => r.found).length} of \${rows.length} files\${APPLY ? \` · replaced with "\${WITH}"\` : " · nothing changed (switch on Replace)"}\`);
+return rows;
+`;
+
+const connectLibrary = `// Connects a shared library to every file of a project, e.g. a new design
+// system: files that have it already are left alone. Name the library (a
+// run without a name lists the ones you can use). Each file is saved
+// before the next one opens, and you end where you started. This needs
+// penpotMgmt (Penpot 2.20 or later, Script Console as a global plugin).
+const LIBRARY = param("Library", "");
+const PROJECT = param("Project (empty: the one of the open file)", "");
+
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
+const available = await penpot.library.availableLibraries();
+if (!LIBRARY.trim()) return \`Name the library. Shared libraries you can use: \${available.map(l => l.name).join(", ") || "none"}.\`;
+const library = available.find(l => l.name.toLowerCase() === LIBRARY.trim().toLowerCase());
+if (!library) return \`No shared library "\${LIBRARY}". There are: \${available.map(l => l.name).join(", ") || "none"}.\`;
+const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+const projects = await penpotMgmt.listProjects();
+let project = PROJECT.trim() ? projects.find(p => p.name.toLowerCase() === PROJECT.trim().toLowerCase()) : null;
+if (!project && !PROJECT.trim() && start.fileId) {
+  const open = await penpotMgmt.getFile(start.fileId);
+  project = projects.find(p => p.id === open.projectId);
+}
+if (!project) return \`No project "\${PROJECT}". There are: \${projects.map(p => p.name).join(", ")}.\`;
+const rows = [];
+for (const f of await project.listFiles()) {
+  if (f.id === library.id) continue;
+  print(\`\${f.name}…\`);
+  try {
+    await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+    if (penpot.library.connected.some(l => l.id === library.id)) {
+      rows.push({ file: f.name, library: "had it already" });
+      continue;
+    }
+    await penpot.library.connectLibrary(library.id);
+    await (penpot.waitForSave ? penpot.waitForSave() : sleep(3500));
+    rows.push({ file: f.name, library: "connected" });
+  } catch (e) {
+    rows.push({ file: f.name, library: \`not connected: \${e.message}\` });
+  }
+}
+if (start.fileId && penpotMgmt.workspace.fileId !== start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId });
+print(\`\${library.name}: connected to \${rows.filter(r => r.library === "connected").length} of \${rows.length} files\`);
+return rows;
+`;
+
+const releaseSnapshot = `// Keeps a project as it is now, before a release or a big change: a named
+// version in every file (it shows in each file's version history, to look
+// at or restore), a copy of the whole project, or both. Each file is saved
+// before its version is made, and you end where you started. This needs
+// penpotMgmt (Penpot 2.20 or later, Script Console as a global plugin).
+const NAME = param("Name", "Release");
+const MAKE = param("Make", "A version in every file", { choices: ["A version in every file", "A copy of the project", "Both"] });
+const PROJECT = param("Project (empty: the one of the open file)", "");
+
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
+const start = { fileId: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+const projects = await penpotMgmt.listProjects();
+let project = PROJECT.trim() ? projects.find(p => p.name.toLowerCase() === PROJECT.trim().toLowerCase()) : null;
+if (!project && !PROJECT.trim() && start.fileId) {
+  const open = await penpotMgmt.getFile(start.fileId);
+  project = projects.find(p => p.id === open.projectId);
+}
+if (!project) return \`No project "\${PROJECT}". There are: \${projects.map(p => p.name).join(", ")}.\`;
+const label = \`\${NAME.trim() || "Snapshot"} · \${new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date())}\`;
+const rows = [];
+if (MAKE !== "A copy of the project") {
+  for (const f of await project.listFiles()) {
+    print(\`\${f.name}…\`);
+    try {
+      await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+      await (penpot.waitForSave ? penpot.waitForSave() : sleep(1500));
+      const version = await penpot.currentFile.saveVersion(label);
+      rows.push({ file: f.name, version: version.label });
+    } catch (e) {
+      rows.push({ file: f.name, version: \`none: \${e.message}\` });
+    }
+  }
+  if (start.fileId && penpotMgmt.workspace.fileId !== start.fileId) await penpotMgmt.openFile(start.fileId, { teamId: start.teamId });
+}
+let copy = null;
+if (MAKE !== "A version in every file") {
+  try {
+    copy = await project.duplicate({ name: \`\${project.name} · \${label}\` });
+  } catch (e) {
+    print(\`No copy of the project: \${e.message}\`);
+  }
+}
+print([rows.length ? \`\${rows.filter(r => !r.version.startsWith("none")).length} versions "\${label}"\` : "", copy ? \`a copy: \${copy.name}\` : ""].filter(Boolean).join(" · "));
+return rows.length ? rows : copy?.name ?? "Nothing made.";
+`;
+
+const trashRestore = `// The files and projects deleted in a team that can still be brought back:
+// tick them and Restore. A restored project comes back with its files.
+// This needs penpotMgmt (Penpot 2.20 or later, Script Console as a global
+// plugin).
+const TEAM = param("Team (empty: the one you are in)", "");
+
+if (!penpotMgmt) return "This needs penpotMgmt: Penpot 2.20 or later, with Script Console as a global plugin. For now Penpot allows that only for plugins installed from localhost or penpot.app, so install it from a local copy (see the README) for this.";
+let teams;
+try {
+  teams = await penpotMgmt.listTeams();
+} catch {
+  return "Penpot did not list your teams: this needs the manage:teams permission.";
+}
+const team = TEAM.trim()
+  ? teams.find(t => t.name.toLowerCase() === TEAM.trim().toLowerCase())
+  : teams.find(t => t.id === penpotMgmt.workspace.teamId) ?? teams.find(t => t.isDefault);
+if (!team) return \`No team "\${TEAM}". There are: \${teams.map(t => t.name).join(", ")}.\`;
+let projects = await team.listDeletedProjects();
+let files = (await team.listDeletedFiles()).filter(f => !projects.some(p => p.id === f.projectId));
+if (projects.length + files.length === 0) return \`Nothing deleted in \${team.name} to bring back.\`;
+
+const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const items = () => [
+  ...projects.map(p => ({ id: p.id, kind: "project", name: p.name, detail: \`\${p.fileCount} \${p.fileCount === 1 ? "file" : "files"}\` })),
+  ...files.map(f => ({ id: f.id, kind: "file", name: f.name, detail: \`changed \${when.format(new Date(f.modifiedAt))}\` })),
+];
+const win = createWindow({ title: \`Deleted in \${team.name}\`, width: 460, height: 480 }, w => {
+  const el = (tag, attrs, ...children) => w.createElement(tag, attrs, ...children);
+  w.document.body.style.cssText = "margin: 0; display: flex; flex-direction: column; height: 100vh";
+  const list = el("div", { style: "flex: 1; overflow: auto; padding: 8px 12px" });
+  const status = el("span", { class: "body-s", style: "flex: 1" });
+  const go = el("button", { "data-appearance": "primary", type: "button" }, "Restore");
+  let shown = [];
+  const render = () => {
+    list.replaceChildren(...shown.map(item => el("label", { class: "checkbox-container", style: "display: flex; gap: 8px; padding: 6px 0" },
+      el("input", { type: "checkbox", class: "checkbox-input", value: \`\${item.kind}:\${item.id}\` }),
+      el("span", { style: "flex: 1" }, el("b", null, item.name), " ", el("span", { class: "body-s" }, \`\${item.kind} · \${item.detail}\`)))));
+    status.textContent = shown.length ? \`\${shown.length} can come back\` : "Nothing left to bring back.";
+  };
+  go.onclick = () => {
+    const ticked = [...list.querySelectorAll("input:checked")].map(i => i.value);
+    if (ticked.length) {
+      go.disabled = true;
+      w.send({ restore: ticked });
+    }
+  };
+  w.onmessage = ({ data }) => {
+    if (data.items) shown = data.items;
+    if (data.say) status.textContent = data.say;
+    else render();
+    go.disabled = false;
+  };
+  w.document.body.append(list, el("div", { style: "display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid var(--background-quaternary)" }, status, go));
+});
+win.send({ items: items() });
+win.onmessage = async ({ data }) => {
+  if (!data.restore) return;
+  const done = [], failed = [];
+  for (const ref of data.restore) {
+    const [kind, id] = ref.split(":");
+    const target = kind === "project" ? projects.find(p => p.id === id) : files.find(f => f.id === id);
+    try {
+      await target.restore();
+      done.push(target.name);
+    } catch (e) {
+      failed.push(\`\${target.name}: \${e.message}\`);
+    }
+  }
+  projects = await team.listDeletedProjects();
+  files = (await team.listDeletedFiles()).filter(f => !projects.some(p => p.id === f.projectId));
+  print(\`Restored: \${done.join(", ") || "nothing"}\${failed.length ? \` · not: \${failed.join("; ")}\` : ""}\`);
+  win.send({ items: items() });
+  win.send({ say: \`Restored \${done.length}\${failed.length ? \`, \${failed.length} not\` : ""}.\` });
+};
+await win;
+return "Closed.";
+`;
+
 const listBoards = `// Lists, page by page, the boards that view mode (the prototype) shows:
 // boards with "Show in view mode" on, also boards inside other boards
 // (with the board they are in). It changes nothing.
@@ -8792,6 +9707,111 @@ const markedHere = [...marks.keys()].filter(k => k.startsWith(\`\${YEAR}-\`) && 
 return \`\${made.length === 12 ? \`The year \${YEAR}\` : \`\${MONTH} \${YEAR}\`}: \${made.length} \${made.length === 1 ? "month" : "months"}\${markedHere ? \`, \${markedHere} marked \${markedHere === 1 ? "day" : "days"}\` : ""}\`;
 `;
 
+const ocrText = `// Reads the text in a picture (a screenshot, a photo of a sketch, a scan)
+// and makes it into text layers you can edit, where the text was: a text
+// per line or per paragraph, next to the picture or over it. It also goes
+// to the clipboard. Tesseract (Apache-2.0) runs in this browser; nothing
+// is uploaded. The first run for a language downloads its data (English
+// about 4 MB), and the browser keeps it.
+const LANGUAGE = param("Language", "English", { choices: ["English", "German", "English and German", "French", "Spanish", "Italian"] });
+const AS = param("Texts", "A text per line", { choices: ["A text per line", "A text per paragraph", "One text"] });
+const PLACE = param("Place", "Next to the picture", { choices: ["Next to the picture", "Over the picture"] });
+const COLOUR = param("Text colour", "#212529");
+
+const layer = selection(0);
+if (!layer) return "Select a picture (or any layer with text in it).";
+const langs = { English: "eng", German: "deu", "English and German": "eng+deu", French: "fra", Spanish: "spa", Italian: "ita" }[LANGUAGE];
+// Bigger is easier to read: about 2000 px across, at most three times.
+const scale = Math.max(1, Math.min(3, 2000 / Math.max(layer.width, layer.height)));
+let png;
+for (let tries = 0; !png; tries++) {
+  try {
+    png = await layer.export({ type: "png", scale });
+  } catch (e) {
+    if (tries >= 4) throw e;
+    await sleep(1500);
+  }
+}
+
+const worker = createWorker(async w => {
+  const Tesseract = await w.import("tesseract.js@7.0.0");
+  let last = 0;
+  w.onrequest = async ({ data: o }) => {
+    const reader = await Tesseract.createWorker(o.langs, 1, {
+      logger: m => {
+        if (m.status?.startsWith("loading") && m.progress === 1 && Date.now() - last > 500) {
+          last = Date.now();
+          console.log(m.status);
+        }
+      },
+    });
+    const { data } = await reader.recognize(new Blob([o.png], { type: "image/png" }), {}, { blocks: true });
+    await reader.terminate();
+    const box = b => ({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });
+    return {
+      text: data.text,
+      paragraphs: (data.blocks ?? []).flatMap(b => b.paragraphs).map(p => ({
+        text: p.lines.map(l => l.text.trim()).join("\\n"),
+        box: box(p.bbox),
+        // rowHeight is about the font size (whatever letters the line has);
+        // the baseline is where the letters sit.
+        lines: p.lines.map(l => ({ text: l.text.trim(), box: box(l.bbox), size: l.rowAttributes?.rowHeight ?? (l.bbox.y1 - l.bbox.y0) * 1.1, baseline: l.baseline ? Math.max(l.baseline.y0, l.baseline.y1) : null, confidence: l.confidence })),
+      })),
+    };
+  };
+});
+print(\`Reading \${layer.name} (\${LANGUAGE})…\`);
+const found = await worker.request({ png, langs }, 300_000).catch(e => ({ error: e.message }));
+worker.terminate();
+if (found.error) return \`Could not read it: \${found.error}\`;
+const lines = found.paragraphs.flatMap(p => p.lines).filter(l => l.text);
+if (lines.length === 0) return "No text found in it.";
+
+// Where the texts go: over the picture, or the same layout right of it.
+const ox = PLACE === "Over the picture" ? layer.x : layer.x + layer.width + 40;
+const oy = layer.y;
+const at = b => ({ x: Math.round(ox + b.x / scale), y: Math.round(oy + b.y / scale), w: Math.max(8, Math.round(b.w / scale)), h: Math.max(6, Math.round(b.h / scale)) });
+// The font size from Tesseract's row height, a little more: it reads it a bit short.
+const sizeOf = h => String(Math.max(6, Math.round((h / scale) * 1.03)));
+// A text's top, from where its letters sit: Penpot puts the baseline about
+// 0.95 of the font size below the top of a text (line height 1.2).
+const topOf = (l, size) => (l.baseline !== null ? Math.round(oy + l.baseline / scale - Number(size) * 0.95) : at(l.box).y);
+const made = [];
+const text = (chars, box, size, name) => {
+  const t = Text(chars, { name, x: box.x, y: box.y, fontSize: size });
+  t.fills = [fill(COLOUR)];
+  made.push(t);
+  return t;
+};
+if (AS === "A text per line") {
+  for (const l of lines) {
+    const size = sizeOf(l.size);
+    text(l.text, { ...at(l.box), y: topOf(l, size) }, size, l.text.slice(0, 40));
+  }
+} else if (AS === "A text per paragraph") {
+  for (const p of found.paragraphs.filter(p => p.text.trim())) {
+    const size = sizeOf(p.lines.reduce((n, l) => n + l.size, 0) / p.lines.length);
+    const box = { ...at(p.box), y: topOf(p.lines[0], size) };
+    const t = text(p.text, box, size, p.text.split("\\n")[0].slice(0, 40));
+    t.growType = "auto-height";
+    t.resize(Math.round(box.w * 1.05), t.height);
+  }
+} else {
+  const box = at({ x: Math.min(...lines.map(l => l.box.x)), y: Math.min(...lines.map(l => l.box.y)), w: Math.max(...lines.map(l => l.box.x + l.box.w)) - Math.min(...lines.map(l => l.box.x)), h: 0 });
+  const size = sizeOf(lines.reduce((n, l) => n + l.size, 0) / lines.length);
+  const t = text(lines.map(l => l.text).join("\\n"), { ...box, y: topOf(lines[0], size) }, size, \`Text from \${layer.name}\`);
+  t.growType = "auto-height";
+  t.resize(Math.round(box.w * 1.05), t.height);
+}
+const group = penpot.group(made);
+group.name = \`Text from \${layer.name}\`;
+penpot.selection = [group];
+copy(found.text.trim());
+const unsure = lines.filter(l => l.confidence < 60).length;
+print(\`\${lines.length} \${lines.length === 1 ? "line" : "lines"}\${unsure ? \`, \${unsure} read with little confidence\` : ""} · the text is on the clipboard too\`);
+return found.text.trim();
+`;
+
 const findReplace = `// Finds and replaces text in the selected text layers, or on the whole page.
 const find = await prompt("Find", "");
 if (!find) return "Nothing to find.";
@@ -11693,22 +12713,31 @@ export const EXAMPLES: Example[] = [
   { id: "example:every-file", name: "Do something in every file of a project", group: "Penpot", lang: "js", code: everyFile },
   { id: "example:search-files", name: "Search every file of a project", group: "Penpot", lang: "js", code: searchFiles },
   { id: "example:project-template", name: "A new project from an outline (files, pages, a library)", group: "Penpot", lang: "js", code: projectTemplate },
+  { id: "example:project-report", name: "A report on a team's projects and files", group: "Penpot", lang: "js", code: projectReport },
+  { id: "example:replace-in-files", name: "Replace a text or colour in every file of a project", group: "Penpot", lang: "js", code: replaceInFiles },
+  { id: "example:connect-library", name: "Connect a library to every file of a project", group: "Penpot", lang: "js", code: connectLibrary },
+  { id: "example:release-snapshot", name: "Keep a project as it is: versions or a copy", group: "Penpot", lang: "js", code: releaseSnapshot },
+  { id: "example:trash", name: "Deleted files and projects: bring them back", group: "Penpot", lang: "js", code: trashRestore },
   { id: "example:list-comments", name: "List the comments on this page", group: "Penpot", lang: "js", code: listComments },
   { id: "example:comment-selection", name: "Comment on the selected layers", group: "Penpot", lang: "js", code: commentSelection },
   { id: "example:comment-report", name: "Comment report with pictures (Markdown, HTML)", group: "Penpot", lang: "js", code: commentReport },
   { id: "example:design-check", name: "Check the design: colours, tokens, grid, text styles, names", group: "Penpot", lang: "js", code: designCheck },
   { id: "example:components-usage", name: "Where components are used, and swap them", group: "Penpot", lang: "js", code: componentsUsage },
+  { id: "example:variant-matrix", name: "Variants for every combination (size × state …)", group: "Penpot", lang: "js", code: variantMatrix },
   { id: "example:csv-merge", name: "Fill a template from a CSV table", group: "Penpot", lang: "js", code: csvMerge },
   { id: "example:wireframe-swap", name: "Turn a wireframe into library components", group: "Penpot", lang: "js", code: wireframeSwap },
   { id: "example:prototype-check", name: "Check the prototype: links that go nowhere", group: "Penpot", lang: "js", code: prototypeCheck },
   { id: "example:flow-map", name: "Flow map of the prototype, on a page of its own", group: "Penpot", lang: "js", code: flowMap },
+  { id: "example:outline-boards", name: "Screens from an outline, with prototype links", group: "Penpot", lang: "js", code: outlineBoards },
   { id: "example:a11y-check", name: "Check accessibility: contrast, target and text size", group: "Penpot", lang: "js", code: a11yCheck },
   { id: "example:tokens-export", name: "Export design tokens (CSS, SCSS, Tailwind, JSON)", group: "Penpot", lang: "js", code: tokensExport },
+  { id: "example:tokens-import", name: "Import design tokens (DTCG, Tokens Studio, CSS)", group: "Penpot", lang: "js", code: tokensImport },
   { id: "example:board-to-code", name: "Board to code: HTML, CSS, React, with a preview", group: "Penpot", lang: "js", code: boardToCode },
   { id: "example:design-md", name: "DESIGN.md: the design system as a Markdown spec", group: "Penpot", lang: "js", code: designMd },
   { id: "example:tokens-infer", name: "Make tokens from the colours, radii and spacing in use", group: "Penpot", lang: "js", code: tokensInfer },
   { id: "example:colour-scale", name: "Colour scale 50–950 from one colour (OKLCH)", group: "Penpot", lang: "js", code: colourScale },
   { id: "example:typography-infer", name: "Make typographies from the text styles in use", group: "Penpot", lang: "js", code: typographyInfer },
+  { id: "example:type-scale", name: "A type scale: typographies and tokens", group: "Penpot", lang: "js", code: typeScale },
   { id: "example:font-pairs", name: "Try font pairs and apply one", group: "Penpot", lang: "js", code: fontPairs },
   { id: "example:library-cleanup", name: "Library: what nothing uses, and remove it", group: "Penpot", lang: "js", code: libraryCleanup },
   { id: "example:layer-cleanup", name: "Clean up layers: single groups, empty, unseen", group: "Penpot", lang: "js", code: layerCleanup },
@@ -11721,6 +12750,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:theme-previews", name: "A board in every token theme, side by side", group: "Penpot", lang: "js", code: themePreviews },
   { id: "example:handoff-spec", name: "Annotate a board for handoff: sizes, distances, styles", group: "Penpot", lang: "js", code: handoffSpec },
   { id: "example:contents-board", name: "Contents board: every board as a linked picture", group: "Penpot", lang: "js", code: contentsBoard },
+  { id: "example:toc-markdown", name: "Contents as Markdown, with links", group: "Penpot", lang: "js", code: tocMarkdown },
   { id: "example:visual-diff", name: "Compare two layers pixel by pixel", group: "Penpot", lang: "js", code: visualDiff },
   { id: "example:timers", name: "Timers and Stop", group: "Basics", lang: "js", code: timers },
   { id: "example:storage", name: "Keep values between runs", group: "Basics", lang: "js", code: storageExample },
@@ -11760,6 +12790,7 @@ export const EXAMPLES: Example[] = [
   { id: "example:token-api", name: "An API with your own token (GitHub)", group: "HTTP", lang: "js", code: tokenApi },
   { id: "example:remove-background", name: "Remove the background with AI (in the browser)", group: "Images", lang: "js", code: removeBackgroundAi },
   { id: "example:depth-blur", name: "Blur the background by depth (AI, in the browser)", group: "Images", lang: "js", code: depthBlur },
+  { id: "example:ocr-text", name: "Text from a picture into text layers (OCR)", group: "Images", lang: "js", code: ocrText },
   { id: "example:remove-plain-background", name: "Remove a plain background (no download)", group: "Images", lang: "js", code: removePlainBackground },
   { id: "example:adjust-image", name: "Brightness, contrast, saturation", group: "Images", lang: "js", code: adjustImage },
   { id: "example:image-filters", name: "Filters: duotone, sepia, invert, posterize", group: "Images", lang: "js", code: imageFilters },

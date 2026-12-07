@@ -30,8 +30,10 @@ import {
   type Compiled,
 } from "./editor/monaco";
 import { EXAMPLES, NEW_SCRIPT } from "./examples";
-import type { Ask, Draft, FileInfo, FileRef, Lang, LogEntry, PluginToUi, Script, UiToPlugin, Workspace } from "./protocol";
+import type { Ask, Draft, FileInfo, FileRef, Lang, LogEntry, PluginToUi, Script, ScriptVersion, UiToPlugin, Workspace } from "./protocol";
 import { FilesDialog } from "./components/FilesDialog";
+import { CommunityDialog } from "./components/CommunityDialog";
+import { VersionsDialog } from "./components/VersionsDialog";
 import { loadFavourites, moveFavourite, saveFavourites, shiftFavourite, toggleFavourite } from "./ui/favourites";
 import { copyText } from "./ui/clipboard";
 import { AGENT_INSTRUCTIONS } from "./ui/agent-instructions";
@@ -142,6 +144,9 @@ export default function App() {
   const [files, setFiles] = useState<FileInfo[] | null>(null);
   const [filesError, setFilesError] = useState<string | null>(null);
   const [filesDialog, setFilesDialog] = useState(false);
+  const [communityOpen, setCommunityOpen] = useState(false);
+  /** Earlier versions of the saved script in the editor: null while loading, undefined when closed. */
+  const [versions, setVersions] = useState<ScriptVersion[] | null | undefined>(undefined);
   const [filesPicked, setFilesPicked] = useState<Set<string>>(() => new Set());
   /** The favourite scripts' ids, in the order they were added; kept in this browser. */
   const [favourites, setFavouritesState] = useState<string[]>(() => loadFavourites());
@@ -393,6 +398,9 @@ export default function App() {
           break;
         case "flash":
           flashRef.current(msg.text);
+          break;
+        case "script-versions":
+          if (msg.id === docRef.current.sourceId) setVersions((v) => (v === undefined ? v : msg.versions));
           break;
         case "run-saved": {
           const last = lastRun.current;
@@ -1207,6 +1215,15 @@ export default function App() {
             ? [{ id: "run-files", label: "Run in several files…", disabled: !connected || running, onSelect: openFilesDialog }]
             : []),
           {
+            id: "versions",
+            label: "Earlier versions…",
+            disabled: !connected || !scripts.some((s) => s.id === doc.sourceId),
+            onSelect: () => {
+              setVersions(null);
+              send({ type: "script-versions-load", id: doc.sourceId! });
+            },
+          },
+          {
             id: "favourite",
             label: favouriteId && favourites.includes(favouriteId) ? "Take off the favourites" : "Add to the favourites",
             disabled: !favouriteId,
@@ -1232,6 +1249,49 @@ export default function App() {
         fileName={canOpenFiles ? (workspace?.status === "ready" ? (workspace.fileName ?? "") : "") : undefined}
         onFiles={openQuickOpen}
       />
+      {versions !== undefined && (
+        <VersionsDialog
+          versions={versions}
+          current={{ name: doc.name, lang: doc.lang, code: doc.code }}
+          onRestore={(v) => {
+            setVersions(undefined);
+            // Back in the editor, unsaved: ⌘S makes it the script again (and keeps what it replaces).
+            load({ sourceId: doc.sourceId, name: v.name, lang: v.lang, code: v.code }, baseline);
+            flash("The earlier version is in the editor; ⌘S saves it.");
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+          onClose={() => {
+            setVersions(undefined);
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+        />
+      )}
+      {communityOpen && (
+        <CommunityDialog
+          onOpen={async (s) => {
+            if (dirtyRef.current) {
+              const ok = await askConfirm({
+                title: "Open the script",
+                message: "Open it? The changes in the editor are not saved.",
+                confirmLabel: "Discard changes",
+                danger: true,
+              });
+              if (!ok) return;
+            }
+            setCommunityOpen(false);
+            openUnsaved({ name: s.name, lang: s.lang, code: s.code });
+            flash(`Opened "${s.name}" from the community. Read it before you run it; ⌘S saves it.`);
+          }}
+          onSave={(s) => {
+            setCommunityOpen(false);
+            addScripts([{ name: s.name, lang: s.lang, code: s.code }], "from the community");
+          }}
+          onClose={() => {
+            setCommunityOpen(false);
+            setTimeout(() => editor.current?.focus(), 0);
+          }}
+        />
+      )}
       {filesDialog && (
         <FilesDialog
           files={files}
@@ -1331,6 +1391,10 @@ export default function App() {
             openReference(uri);
           }}
           onImport={() => importInput.current?.click()}
+          onCommunity={() => {
+            closeMenu();
+            setCommunityOpen(true);
+          }}
           onExportAll={exportAll}
           onClose={() => {
             setMenuOpen(false);

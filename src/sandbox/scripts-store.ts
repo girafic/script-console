@@ -4,7 +4,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import type { Draft, Script } from "../protocol";
+import type { Draft, Script, ScriptVersion } from "../protocol";
 
 // Saved scripts and the unsaved draft, in `penpot.localStorage`: per user,
 // scoped to this plugin, kept across files and sessions.
@@ -13,6 +13,10 @@ import type { Draft, Script } from "../protocol";
 const SCRIPTS_KEY = "script-console:scripts";
 const DRAFT_KEY = "script-console:draft";
 const WINDOW_KEY = "script-console:window";
+/** Earlier versions of one saved script, newest first. */
+const versionsKey = (id: string) => `script-console:versions:${id}`;
+/** How many earlier versions a script keeps. */
+export const MAX_VERSIONS = 20;
 
 export function storageAvailable(): boolean {
   try {
@@ -60,6 +64,11 @@ export function saveScript(script: Script): Script[] {
   const scripts = loadScripts();
   const i = scripts.findIndex((s) => s.id === script.id);
   const next = { ...script, updatedAt: Date.now() };
+  // What it was before, as an earlier version (when the code or name changed).
+  const before = i >= 0 ? scripts[i] : null;
+  if (before && (before.code !== script.code || before.name !== script.name || before.lang !== script.lang)) {
+    keepVersion(script.id, { name: before.name, lang: before.lang, code: before.code, savedAt: before.updatedAt || Date.now() });
+  }
   if (i >= 0) scripts[i] = next;
   else scripts.push(next);
   write(SCRIPTS_KEY, scripts);
@@ -83,7 +92,26 @@ export function importScripts(incoming: Script[]): Script[] {
 export function deleteScript(id: string): Script[] {
   const scripts = loadScripts().filter((s) => s.id !== id);
   write(SCRIPTS_KEY, scripts);
+  try {
+    penpot.localStorage?.removeItem(versionsKey(id));
+  } catch {
+    // Nothing kept then.
+  }
   return scripts;
+}
+
+/** The earlier versions of a saved script, newest first. */
+export function loadVersions(id: string): ScriptVersion[] {
+  const value = read(versionsKey(id));
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (v): v is ScriptVersion => !!v && typeof v.code === "string" && typeof v.name === "string" && (v.lang === "js" || v.lang === "ts"),
+  );
+}
+
+function keepVersion(id: string, version: ScriptVersion): void {
+  const versions = loadVersions(id).filter((v) => v.code !== version.code || v.name !== version.name);
+  write(versionsKey(id), [version, ...versions].slice(0, MAX_VERSIONS));
 }
 
 export function loadDraft(): Draft | null {

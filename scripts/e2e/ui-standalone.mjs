@@ -262,7 +262,7 @@ try {
   const groups = await page.locator(".sidebar h3").allInnerTexts();
   const exampleCount = await page.locator('.sidebar [data-id^="example:"]').count();
   report(
-    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 158,
+    groups.join("|") === "Penpot|Basics|Input|HTTP|Images|Workers|Misc" && exampleCount === 169,
     "it lists the examples in groups",
     { groups, exampleCount },
   );
@@ -344,13 +344,44 @@ try {
   report((await page.locator(".script-editor .line-numbers").count()) > 0, "⌘, opens them too; line numbers back on");
   report((await page.locator(".script-editor .minimap").count()) > 0, "the minimap is on by default");
 
+  // --- community scripts: the list from GitHub (answered here), a preview, Open ---
+  const wordCount = readFileSync(new URL("../../community/word-count.js", import.meta.url), "utf8");
+  await page.route("https://api.github.com/repos/girafic/script-console/contents/community**", (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify([
+        { name: "README.md", type: "file", download_url: "https://raw.githubusercontent.com/x/README.md", html_url: "https://github.com/x/README.md" },
+        { name: "word-count.js", type: "file", download_url: "https://raw.githubusercontent.com/girafic/script-console/main/community/word-count.js", html_url: "https://github.com/girafic/script-console/blob/main/community/word-count.js" },
+      ]),
+    }),
+  );
+  await page.route("https://raw.githubusercontent.com/girafic/script-console/main/community/word-count.js", (route) =>
+    route.fulfill({ contentType: "text/plain", body: wordCount }),
+  );
+  await page.getByRole("button", { name: /^Menu/ }).click();
+  await page.locator('.sidebar section[aria-label="Community"]').getByRole("button", { name: "Browse…" }).click();
+  const community = page.getByRole("dialog", { name: "Community scripts" });
+  await community.locator(".quick-item").first().waitFor({ timeout: 10_000 });
+  const listed = await community.locator(".quick-item").allInnerTexts();
+  const preview = await community.locator("pre").innerText();
+  await community.getByRole("button", { name: "Open", exact: true }).click();
+  await page.waitForTimeout(400);
+  const openedName = await page.locator("#script-name").inputValue();
+  report(
+    listed.length === 1 && /Word count/.test(listed[0]) && /Counts the words/.test(listed[0]) && /girafic/.test(listed[0]) && /@name Word count/.test(preview) && openedName === "Word count",
+    "Community: the scripts from GitHub (not the README), a preview, Open puts it in the editor",
+    { listed, openedName },
+  );
+  // Back to an untitled script for what follows (the editor now holds "Word count", unsaved).
+  await page.locator("#script-name").fill("");
+
   // --- menu: export this script (a download) ---
   await setCode("return 1;");
   await page.getByRole("button", { name: "Scripts menu" }).click();
   const items = await page.getByRole("menuitem").allInnerTexts();
   report(
     items.join("|") ===
-      "Import scripts…|Import from URL…|Export this script|Export all scripts (0)|Copy share link|Copy as Markdown|Add to the favourites|Save a copy in this file|Delete this script",
+      "Import scripts…|Import from URL…|Export this script|Export all scripts (0)|Copy share link|Copy as Markdown|Earlier versions…|Add to the favourites|Save a copy in this file|Delete this script",
     "the menu",
     items,
   );

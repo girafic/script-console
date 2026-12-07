@@ -15,6 +15,7 @@ import {
   importScripts,
   loadDraft,
   loadScripts,
+  loadVersions,
   loadWindowSize,
   saveDraft,
   saveWindowSize,
@@ -113,6 +114,9 @@ penpot.ui.onMessage<UiToPlugin>((msg) => {
     case "stop":
       if (batch?.runId === msg.runId) batch.stopped = true;
       runner.stop(msg.runId);
+      break;
+    case "script-versions-load":
+      send({ type: "script-versions", id: msg.id, versions: loadVersions(msg.id) });
       break;
     case "files-load":
       listFiles().then(

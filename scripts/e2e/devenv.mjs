@@ -322,7 +322,7 @@ a.name = "changed";`);
   // --- TypeScript ---------------------------------------------------------------
   await u.pick("example:count-by-type");
   r = await u.run();
-  report(r.ok && /"board"/.test(r.output), "the TypeScript example runs", r.output.replace(/\n/g, " ").slice(0, 160));
+  report(r.ok && /\bboard\b/.test(r.output), "the TypeScript example runs", r.output.replace(/\n/g, " ").slice(0, 160));
   // Another TS script, loaded without an edit, runs its own code: the
   // TypeScript service once gave the earlier script's output for it.
   await u.pick("example:ts-types");
@@ -330,7 +330,7 @@ a.name = "changed";`);
   await u.pick("example:count-by-type");
   const again = await u.run();
   report(
-    other.ok && !/"board"/.test(other.output) && again.ok && /"board"/.test(again.output),
+    other.ok && !/\bboard\b/.test(other.output) && again.ok && /\bboard\b/.test(again.output),
     "switching between TypeScript scripts runs each one's own code",
     { other: other.output.replace(/\n/g, " ").slice(0, 80), again: again.output.replace(/\n/g, " ").slice(0, 80) },
   );
@@ -612,7 +612,7 @@ return JSON.stringify(1);`,
     "example:token-api": ["not-a-real-token"],
   };
   const needsNetwork =
-    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export|font-to-boards|text-on-circle|translate-local|depth-blur)$/;
+    /example:(fetch|send-json|web-images|people-cards|weather|releases|fetch-two-ways|iconify|avatars|wikipedia|photos|token-api|remove-background|worker-library|d3-chart|qr-code|voronoi|fuzzy-find|vectorize|spell-check|font-from-boards|icons-export|font-to-boards|text-on-circle|translate-local|depth-blur|ocr-text)$/;
   // A window gets one click on what it offers (a form's Create, a button,
   // a list item) and is then closed, unless it closed itself.
   const handleWindow = async () => {
@@ -667,13 +667,17 @@ return JSON.stringify(1);`,
       report(true, `example ${id}: checked below (it draws on a page of its own and goes there)`);
       continue;
     }
-    if (id === "example:open-file" || id === "example:every-file") {
+    if (id === "example:open-file" || id === "example:every-file" || id === "example:release-snapshot") {
       // On Penpot 2.20+ they would open other files and leave this one.
       const r = await u.run(`return penpotMgmt === null ? "none" : "here";`);
       if (r.output.includes('"here"')) {
         report(true, `example ${id}: skipped, it opens other files (penpotMgmt is here)`);
         continue;
       }
+    }
+    if (id === "example:type-scale" || id === "example:outline-boards") {
+      report(true, `example ${id}: checked below (its typographies or boards would meet other checks)`);
+      continue;
     }
     if (id === "example:calendar") {
       report(true, `example ${id}: checked below, with one month (a whole year is twelve boards of 40 texts)`);
@@ -2210,14 +2214,92 @@ return JSON.stringify({ mine, there, thereWidth, back });`);
     report(lookBefore.workSans && lookBefore.button !== "rgba(0, 0, 0, 0)" && lookAfter.theme === other && lookAfter.background !== lookBefore.background && lookAfter.button !== lookBefore.button,
       "A window looks like Penpot (Work Sans, a primary button) and turns light or dark with it", { lookBefore, lookAfter });
 
+    // --- a result as a table, earlier versions, contents, tokens in, variants, a type scale,
+    // --- screens from an outline, text from a picture --------------------------------
+    r = await u.run(`return [{ name: "Card", width: 320 }, { name: "Button", width: 48 }];`);
+    const resultTable = frame.locator(".result .result-table");
+    await resultTable.locator("th button", { hasText: "width" }).click();
+    const sortedNames = await resultTable.locator("tbody tr td:nth-child(2)").allInnerTexts();
+    const [tableCsv] = await Promise.all([page.waitForEvent("download"), resultTable.getByRole("button", { name: "CSV" }).click()]);
+    const tableCsvText = readFileSync(await tableCsv.path(), "utf8");
+    report(sortedNames.join("|") === "Button|Card" && tableCsvText === "#,name,width\n1,Button,48\n0,Card,320\n", "A result of rows shows as a table: sorted by a click, saved as CSV", { sortedNames, tableCsvText });
+
+    const save = () => page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+KeyS`);
+    await u.setCode("// e2e4 versions\nreturn 'one';");
+    await save();
+    await page.waitForTimeout(600);
+    await frame.locator("#script-name").fill("e2e4 versions");
+    for (const word of ["two", "three"]) {
+      await u.setCode(`// e2e4 versions\nreturn '${word}';`);
+      await save();
+      await page.waitForTimeout(600);
+    }
+    await u.menu("Earlier versions…");
+    const versionsDialog = frame.getByRole("dialog", { name: "Earlier versions" });
+    await versionsDialog.locator(".quick-item").first().waitFor({ timeout: 10_000 });
+    const versionCount = await versionsDialog.locator(".quick-item").count();
+    await versionsDialog.locator(".quick-item").nth(1).click();
+    await versionsDialog.getByRole("button", { name: "Back to this version" }).click();
+    await page.waitForTimeout(400);
+    const restoredCode = (await frame.locator(".script-editor .view-lines").innerText()).replace(/ /g, " ");
+    report(versionCount === 2 && /return 'one';/.test(restoredCode), "Earlier versions: two kept, the first one back in the editor", { versionCount, restoredCode: restoredCode.slice(0, 60) });
+    await u.menu("Delete this script");
+
+    await u.pick("example:toc-markdown");
+    r = await u.run();
+    report(r.ok && /## /.test(r.output) && /- e2e4 /.test(r.output), "Contents as Markdown: pages and their boards", r.output.replace(/\n/g, " | ").slice(0, 160));
+
+    await u.pick("example:tokens-import");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 30_000 });
+    await scWin().getByLabel("Tokens", { exact: true }).fill(":root { --e2e4-accent: #e8590c; --e2e4-space-lg: 24px; --e2e4-brand: var(--e2e4-accent); }");
+    await scWin().getByLabel("Set name").fill("e2e4 Import");
+    await scWin().getByRole("button", { name: "Check" }).click();
+    await scWin().getByRole("button", { name: "Import 3" }).click();
+    await scWin().getByText(/3 created/).waitFor({ timeout: 10_000 });
+    await closeScWin();
+    await u.done(started, 30_000);
+    const importedTokens = await u.json(`const set = penpot.library.local.tokens.sets.find(s => s.name === "e2e4 Import"); return JSON.stringify(set ? set.tokens.map(t => [t.name, t.type, t.value]).sort() : null);`);
+    report(JSON.stringify(importedTokens) === JSON.stringify([["e2e4-accent", "color", "#e8590c"], ["e2e4-brand", "color", "{e2e4-accent}"], ["e2e4-space-lg", "spacing", "24px"]]), "Import design tokens: CSS variables, a reference typed by what it names", importedTokens);
+
+    await u.json(`const b = Board({ name: "e2e4 Button", x: 12800, y: 9600, width: 140, height: 44, fills: [fill("#3d5afe")] }, Text("Label", { x: 12830, y: 9610, fontSize: "16" }));
+penpot.selection = [penpot.library.local.createComponent([b]).mainInstance()]; return JSON.stringify(1);`);
+    await page.waitForTimeout(800);
+    await u.pick("example:variant-matrix");
+    r = await u.done(await u.start(), 120_000);
+    const matrix = await u.json(`const c = penpot.library.local.components.find(c => c.name === "e2e4 Button");
+const comps = c?.variants?.variantComponents() ?? [];
+return JSON.stringify({ properties: c?.variants?.properties, combos: new Set(comps.map(x => x.variantProps.Size + "/" + x.variantProps.State)).size, wrap: comps[0]?.mainInstance().parent.flex?.wrap });`);
+    report(r.ok && matrix.properties?.join() === "Size,State" && matrix.combos === 12 && matrix.wrap === "wrap", "Variant matrix: Size × State, 12 variants in a wrapping grid", matrix);
+
+    await u.pick("example:type-scale");
+    r = await u.done(await u.start(), 60_000);
+    const scale = await u.json(`return JSON.stringify(penpot.library.local.typographies.filter(y => y.path === "Type scale").map(y => Number(y.fontSize)).sort((a, b) => a - b));`);
+    report(r.ok && scale.join() === "10,13,16,20,25,31,39,49", "Type scale: 16 × 1.25 as typographies, with a board that shows them", scale);
+
+    await u.pick("example:outline-boards");
+    r = await u.done(await u.start(), 120_000);
+    const outline = await u.json(`const boards = penpot.currentPage.root.children.filter(s => s.getPluginData("outline-screen"));
+const welcome = boards.find(b => b.name === "Welcome");
+return JSON.stringify({ boards: boards.length, links: welcome?.children.filter(c => c.interactions[0]?.action?.destination).length, flow: penpot.currentPage.flows.some(f => f.name === "Outline" && f.startingBoard.name === "Welcome") });`);
+    report(r.ok && outline.boards === 7 && outline.links === 2 && outline.flow, "Screens from an outline: boards, buttons that navigate, a flow", outline);
+
+    await u.json(`penpot.selection = [Board({ name: "e2e4 Scan", x: 13200, y: 9600, width: 520, height: 160, fills: [fill("#ffffff")] }, Text("Invoice 2027", { x: 13230, y: 9640, fontSize: "40", fontWeight: "700" }))]; return JSON.stringify(1);`);
+    await page.waitForTimeout(1500);
+    await u.pick("example:ocr-text");
+    r = await u.done(await u.start(), 300_000);
+    const ocr = await u.json(`const g = penpot.currentPage.root.children.find(s => s.name === "Text from e2e4 Scan"); return JSON.stringify(g ? g.children.map(t => t.characters) : null);`);
+    report(r.ok && JSON.stringify(ocr) === JSON.stringify(["Invoice 2027"]), "Text from a picture (OCR, in the browser): a text layer per line", { ocr, out: r.output.replace(/\n/g, " | ").slice(0, 160) });
+
     // Tidy up.
-    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || s.getPluginData("isometric-of") || /^(Diff · e2e4 |Markdown · e2e4 )/.test(s.name))) s.remove();
+    await u.json(`for (const s of penpot.currentPage.root.children.filter(s => /^e2e4 /.test(s.name) || s.getPluginData("e2e4") || s.getPluginData("contents-of") || s.getPluginData("glyph-template") || s.getPluginData("font-to-boards") || s.getPluginData("style-guide") || s.getPluginData("themes-of") || s.getPluginData("mockup-of") || s.getPluginData("isometric-of") || s.getPluginData("type-scale") || s.getPluginData("outline-screen") || /^(Diff · e2e4 |Markdown · e2e4 |Text from e2e4 )/.test(s.name))) s.remove();
+for (const f of penpot.currentPage.flows.filter(f => f.name === "Outline")) f.remove();
 const lib = penpot.library.local;
 for (const c of lib.components.filter(c => /^e2e4 /.test(c.name))) c.remove();
 for (const c of lib.colors.filter(c => /^e2e4 /.test(c.name) || c.path === "e2e4-sea")) c.remove?.();
-for (const t of lib.typographies.filter(t => /^e2e4 /.test(t.name) || t.path === "Text")) t.remove?.();
+for (const t of lib.typographies.filter(t => /^e2e4 /.test(t.name) || t.path === "Text" || t.path === "Type scale")) t.remove?.();
 for (const t of lib.tokens.themes.filter(t => t.group === "e2e4 Mode")) t.remove();
-for (const set of lib.tokens.sets.filter(set => /^(e2e4 (Brand|Guide|Light|Dark|Scale|Paste)|Inferred)$/.test(set.name))) set.remove();
+for (const set of lib.tokens.sets.filter(set => /^(e2e4 (Brand|Guide|Light|Dark|Scale|Paste|Import)|Inferred|Type scale)$/.test(set.name))) set.remove();
 return JSON.stringify(1);`);
   }
 
@@ -2502,7 +2584,8 @@ return JSON.stringify(p.id);`);
     r = await u.done(await u.start(), 180_000);
     await settings.getByLabel("Project (empty: the one of the open file)").fill("");
     const afterAll = await where();
-    report(r.ok && /file: "One"/.test(r.output) && /file: "Two"/.test(r.output) && afterAll.file === opened.file,
+    // The rows show as a table: a "file" column with both names.
+    report(r.ok && /\bfile\b/.test(r.output) && /\bOne\b/.test(r.output) && /\bTwo\b/.test(r.output) && afterAll.file === opened.file,
       "global plugin: every file of a project, back in the file it started in", { afterAll, out: r.output.replace(/\n/g, " | ").slice(0, 200) });
 
     // Run in several files: the editor's script, in each ticked file.
@@ -2558,6 +2641,88 @@ return penpot.currentFile.name;`);
     await palette.getByRole("combobox").press("Enter");
     await frame.locator(".file-chip", { hasText: opened.file }).waitFor({ timeout: 30_000 });
     report((await where()).file === opened.file, "global plugin: ⌘P finds a file by name and opens it; the chip shows it", await where());
+
+    // The examples across a project's files. A setting by its field's id (param-<label>).
+    const param = async (label, value) => {
+      const byId = settings.locator(`#param-${label.replace(/\W+/g, "-")}`);
+      const f = (await byId.count()) ? byId : settings.getByLabel(label, { exact: true });
+      if (typeof value === "boolean") await f.setChecked(value);
+      else if ((await f.evaluate((e) => e.tagName)) === "SELECT") await f.selectOption(value);
+      else await f.fill(String(value));
+    };
+    const inProject = (code) => u.json(`// @timeout 120
+const back = { id: penpotMgmt.workspace.fileId, teamId: penpotMgmt.workspace.teamId };
+const p = (await penpotMgmt.listProjects()).find(p => p.id === ${JSON.stringify(project)});
+const out = {};
+for (const f of await p.listFiles()) {
+  await penpotMgmt.openFile(f.id, { teamId: f.teamId });
+  for (let i = 0; i < 20 && penpot.library.connected.length < 2; i++) await sleep(150);
+  out[f.name] = await (async () => { ${code} })();
+}
+await penpotMgmt.openFile(back.id, { teamId: back.teamId });
+return JSON.stringify(out);`);
+    const projectLabel = "Project (empty: the one of the open file)";
+
+    await u.pick("example:project-report");
+    await param("Only this project (empty: all)", `sc-e2e project ${stamp}`);
+    await param("Open each file for what is inside (slower)", true);
+    r = await u.done(await u.start(), 240_000);
+    await param("Only this project (empty: all)", "");
+    await param("Open each file for what is inside (slower)", false);
+    const reportRows = await frame.locator(".result .result-table tbody tr").allInnerTexts();
+    report(r.ok && reportRows.length === 2 && reportRows.every((t) => /\t1\t1\t/.test(t)), "global plugin: a report on a project's files, with what is inside", reportRows);
+
+    await u.pick("example:replace-in-files");
+    await param("Find", "Pricing");
+    await param("Replace with", "Prices");
+    await param(projectLabel, `sc-e2e project ${stamp}`);
+    r = await u.done(await u.start(), 240_000);
+    const counted = r.output;
+    await param("Replace (off: only count)", true);
+    r = await u.done(await u.start(), 240_000);
+    await param("In", "Colours");
+    await param("Find", "#3d5afe");
+    await param("Replace with", "#e8590c");
+    const r2 = await u.done(await u.start(), 240_000);
+    for (const [label, value] of [["Replace (off: only count)", false], ["In", "Texts"], ["Find", ""], ["Replace with", ""], [projectLabel, ""]]) await param(label, value);
+    const replaced = await inProject(`return [penpotUtils.findShapes(s => s.type === "text", penpot.currentPage.root)[0]?.characters, penpotUtils.findShapes(s => s.name === "CTA", penpot.currentPage.root)[0]?.fills[0]?.fillColor];`);
+    report(/2 × "Pricing" in 2 of 2 files · nothing changed/.test(counted) && r.ok && r2.ok && replaced.One?.[0] === "Prices for One" && replaced.Two?.[1] === "#e8590c",
+      "global plugin: replace in every file of a project, counted first, then texts and a colour", replaced);
+
+    const lib = await createFile(page, `sc-e2e lib ${stamp}`);
+    files.push(lib);
+    await rpc(page, "set-file-shared", { id: lib.fileId, isShared: true });
+    await u.pick("example:connect-library");
+    await param("Library", `sc-e2e lib ${stamp}`);
+    await param(projectLabel, `sc-e2e project ${stamp}`);
+    r = await u.done(await u.start(), 240_000);
+    await param("Library", "");
+    await param(projectLabel, "");
+    const connected = await inProject(`return penpot.library.connected.some(l => l.name === "sc-e2e lib ${stamp}");`);
+    report(r.ok && connected.One === true && connected.Two === true, "global plugin: a library connected to every file of a project", connected);
+
+    await u.pick("example:release-snapshot");
+    await param("Name", "e2e release");
+    await param(projectLabel, `sc-e2e project ${stamp}`);
+    r = await u.done(await u.start(), 240_000);
+    await param("Name", "Release");
+    await param(projectLabel, "");
+    const versions = await inProject(`return (await penpot.currentFile.findVersions()).some(v => /^e2e release · /.test(v.label));`);
+    report(r.ok && versions.One === true && versions.Two === true, "global plugin: a named version in every file of a project", versions);
+
+    const twoId = await u.json(`const p = (await penpotMgmt.listProjects()).find(p => p.id === ${JSON.stringify(project)}); return JSON.stringify((await p.listFiles()).find(f => f.name === "Two").id);`);
+    await rpc(page, "delete-file", { id: twoId });
+    await u.pick("example:trash");
+    started = await u.start();
+    await frame.locator(".sc-window").waitFor({ timeout: 60_000 });
+    const trashWin = frame.frameLocator(".sc-window-frame").first();
+    await trashWin.locator("label", { hasText: "Two" }).first().locator("input").check();
+    await trashWin.getByRole("button", { name: "Restore" }).click();
+    await trashWin.getByText(/^Restored 1/).waitFor({ timeout: 30_000 });
+    await frame.locator(".sc-window").first().getByRole("button", { name: "Close window" }).click();
+    r = await u.done(started, 30_000);
+    const restored = await u.json(`const p = (await penpotMgmt.listProjects()).find(p => p.id === ${JSON.stringify(project)}); return JSON.stringify((await p.listFiles()).map(f => f.name).sort());`);
+    report(r.ok && restored.join() === "One,Two", "global plugin: a deleted file brought back from the trash", restored);
     await rpc(page, "delete-project", { id: project }).catch((e) => console.log("  [cleanup]", e.message));
 
     // A new project from an outline: files, pages, a shared library connected to the others.

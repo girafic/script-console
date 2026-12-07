@@ -65,9 +65,17 @@ change that once took an AI session is a script you can keep, rerun and share.
     others, and the error says which one it was. Stop ends the round.
 - **History**: the last 20 runs of the session with their output; *Open its
   code* puts the code that ran back in the editor.
+- **Earlier versions** (⋯ menu): each ⌘S that changes a saved script keeps
+  the one before (up to 20). See what changed since one of them, side by
+  side with the editor, and go back to it.
+- **Community scripts** (☰ › Community): scripts others shared in the
+  [community folder](community/) of this repository. Read one, open it, or
+  keep it in My scripts; share yours with a pull request.
 - **Output**: the captured `console.log`/`info`/`warn`/`error` lines (with
   `group`, `time`, `count`, `table`), shown while the script still runs, then
-  the return value as a foldable tree. Each logged value also shows **next to
+  the return value as a foldable tree, or as a **table** when it is rows (an
+  array or object of objects): click a heading to sort, save it as CSV or
+  JSON. `console.table` shows a table too. Each logged value also shows **next to
   the line that wrote it** in the editor (×N when a loop wrote it N times;
   hover for the last ones). Switch that off in the ⋯ menu.
   Penpot objects (shapes, pages, components) show as `board "Name"`; click
@@ -132,9 +140,9 @@ change that once took an AI session is a script you can keep, rerun and share.
   the editor* in the settings it stays as a column on the left, also after
   you pick a script; ☰ still hides it. Drag its right edge (or use ← → on
   it) to make it wider or narrower; the width is kept.
-- **Examples**, 158 in eight groups:
+- **Examples**, 169 in eight groups:
   - *Introduction*: a tour of the console and its shortcuts.
-  - *Penpot* (64): check the design (colours from no library; colours,
+  - *Penpot* (74): check the design (colours from no library; colours,
     radii, gaps and paddings that match a design token but don't use it;
     off-grid values; text without a library typography, with the nearest
     one; default layer names) in a window that selects what it found, links
@@ -145,8 +153,12 @@ change that once took an AI session is a script you can keep, rerun and share.
     prototype (interactions that lead to a board that is gone or hidden,
     flows that start there, boards nobody reaches); a map of the
     prototype on a page of its own (a picture of each board, a labelled
-    arrow for each link); export the design tokens as CSS or SCSS
-    variables, Tailwind (3 or 4) or DTCG JSON, with references kept; a
+    arrow for each link); screens from an outline ("Welcome -> Sign up,
+    Log in; …"): a board per screen, buttons that lead to the others in
+    view mode, and a flow; export the design tokens as CSS or SCSS
+    variables, Tailwind (3 or 4) or DTCG JSON, with references kept, and
+    import them back (DTCG, Tokens Studio with several sets, CSS
+    variables or Tailwind 4's @theme); a
     board as HTML, CSS and a React component, with a live preview and a
     zip; the design system written down as DESIGN.md (colours, typographies,
     tokens and components with how often they are used, and what the pages
@@ -156,7 +168,11 @@ change that once took an AI session is a script you can keep, rerun and share.
     colours, radii and spacing a page uses (alike colours merged, names to
     edit, applied to the layers); make library
     typographies from the text styles in use (named Heading, Body, Small…,
-    applied to the texts); try font pairs on your own words and apply one;
+    applied to the texts); a type scale from a base size and a ratio, as
+    typographies, font size tokens and a board that shows them; variants
+    of a component for every combination of its properties (Size × State
+    …) in a grid, with a first look for Hover, Pressed, Focus and
+    Disabled; try font pairs on your own words and apply one;
     replace a font in the whole file (every page, words in mixed texts, the
     library's typographies; each weight to the nearest one of the new font);
     list what the library has that nothing in the file uses (colours,
@@ -195,7 +211,13 @@ change that once took an AI session is a script you can keep, rerun and share.
     its file and selecting it, and the list as Markdown with links; a new
     project from an outline (its files with their pages and a cover board,
     and a library file shared with the team, with a first set of colours
-    and type styles, connected to the other files); list the comments on a page; the comments as a
+    and type styles, connected to the other files); a report on a team's
+    projects and files (what is inside each, as a table, CSV or HTML);
+    replace a text or a colour in every file of a project (counted
+    first); connect a library to every file of a project; keep a project
+    as it is (a named version in every file, a copy, or both); deleted
+    files and projects brought back; the contents of a file as Markdown
+    with links to every page and board; list the comments on a page; the comments as a
     report for a ticket or a review (Markdown and HTML, a picture of each
     spot with its pin and a link to its board); comment on the selected
     layers;
@@ -227,7 +249,7 @@ change that once took an AI session is a script you can keep, rerun and share.
     layer, Penpot releases from GitHub, `fetch` versus `fetchJson`, icons
     from Iconify, avatars, a Wikipedia summary, photos into the selection,
     an API that needs your own token (GitHub).
-  - *Images* (26), all in the browser: export the selection or every board
+  - *Images* (27), all in the browser: export the selection or every board
     as PNG, JPEG or WebP (scale and quality), SVG (optimised with SVGO,
     text as paths if you like) or PDF (all in one), several files as a zip;
     optimise an SVG in a window with every SVGO setting, text as paths, a
@@ -262,7 +284,10 @@ change that once took an AI session is a script you can keep, rerun and share.
     line grids); halftone, dithering and ASCII art (as a text layer); a
     photo's background blurred by how far away things are, its depth map,
     or haze in the distance (an AI depth model, Depth Anything V2,
-    Apache-2.0, about 27 MB once; nothing is uploaded).
+    Apache-2.0, about 27 MB once; nothing is uploaded); the text in a
+    picture as text layers, line by line or by paragraph, where it was
+    (Tesseract, Apache-2.0, in the browser; English, German, French,
+    Spanish, Italian).
   - *Workers* (9): worker basics, npm libraries in a worker, a colour chart
     with D3, a window to find layers, a QR code, a greyscale copy of an
     image (OffscreenCanvas), a Mandelbrot picture, Voronoi cells, fuzzy

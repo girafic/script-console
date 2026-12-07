@@ -161,9 +161,11 @@ export async function loadPlugin(page) {
   // manifest goes first, else it would stay without (or with) global scope.
   const profile = await rpc(page, "get-profile").catch(() => null);
   const entries = Object.values(profile?.props?.plugins?.data ?? {});
-  if (entries.some((p) => p.name === "Script Console" && String(p.url).startsWith(PLUGIN_URL) && p.url !== manifestUrl)) {
+  // Any other Script Console (another manifest, or another address) goes too:
+  // two of the same name, and the list opens the wrong one.
+  if (entries.some((p) => p.name === "Script Console" && p.url !== manifestUrl)) {
     const row = page.locator("[class*=plugins-list-element]", { hasText: "Script Console" });
-    for (let i = 0; i < 3 && (await row.count()) > 0; i++) {
+    for (let i = 0; i < 5 && (await row.count()) > 0; i++) {
       await row.first().locator("button[class*=icon-button]").click();
       // Penpot asks first: "Remove plugin" / "Plugin entfernen".
       await page.getByRole("button", { name: /^(Remove plugin|Plugin entfernen)$/ }).click({ timeout: 5_000 });

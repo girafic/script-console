@@ -340,6 +340,70 @@ button.icon-only {
   color: var(--foreground-secondary);
 }
 
+/* --- earlier versions of a script --------------------------------------------------- */
+
+.versions-dialog {
+  width: min(720px, calc(100% - 32px));
+  height: calc(100% - 80px);
+}
+
+.versions-list {
+  flex: 0 0 auto;
+  max-height: 30%;
+  border-bottom: 1px solid var(--line);
+}
+
+.versions-diff {
+  flex: 1 1 auto;
+  min-height: 120px;
+}
+
+/* --- community scripts ----------------------------------------------------------- */
+
+.community-dialog {
+  width: min(760px, calc(100% - 32px));
+  height: calc(100% - 80px);
+}
+
+.community-dialog .dialog-head .link-button {
+  font-size: 12px;
+}
+
+.community-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+}
+
+.community-list {
+  border-inline-end: 1px solid var(--line);
+}
+
+.community-preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.community-preview pre {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 8px 12px;
+  overflow: auto;
+  font: 11px/1.5 var(--mono);
+  white-space: pre;
+  color: var(--foreground-primary);
+}
+
+@media (max-width: 560px) {
+  .community-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
 /* --- run in several files ------------------------------------------------------- */
 
 .files-dialog {
@@ -807,6 +871,100 @@ button.api.active {
 
 .result-tree {
   padding-inline: 8px;
+}
+
+/* --- a result (or console.table) as a table ----------------------------------- */
+
+.result-switch {
+  display: inline-flex;
+  gap: 8px;
+  margin-inline-start: 10px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.result-switch .link-button {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.result-switch .link-button.on {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.result-table {
+  padding-inline: 8px;
+  max-width: 100%;
+}
+
+.log-table {
+  display: block;
+}
+
+.result-table-scroll {
+  overflow: auto;
+  max-height: 360px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.result-table table {
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 12px;
+  min-width: 100%;
+}
+
+.result-table th,
+.result-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  white-space: nowrap;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-table td.num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.result-table th {
+  position: sticky;
+  top: 0;
+  background: var(--background-secondary);
+  font-weight: 500;
+}
+
+.result-table th button {
+  all: unset;
+  cursor: pointer;
+  color: var(--foreground-secondary);
+}
+
+.result-table th button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  border-radius: 3px;
+}
+
+.result-table-key {
+  color: var(--foreground-secondary);
+}
+
+.result-table-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 4px 2px 6px;
+  font-size: 11px;
+  color: var(--foreground-secondary);
+}
+
+.result-table-bar span {
+  flex: 1;
 }
 
 /* A console line's result sits right under the line, like in a browser. */
