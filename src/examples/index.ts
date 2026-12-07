@@ -5381,33 +5381,52 @@ execute_code tool: penpot, penpotUtils, storage and console.
 Run this script with ⌘↩ or the Run button.
 */
 print(\`Today is \${new Date().toDateString()}\`);
-print("This page:", penpot.currentPage.name);
-print("Selected layers:", selection().length);
-print("The viewport:", penpot.viewport.bounds);
+if (penpot.currentPage) {
+  print("This file:", penpot.currentFile?.name);
+  print("This page:", penpot.currentPage.name);
+  print("Selected layers:", selection().length);
+  print("The viewport:", penpot.viewport.bounds);
+} else {
+  print("No file is open: ⌘P opens one.");
+}
 
 /*
 How it works
 • The ☰ menu lists your scripts, more examples and the API
   reference. ⚙ opens the settings.
+• ☆ next to a script in the menu makes it a favourite: it comes first in
+  the menu and in ⌘K. Drag favourites (or ⌥↑ ⌥↓) into your order.
 • Type "penpot." to explore the API. Hover a name for its docs;
   ⌘-click it (or F12) to open it in the API reference.
 • print() and console.log() show their values below, and next to
   the line that wrote them.
-• \`return\` a value to see it below as a tree.
+• \`return\` a value to see it below as a tree. Below it, the output lists
+  the layers the run changed, created or deleted; click one to select it.
 • The console line under the output runs a line on its own, e.g.
   selection().map(s => s.name). What it declares stays for the next line,
   _ is what the last run returned, $0 the selected layer, ↑ brings back
   earlier lines and ⇧↩ starts a new one. Click a layer in the output to
   select it in Penpot.
 • \`await\` works at the top level. Ask with await confirm("…") or
-  await prompt("…").
+  await prompt("…"); param("Name", "value") puts a setting above the editor.
 • Code templates: type forsel, forpages, forfind, param, confirm, onsel,
-  worker … and press ⇥ for ready-made code.
+  worker, window … and press ⇥ for ready-made code. A window
+  (createWindow) looks like Penpot, light or dark.
 • storage keeps values between runs while the plugin is open.
 • A run is one undo step: ⌘Z in Penpot takes all of it back.
 • Penpot lets a script change only the open page; open another
   with await penpot.openPage(page).
 • Save a script with ⌘S. Export and import scripts in the menu.
+
+On Penpot 2.20 and later
+• Script Console stays open when you go to the dashboard or another file.
+  The file's name is next to the script's: click it, or press ⌘P, to find
+  any file in your teams and open it.
+• ⋯ › Run in several files runs the script in each file you tick, one
+  after another, and comes back to this file.
+• Scripts get penpotMgmt: teams, projects and files (see the examples
+  that search every file or make a project from an outline).
+• The status line says when Penpot has saved what a run changed.
 
 Keyboard shortcuts (Ctrl instead of ⌘ on Windows and Linux)
   Run the script                       ⌘↩
@@ -5415,6 +5434,7 @@ Keyboard shortcuts (Ctrl instead of ⌘ on Windows and Linux)
   Stop a running script                ⌘.
   Save the script                      ⌘S
   Run a script by name                 ⌘K
+  Open a file (Penpot 2.20 and later)  ⌘P
   Show or hide the menu                ⌃M
   Settings                             ⌘,
   Text bigger / smaller / normal       ⌘+  ⌘−  ⌘0

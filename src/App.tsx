@@ -136,7 +136,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** ⌘K: Run a script. */
   const [quickOpen, setQuickOpen] = useState(false);
-  /** ⌘P lists files first, ⌘K scripts first. */
+  /** ⌘K: scripts to run. ⌘P: files to open (with Penpot 2.20+, else scripts too). */
   const [quickMode, setQuickMode] = useState<"scripts" | "files">("scripts");
   /** Every file of the user's teams (penpotMgmt), loaded when asked for. */
   const [files, setFiles] = useState<FileInfo[] | null>(null);
@@ -864,8 +864,8 @@ export default function App() {
       setSettingsOpen(false);
       setQuickMode(mode);
       setQuickOpen(true);
-      if (connected) send({ type: "file-scripts-load" });
-      if (connected && canOpenFiles) send({ type: "files-load" });
+      if (connected && mode === "scripts") send({ type: "file-scripts-load" });
+      if (connected && mode === "files") send({ type: "files-load" });
     },
     [connected, canOpenFiles],
   );
@@ -1266,16 +1266,17 @@ export default function App() {
       {quickOpen && (
         <QuickRun
           items={(() => {
-            // Favourites first, under a heading of their own.
+            // ⌘P: the files. ⌘K: the scripts, favourites first under a heading of their own.
+            if (quickMode === "files") return fileItems;
             const favs = favourites
               .map((id) => quickItems.find((q) => q.id === id))
               .filter((q): q is QuickItem => !!q)
               .map((q) => ({ ...q, favourite: true, section: "Favourites" }));
             const rest = quickItems.filter((q) => !favourites.includes(q.id)).map((q) => ({ ...q, section: "Scripts" }));
-            const filesList = fileItems.map((q) => ({ ...q, section: "Files" }));
-            return quickMode === "files" ? [...filesList, ...favs, ...rest] : [...favs, ...rest, ...filesList];
+            return [...favs, ...rest];
           })()}
-          withFiles={canOpenFiles}
+          mode={quickMode}
+          loading={files === null}
           running={running}
           onPick={(id, run) => void quickPick(id, run)}
           onClose={() => {

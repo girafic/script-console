@@ -2552,7 +2552,7 @@ return penpot.currentFile.name;`);
     // ⌘P: back to the file it started in, through the palette; the chip names it.
     await frame.locator(".script-editor .monaco-editor").first().click({ position: { x: 140, y: 14 } });
     await page.keyboard.press(`${process.platform === "darwin" ? "Meta" : "Control"}+KeyP`);
-    const palette = frame.getByRole("dialog", { name: "Open a file or run a script" });
+    const palette = frame.getByRole("dialog", { name: "Open a file" });
     await palette.getByRole("combobox").fill(opened.file);
     await palette.locator(".quick-item", { hasText: opened.file }).first().waitFor({ timeout: 15_000 });
     await palette.getByRole("combobox").press("Enter");

@@ -29,8 +29,10 @@ interface Props {
   running: boolean;
   onPick: (id: string, run: boolean) => void;
   onClose: () => void;
-  /** Files are in the list too: say so in the field. */
-  withFiles?: boolean;
+  /** ⌘K: scripts to run. ⌘P: files to open (Penpot 2.20+). */
+  mode?: "scripts" | "files";
+  /** Files mode, while Penpot lists them. */
+  loading?: boolean;
 }
 
 /** How well `item` matches: lower is better; null is no match. */
@@ -47,8 +49,9 @@ function rank(item: QuickItem, words: string[]): number | null {
   return words.every((w) => `${name} ${item.group.toLowerCase()}`.includes(w)) ? 3 : 4;
 }
 
-/** ⌘K: find a script by name; ↩ runs it, ⇧↩ only opens it. ⌘P: files first; ↩ opens one. */
-export function QuickRun({ items, running, onPick, onClose, withFiles }: Props) {
+/** ⌘K: find a script by name; ↩ runs it, ⇧↩ only opens it. ⌘P: find a file; ↩ opens it. */
+export function QuickRun({ items, running, onPick, onClose, mode = "scripts", loading = false }: Props) {
+  const files = mode === "files";
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLUListElement>(null);
@@ -76,14 +79,14 @@ export function QuickRun({ items, running, onPick, onClose, withFiles }: Props) 
   return (
     <>
       <div className="dialog-backdrop" onClick={onClose} aria-hidden="true" />
-      <div className="dialog quick-run" role="dialog" aria-modal="true" aria-label={withFiles ? "Open a file or run a script" : "Run a script"}>
+      <div className="dialog quick-run" role="dialog" aria-modal="true" aria-label={files ? "Open a file" : "Run a script"}>
         <input
           className="input quick-input"
           type="text"
           autoFocus
           spellCheck={false}
-          placeholder={withFiles ? "Open a file or run a script…" : "Run a script…"}
-          aria-label={withFiles ? "Find a file or a script" : "Find a script"}
+          placeholder={files ? "Open a file… (name, project or team)" : "Run a script…"}
+          aria-label={files ? "Find a file" : "Find a script"}
           role="combobox"
           aria-expanded="true"
           aria-controls="quick-list"
@@ -107,7 +110,9 @@ export function QuickRun({ items, running, onPick, onClose, withFiles }: Props) 
           }}
         />
         <ul className="quick-list" id="quick-list" role="listbox" ref={list}>
-          {shown.length === 0 && <li className="quick-empty">{withFiles ? "Nothing matches." : "No script matches."}</li>}
+          {shown.length === 0 && (
+            <li className="quick-empty">{files ? (loading ? "Listing your files…" : "No file matches.") : "No script matches."}</li>
+          )}
           {shown.map((item, i) => [
             // Headings while nothing is typed: favourites, scripts, files.
             !query.trim() && item.section && item.section !== shown[i - 1]?.section ? (

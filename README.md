@@ -55,7 +55,7 @@ change that once took an AI session is a script you can keep, rerun and share.
   open; `penpot.currentPage` and the layers need one.
   - **The open file** shows next to the script's name; click it, or press
     ⌘P, to find another file in all your teams (by its name, project or
-    team) and open it with ↩. Scripts are in the same list.
+    team) and open it with ↩.
   - **Run in several files** (⋯ menu): tick files, or whole projects, and
     the script in the editor runs in each in turn: the file opens, the
     script runs, Penpot saves, the next one opens; then the file you were
@@ -108,8 +108,10 @@ change that once took an AI session is a script you can keep, rerun and share.
   section of its own, at the top of the menu and of ⌘K. Drag them there
   into the order you like (or ⌥↑ ⌥↓ on one).
 - **Run a script (⌘K)**: find any script by name (yours, the file's, the
-  examples) and run it with ↩; ⇧↩ only opens it. ⌘P does the same, with
-  your files first on Penpot 2.20 and later (↩ opens one).
+  examples) and run it with ↩; ⇧↩ only opens it.
+- **Open a file (⌘P)**, on Penpot 2.20 and later: find any file of your
+  teams by its name, project or team and open it with ↩. (Before 2.20, ⌘P
+  is the same as ⌘K.)
 - **Settings for a script**: `param("Keep boards named", /^v6/)` shows a
   field above the editor (a checkbox, number, colour, list, pattern or
   text) and returns what it holds when the script runs. Change a script's
