@@ -93,26 +93,24 @@ export function CommunityDialog({ onOpen, onSave, onClose }: Props) {
               </li>
             ))}
           </ul>
-          {current && (
-            <div className="community-preview">
-              <pre aria-label={`The code of ${current.name}`}>{current.code}</pre>
-              <div className="files-actions">
-                <span className="files-meta">
-                  Read it before you run it.{" "}
-                  <a className="link-button" href={current.page} target="_blank" rel="noopener noreferrer">
-                    On GitHub ↗
-                  </a>
-                </span>
-                <button type="button" data-appearance="secondary" onClick={() => onSave(current)}>
-                  Save to My scripts
-                </button>
-                <button type="button" data-appearance="primary" onClick={() => onOpen(current)}>
-                  Open
-                </button>
-              </div>
-            </div>
-          )}
+          {current && <pre className="community-preview" aria-label={`The code of ${current.name}`}>{current.code}</pre>}
         </div>
+        {current && (
+          <div className="files-actions">
+            <span className="files-meta">
+              Read it before you run it ·{" "}
+              <a className="link-button" href={current.page} target="_blank" rel="noopener noreferrer">
+                on GitHub ↗
+              </a>
+            </span>
+            <button type="button" data-appearance="secondary" onClick={() => onSave(current)}>
+              Save to My scripts
+            </button>
+            <button type="button" data-appearance="primary" onClick={() => onOpen(current)}>
+              Open
+            </button>
+          </div>
+        )}
       </div>
     </>
   );

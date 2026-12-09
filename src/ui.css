@@ -13,10 +13,19 @@ body {
 /* The rest of the theme comes from plugin-styles ([data-theme] on <body>). */
 :root {
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --line: var(--background-tertiary);
   --error: var(--error-500);
   --warning: var(--warning-500);
   --ok: var(--success-500);
+}
+
+/* Lines between parts. Set here, not on :root: the theme's colours only
+   exist under [data-theme] (on <body>), so var() there would be empty. */
+[data-theme="light"] {
+  --line: var(--lb-secondary);
+}
+
+[data-theme="dark"] {
+  --line: var(--db-quaternary);
 }
 
 html,
@@ -342,12 +351,14 @@ button.icon-only {
 
 /* --- earlier versions of a script --------------------------------------------------- */
 
-.versions-dialog {
+/* .quick-run (further down) would make it 480 wide. */
+.quick-run.versions-dialog {
   width: min(720px, calc(100% - 32px));
   height: calc(100% - 80px);
 }
 
-.versions-list {
+/* As tall as its versions (.quick-list further down would let it grow). */
+.quick-list.versions-list {
   flex: 0 0 auto;
   max-height: 30%;
   border-bottom: 1px solid var(--line);
@@ -360,7 +371,7 @@ button.icon-only {
 
 /* --- community scripts ----------------------------------------------------------- */
 
-.community-dialog {
+.quick-run.community-dialog {
   width: min(760px, calc(100% - 32px));
   height: calc(100% - 80px);
 }
@@ -380,33 +391,35 @@ button.icon-only {
   border-inline-end: 1px solid var(--line);
 }
 
+/* The code, wrapped: a narrow window does not scroll it sideways. */
 .community-preview {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.community-preview pre {
-  flex: 1 1 auto;
   min-height: 0;
   margin: 0;
   padding: 8px 12px;
   overflow: auto;
   font: 11px/1.5 var(--mono);
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--foreground-primary);
 }
 
+/* A narrow window: the list (as tall as it needs, at most 40 %) over the code. */
 @media (max-width: 560px) {
   .community-body {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .community-list {
+    max-height: 40vh;
+    border-inline-end: none;
+    border-block-end: 1px solid var(--line);
   }
 }
 
 /* --- run in several files ------------------------------------------------------- */
 
-.files-dialog {
+.quick-run.files-dialog {
   width: min(520px, calc(100% - 32px));
 }
 
@@ -472,7 +485,17 @@ button.icon-only {
 
 .files-actions .files-meta {
   flex: 1 1 auto;
+  min-width: 0;
   white-space: normal;
+}
+
+.files-actions .files-meta a {
+  white-space: nowrap;
+}
+
+.files-actions button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .spacer {
